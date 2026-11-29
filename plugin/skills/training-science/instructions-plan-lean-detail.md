@@ -24,3 +24,5 @@ Dla każdego źródła i każdej deklarowanej coveredCategory potwierdź, że je
    `researchBatchIds` kopiuj wyłącznie z rzeczywistych pól `batchId` poprawnych odpowiedzi wyszukiwania na tej samej instancji; sprawdź dokładny format identyfikatora lokalnie przed podglądem. Nie konstruuj go z nazwy kategorii, daty ani skrótu, i nie używaj identyfikatora z odrzuconego wywołania.
 
 Gdy plan obejmuje złożony cykl, nietypową technikę, analizę urazu/zdrowia, edycję istniejącego szablonu lub sporne źródła, przed działaniem przeczytaj pełne `instructions-core.md` i `instructions-science.md`. Pełne moduły przechowują szczegółową procedurę i nie są obowiązkowym odczytem dla zwykłego dnia, planu wielu sesji bez cyklu ani prostego deloadu.
+
+- Do sesji w gm_coach_derive_multi_session_evidence_scope nie przekazuj prepareEvidencePack ani context (są ignorowane); pakiet dowodów pobierz osobno przez gm_coach_prepare_evidence_pack.

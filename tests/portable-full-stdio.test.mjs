@@ -98,6 +98,7 @@ test('actual full server local portable stdio has zero network attempts and no a
   const duplicateMulti=await request('tools/call',{name:'gm_coach_derive_multi_session_evidence_scope',arguments:{sessions:[changedSession,changedSession]}});
   assert.equal(duplicateMulti.result.isError,true);
   const unexpectedScope=await request('tools/call',{name:'gm_coach_derive_multi_session_evidence_scope',arguments:{sessions:[changedSession,{...changedSession,sessionId:'day-other',groupByExactValue:true}]}});
+  const ignoredPack=await call('gm_coach_derive_multi_session_evidence_scope',{sessions:[{...changedSession,prepareEvidencePack:true,context:{}},{...changedSession,sessionId:'day-pack',prepareEvidencePack:true}]});assert.ok(Array.isArray(ignoredPack.researchCategories)&&ignoredPack.researchCategories.length>0,'prepareEvidencePack/context ignored in multi-session');
   assert.equal(unexpectedScope.result.isError,true);
   assert.equal(multiSession.scientificApproval,false);assert.equal(multiSession.writeAuthorized,false);
   const nutritionScope=await call('gm_coach_derive_evidence_bindings',{detail:'full',exercises:[{id:10,entryId:1,title:'literal',loadType:'bodyweight',sets:[{unit:'reps',reps:8,mode:1,restSeconds:60}]}],warmup:{status:'omitted_user_preference',omissionReason:'Synthetic fixture.',items:[]},postWorkoutStretching:{status:'omitted_user_preference',omissionReason:'Synthetic fixture.',items:[]},nutritionContextKnown:true,limit:1});

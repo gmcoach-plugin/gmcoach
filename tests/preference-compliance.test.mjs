@@ -143,6 +143,10 @@ test('actual fresh preview returns stale metadata reviews without approval befor
   });
   const result=await run({warmup:{status:'omitted_user_preference',omissionReason:'test'},postWorkoutStretching:{status:'omitted_user_preference',omissionReason:'test'}});
   assert.equal(result.operationStatus,'preference-review-preparation');assert.equal(result.readOnly,true);assert.equal(result.writeReady,false);assert.equal(result.approvalIssued,false);assert.equal(result.previewId,undefined);assert.ok(result.requiredPreferenceReviews.some(item=>item.field==='obliquesPreference'));assert.equal(preparations,0);
+  const skeleton=result.preferenceReviewsSkeleton.preferenceReviews;
+  assert.equal(skeleton.length,result.requiredPreferenceReviews.length);
+  for(const [i,item] of result.requiredPreferenceReviews.entries()){assert.equal(skeleton[i].scopeDigest,item.scopeDigest);assert.equal(skeleton[i].field,item.field);assert.equal(skeleton[i].rationale,'');assert.equal(skeleton[i].userConfirmed,undefined);}
+  assert.equal(result.requiredPreferenceReviews.length,skeleton.length);
  }
 });
 test('blocked diagnostics do not echo unbounded API labels while exact metadata changes digest',()=>{

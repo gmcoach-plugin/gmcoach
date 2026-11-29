@@ -1219,7 +1219,7 @@ const tools = [
 ];
 
 const singleEvidenceScopeSchema = tools.find(tool => tool.name === 'gm_coach_derive_evidence_bindings').inputSchema;
-const {offset: _scopeOffset, limit: _scopeLimit, groupByExactValue: _scopeGrouping, ...multiSessionScopeProperties} = singleEvidenceScopeSchema.properties;
+const {offset: _scopeOffset, limit: _scopeLimit, groupByExactValue: _scopeGrouping, prepareEvidencePack: _scopePack, context: _scopeContext, ...multiSessionScopeProperties} = singleEvidenceScopeSchema.properties;
 tools.push({
   name: 'gm_coach_derive_multi_session_evidence_scope',
   description: 'Lokalny odczytowy etap przed PubMed dla 2–8 gotowych sesji (każda sesja ma pola jak gm_coach_derive_evidence_bindings; dla loadType=customize-manual ćwiczenie wymaga staticLoadRequested=true, a każda seria weight > 0 i weightUnit kg|lb, np. {"loadType":"customize-manual","staticLoadRequested":true,"sets":[{"unit":"reps","reps":5,"mode":1,"weight":79,"weightUnit":"kg"}]}): wspólny zakres badań i identyczne decyzje między dniami. includeSessionBindings zwraca obliczone już pełne powiązania dni w grupach dokładnych wartości i targets przy najwyżej 500 pozycjach; większe odbierz pojedynczym narzędziem. Nie czyta konta ani badań i nie zatwierdza planu.',
@@ -6517,13 +6517,14 @@ async function dispatchWithCoachingMemory(name, args = {}) {
       let bindingCount = 0;
       for (const session of args.sessions) {
         if (!session || typeof session.sessionId !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(session.sessionId) || seenSessionIds.has(session.sessionId)) throw new Error('Unique valid sessionId required.');
-        if (Object.keys(session).some(key=>key!=='sessionId' && !Object.hasOwn(multiSessionScopeProperties,key))) throw new Error('Unexpected multi-session science scope field.');
+        if (Object.keys(session).some(key=>key!=='sessionId' && !Object.hasOwn(multiSessionScopeProperties,key) && key!=='prepareEvidencePack' && key!=='context')) throw new Error('Unexpected multi-session science scope field.');
         seenSessionIds.add(session.sessionId);
-        const {sessionId,...scopeArgs} = session;
+        const {sessionId,prepareEvidencePack:_ignoredPack,context:_ignoredContext,...scopeArgs} = session;
         let offset = 0, count = 0;
         const ownBindings = [];
         do {
           const page = await dispatchWithCoachingMemory('gm_coach_derive_evidence_bindings',{...scopeArgs,offset,limit:100,detail:'full'});
+          if (!page || !Array.isArray(page.researchCategories) || !Array.isArray(page.bindings)) throw new Error('Evidence scope for session '+sessionId+' returned no researchCategories/bindings arrays; remove prepareEvidencePack/context from multi-session sessions.');
           for (const category of page.researchCategories) research.add(category);
           for (const binding of page.bindings) {
             count++;bindingCount++;

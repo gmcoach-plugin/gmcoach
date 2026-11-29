@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createImportedRmSelectorPolicyRegistry} from '../plugin/imported-rm-selector-policy.mjs';
 import {exportPortablePlan} from '../plugin/portable-plan-codec.mjs';
+import {resolvePercent1RMSet} from '../plugin/percent-1rm.mjs';
 function fixture(){
  const prescription={name:'Imported',exercises:[{id:1,entryId:1,actionLibraryId:102,title:'Exact variant',section:'main',loadType:'smart-rm',smartRmPresetName:'Gain Muscle',sets:[{unit:'reps',reps:8,rirTarget:2,mode:1,restSeconds:90,sourceRmSelector:11}]}]};
  const referenceClientJson={name:'Imported',exercises:[{id:1,title:'Exact variant',preset:1,isUnilateralExpanded:false,sets:[{reps:8,weight:11,mode:1,rest:90}]}]};
@@ -40,3 +41,23 @@ for(const unit of ['kg','lb'])test(`mixed timed Customize ${unit} remains bound 
  const result=registry.applyBeforeScientificReview(mint.handle,rows,f.binding);assert.equal(result[0].sets[0].rmLevel,11);assert.deepEqual(result[1],rows[1]);
  for(const mutate of [r=>r[1].sets[0].durationSeconds=21,r=>r[1].sets.reverse(),r=>r[1].sets[1].weight=13,r=>r[1].sets[1].weightUnit=unit==='kg'?'lb':'kg',r=>r.reverse()]){const changed=structuredClone(rows);mutate(changed);assert.throws(()=>registry.applyBeforeScientificReview(mint.handle,changed,f.binding));}
 });
+
+test('imported selector is written like a new Smart RM: level from the selector, percent from its curve level, no counterweight', () => {
+  const f = fixture(), registry = createImportedRmSelectorPolicyRegistry(), mint = registry.mint({ ...f, ...f.binding });
+  const set = registry.applyBeforeScientificReview(mint.handle, f.normalized, f.binding)[0].sets[0];
+  assert.equal(set.rmLevel, 11);
+  assert.equal(set.percentResolved.percent1RM, 73);
+  assert.equal(set.percentResolved.rmLevel, 11);
+  assert.equal(set.percentResolved.method, 'imported-selector-level');
+  assert.equal(set.rmLevelValidation.method, 'reference-client-reviewed-imported-rm-level');
+});
+test('imported selector with a manual percent keeps the manual percent', () => {
+  const f = fixture(), registry = createImportedRmSelectorPolicyRegistry(), mint = registry.mint({ ...f, ...f.binding });
+  const rows = structuredClone(f.normalized);
+  rows[0].sets[0].percentResolved = resolvePercent1RMSet({ reps: 8, rirTarget: 2, percent1RM: 80, percentReason: 'top set', presetName: 'Gain Muscle' });
+  rows[0].sets[0].rmLevel = rows[0].sets[0].percentResolved.rmLevel;
+  const set = registry.applyBeforeScientificReview(mint.handle, rows, f.binding)[0].sets[0];
+  assert.equal(set.percentResolved.percent1RM, 80);
+  assert.equal(set.rmLevel, 8);
+});
+

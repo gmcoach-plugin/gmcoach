@@ -32,7 +32,7 @@ export const OVERRIDABLE_GUARDS = {
 };
 
 export const NON_OVERRIDABLE_GUARDS = {
-  speediance_api_rejected: 'To odpowiedź serwera Speediance, GM Coach nie może jej obejść. Sprawdź komunikat API, popraw dane albo spróbuj później.',
+  speediance_api_rejected: 'To odpowiedź serwera Speediance, GM Coach nie może jej obejść. Jeśli odrzucono tylko odczyt szczegółów wykonanych sesji, kontynuuj plan na podsumowaniach z listy treningów i jawnie zaznacz brak szczegółów serii; nie zatrzymuj planu. Do zgłoszenia podaj nazwę narzędzia, training_id, type, datę, region konta, model urządzenia i komunikat API.',
   account_not_connected: 'Brak zalogowanego konta. Połącz konto przez speediance_connect_account i powtórz.',
   account_binding_mismatch: 'Dane dotyczą innego konta lub konto zmieniło się w trakcie. Wybierz właściwy profil, odśwież podgląd i powtórz.',
   catalog_id_unknown: 'Takiego ID ćwiczenia, wariantu lub akcesorium nie ma w katalogu Speediance. Wyszukaj ćwiczenie przez speediance_search_exercises i użyj istniejącego ID.',

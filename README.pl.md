@@ -80,6 +80,11 @@ Gdy plan jest gotowy, GM Coach pokazuje cały trening, wyjaśnia swoje wybory i 
   <img src="docs/gm-coach-plan-approval.png" alt="GM Coach pokazuje kompletny sobotni trening z trybem Eccentric, gotowy do zatwierdzenia" width="640">
 </p>
 
+## Nowości w 1.0.694
+
+- **Naprawiony błąd** "researchCategories is not iterable" przy planach wielotygodniowych.
+- **Brak szczegółów treningów:** gdy Speediance odrzuci szczegóły treningów, plan powstaje dalej z podsumowań, a GM Coach jasno to zaznacza.
+
 ## Nowości w 1.0.693
 
 - **Dropsety są teraz zapisywane w planie:** dropset to kolejne serie tego samego ćwiczenia z niższym %1RM lub kg i minimalną przerwą (np. 70% → 65% → 55%), oznaczone w podglądzie „Drop set”.
