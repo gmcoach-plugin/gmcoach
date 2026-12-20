@@ -83,7 +83,7 @@ Jawnie przypisane przez użytkownika cele konkretnych ćwiczeń przekazuj jako e
 
 ## Serie rozgrzewkowe z ciężarem (ramp-up)
 
-Serie rozgrzewkowe z ciężarem (sekcja warmup): Smart RM z jawnym percent1RM ≥ 50 i percentReason, gdy 50% i więcej jest odpowiednie; lżejsze (ok. 30–45%, mobilizacja, aktywacje) planuj jako Customize (`loadType: "customize-manual"`) ze stałym, lekkim ciężarem ok. 40–50% ciężaru roboczego z historii lub kotwicy. Smart RM w rozgrzewce bez jawnego percent1RM i percentReason serwer odrzuca kodem GM_COACH_RAMP_UP_SMART_RM. Czas sesji serwer liczy wzorem zgodnym z czasem pokazywanym przez Speediance.
+Rampa z ciężarem (sekcja warmup): licz ją od ciężaru roboczego C (pierwsza seria robocza), nie od %1RM, jako statyczne Customize (kg). Hipertrofia: C ≤ 70% 1RM → 1 seria 50% C ×10; C > 70% → 50% C ×8, 70% C ×5. Siła: C 75–85% → 40/60/80% C ×8/5/3; C > 85% → 40/55/70/85% C ×6/4/2/1. Wytrzymałość i deload: bez rampy. Każda seria ≤ 90% C i lżejsza od roboczej; rampa tylko przed pierwszym ćwiczeniem wielostawowym. Przy pracy w Customize serwer scala rampę z seriami roboczymi w jedną pozycję (najpierw rozgrzewka); przy Smart RM rampa zostaje osobną pozycją Customize oznaczoną jako rozgrzewka. Serie rampy nie liczą się do objętości roboczej. Serwer poprawia rampę spoza tabeli lub za ciężką (autoFix warmup_ramp_*); inną rampę podaj z rampReason (decyzja trenera, ≤ 90% C), a jawne życzenie użytkownika jako rampReason "user:…". Czas sesji serwer liczy wzorem zgodnym z czasem pokazywanym przez Speediance.
 
 ## Kolejność pod sprzęt
 

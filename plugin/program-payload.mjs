@@ -784,7 +784,11 @@ export function resolvePercent1RMSet({ reps, rirTarget, percent1RM, percentReaso
   let auto;
   if (rirTarget !== undefined) auto = chooseAutoPercent1RM({ reps, rirTarget, presetName, goalLabel });
   if (percent1RM !== undefined) {
-    if (!Number.isFinite(percent1RM) || !LEVEL_BY_PERCENT.has(percent1RM)) throw new RangeError(`%1RM ${percent1RM} nie ma poziomu RM w krzywej; dozwolone: ${[...LEVEL_BY_PERCENT.keys()].sort((a, b) => a - b).join(', ')}.`);
+    if (!Number.isFinite(percent1RM) || !LEVEL_BY_PERCENT.has(percent1RM)) {
+      const inPreset = [...LEVEL_BY_PERCENT.keys()].filter((p) => p >= range.min && p <= range.max).sort((a, b) => a - b);
+      const nearest = Number.isFinite(percent1RM) && inPreset.length ? inPreset.filter((p) => Math.abs(p - percent1RM) === Math.min(...inPreset.map((q) => Math.abs(q - percent1RM)))) : [];
+      throw new RangeError(`%1RM ${percent1RM} nie ma poziomu RM w krzywej; dozwolone: ${[...LEVEL_BY_PERCENT.keys()].sort((a, b) => a - b).join(', ')}.${nearest.length ? ` Najbliższe dozwolone w presecie ${presetName}: ${nearest.join(' albo ')} (wybierz świadomie; serwer nie zaokrągla dawki sam).` : ''}`);
+    }
     if (percent1RM < range.min || percent1RM > range.max) throw new RangeError(`Preset ${presetName} obsługuje %1RM ${range.min}–${range.max}; podano ${percent1RM}.`);
     const reason = typeof percentReason === 'string' ? percentReason.trim() : '';
     if (reason.length > 200) throw new RangeError('percentReason może mieć maks. 200 znaków.');

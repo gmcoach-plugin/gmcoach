@@ -38,6 +38,8 @@ if [[ -z "$lang" ]]; then
   fi
 fi
 
+# 726: default template-name language of GM Coach (read by the MCP server)
+mkdir -p "$HOME/.gm-coach" 2>/dev/null && printf '{"language":"%s"}\n' "$lang" > "$HOME/.gm-coach/settings.json" 2>/dev/null || true
 step() { printf '==> %s\n' "$1"; }
 die() { printf '%s\n' "$1" >&2; exit 1; }
 

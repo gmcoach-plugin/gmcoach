@@ -16,7 +16,8 @@ export function suggestIntensityForPlan(plan, lookup, options = {}) {
       muscleGroup: exercise.muscleGroup ?? meta?.mainMuscleGroupName ?? meta?.muscleGroup ?? '',
       equipment: equipment ? [...equipment.accessories].sort().join(',') : 'unknown-' + index,
       outPositionShow: equipment?.position ?? '', bench: Boolean(equipment?.angle),
-      isolation: classifyJoint(exercise) === 'isolation', anchor: false
+      isolation: classifyJoint(exercise) === 'isolation', anchor: false,
+      loadType: exercise.loadType, timed: Array.isArray(exercise.sets) && exercise.sets.some((set) => ['sec', 'seconds'].includes(set?.unit))
     };
   });
   const firstMain = exercises.find((e) => e.section === 'main');
@@ -25,6 +26,8 @@ export function suggestIntensityForPlan(plan, lookup, options = {}) {
 }
 const norm = (v) => String(v ?? '').toLowerCase().trim();
 const isIsolation = (e) => e.isolation === true;
+// Zapis akceptuje dropSet tylko dla serii powtórzeniowych Smart RM albo Customize; nieznany loadType (np. wywołanie bez planu) nie blokuje.
+const dropSetEligible = (e) => (e.loadType === undefined || ['smart-rm', 'customize-manual'].includes(e.loadType)) && e.timed !== true;
 export const compatibleSetup = (a, b) => norm(a.equipment) === norm(b.equipment) && String(a.outPositionShow ?? '') === String(b.outPositionShow ?? '') && Boolean(a.bench) === Boolean(b.bench);
 export const nonConflicting = (a, b) => {
   const x = norm(a.muscleGroup), y = norm(b.muscleGroup);
@@ -50,8 +53,8 @@ export function suggestIntensityTechniques(exercises, { goal = 'hypertrophy', ti
   // Drop set tylko tam, gdzie realnie pomaga: najwyżej jeden na sesję, w izolacji partii priorytetowej,
   // a bez priorytetu w ostatniej izolacji sesji. Brak sensownego miejsca = brak drop setu.
   const priorities = (Array.isArray(priorityAreas) ? priorityAreas : []).map(norm).filter(Boolean);
-  const isolations = main.filter((e) => isIsolation(e) && !e.anchor);
-  const priorityPick = isolations.find((e) => priorities.some((p) => norm(e.muscleGroup).includes(p) || p.includes(norm(e.muscleGroup))));
+  const isolations = main.filter((e) => isIsolation(e) && !e.anchor && dropSetEligible(e));
+  const priorityPick = isolations.find((e) => { const group = norm(e.muscleGroup); return group !== '' && priorities.some((p) => group.includes(p) || p.includes(group)); });
   const pick = priorityPick ?? isolations[isolations.length - 1];
   const dropSets = hypertrophy && !userDeclinedDropSets && pick
     ? [{ entryId: pick.entryId, placement: 'last-set', restBeforeDropSeconds: 0, serializedAs: '1–2 kolejne serie tego samego ćwiczenia (dropSet=true) z niższym obciążeniem: Smart RM niższy percent1RM w zakresie presetu (np. 70→60→50), Customize ok. 20–30% mniej kg; restSeconds 0 (zapis 1 s), powtórzenia do bliskiego RIR', extraSets: 2, rest: 0, customizeReduction: [0.2, 0.3], reason: priorityPick ? 'Dodatkowa objętość blisko upadku dla partii priorytetowej, bez wydłużania sesji.' : 'Ostatnia izolacja sesji: dodatkowy bodziec bez ryzyka dla kolejnych ćwiczeń.' }]

@@ -6,6 +6,7 @@
 // apiRead uses GM Coach's existing /api base, hence the /app path below.
 // No mutation, persistence, namespace probing or cardio telemetry request.
 
+import { describeApiRejection } from './api-rejection-diagnostics.mjs';
 const objectRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const hasRows = (value) => Array.isArray(value) && value.length > 0;
 
@@ -105,7 +106,7 @@ export async function readCompletedSession({ trainingId, type, runCli, apiRead, 
   }
   if (objectRecord(response) && Object.hasOwn(response, 'code') && number(response.code) !== 0) {
     return { ...result, partial: true, fallback: { attempted: true, status: 'failed', path,
-      error: safeFailure('GM_COACH_SESSION_API_REJECTED', 'API nie potwierdziło odczytu serii Free Lift; szczegóły pozostają niepełne.') } };
+      error: safeFailure('GM_COACH_SESSION_API_REJECTED', 'API nie potwierdziło odczytu serii Free Lift; szczegóły pozostają niepełne.'), ...describeApiRejection({ apiCode: response.code, envelope: response, apiPath: path }) } };
   }
   const rows = Array.isArray(response) ? response : objectRecord(response) ? response.data : undefined;
   if (!Array.isArray(rows)) {

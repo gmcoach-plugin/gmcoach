@@ -528,13 +528,16 @@ async function enrichMainMuscleMetadata(exercises, fetchExerciseDetails, dataSta
     }
 
     observeCatalogVariants(chunk,response);
-    const byId = new Map();
+    const byId = new Map(), setupById = new Map();
     const conflicts = new Set();
     for (const detail of response.data) {
       if (!detail || typeof detail !== 'object' || Array.isArray(detail)) continue;
       const id = Number(detail.id);
       if (!Number.isSafeInteger(id) || id < 1) continue;
       observeDataStatType(dataStatTypeObservations, id, detail);
+      // 726: cable setup from the catalog detail (outPositionAiCourse = the arm position saved templates show as outPositionShow).
+      const setup = cableSetupOf(detail);
+      if (setup) setupById.set(id, setup);
       const name = typeof detail.mainMuscleGroupName === 'string' ? detail.mainMuscleGroupName.trim() : '';
       if (!name) continue;
       const existing = byId.get(id);
@@ -547,6 +550,7 @@ async function enrichMainMuscleMetadata(exercises, fetchExerciseDetails, dataSta
     }
 
     for (const exercise of chunk) {
+      if (setupById.has(exercise.id)) exercise.cableSetup = setupById.get(exercise.id);
       if (conflicts.has(exercise.id)) {
         exercise.mainMuscleGroupStatus = 'conflict';
         continue;
@@ -562,9 +566,23 @@ async function enrichMainMuscleMetadata(exercises, fetchExerciseDetails, dataSta
   }
 }
 
+/** 726: cable setup of one catalog detail row — source 'catalog-detail' (outPositionAiCourse; verified equal to the
+ * template readback outPositionShow on 86/86 saved exercises). null when the row reports no device flag. */
+export function cableSetupOf(detail) {
+  if (!detail || typeof detail !== 'object' || ![0, 1].includes(detail.isUseDevice)) return null;
+  const position = Number(detail.outPositionAiCourse);
+  return { isUseDevice: detail.isUseDevice, outPositionShow: detail.isUseDevice === 1 && Number.isSafeInteger(position) && position > 0 ? position : null,
+    accessories: typeof detail.accessories === 'string' ? detail.accessories : '', foldingStoolAngle: typeof detail.foldingStoolAngle === 'string' ? detail.foldingStoolAngle : '', source: 'catalog-detail' };
+}
+
 export function getConfirmedExerciseName(catalog, exerciseId) {
   const name = catalog.exercisesById.get(exerciseId);
   if (name) return name;
+  // 705: say plainly when the ID is a variant (actionLibraryId) of a known group or a diagnostic-only record,
+  // instead of hiding "not found" behind a partial-catalog message. The ID is still rejected.
+  const owner = Array.isArray(catalog.exercises) ? catalog.exercises.find((record) => Array.isArray(record?.actionLibraryVariants) && record.actionLibraryVariants.some((variant) => variant?.id === exerciseId)) : null;
+  if (owner) throw new Error(`ID ${exerciseId} nie istnieje w katalogu jako ID grupy ćwiczenia: to ID wariantu (actionLibraryId) ćwiczenia „${owner.title}” (ID grupy ${owner.entryId ?? owner.id}). Podaj id=${owner.entryId ?? owner.id} i actionLibraryId=${exerciseId}.`);
+  if (catalog.diagnosticRecordsById?.has?.(exerciseId)) throw new Error(`ID ${exerciseId} nie istnieje w katalogu jako wykonywalne ćwiczenie (rekord tylko diagnostyczny). Wybierz ćwiczenie przez speediance_search_exercises.`);
   if (catalog.catalogStatus === 'partial') {
     const failedNames = catalog.incompleteCategories.map((item) => item.category).join(', ');
     throw new Error(`ID ${exerciseId} nie występuje w otrzymanych wynikach, ale katalog jest niekompletny (${failedNames}). Nie można potwierdzić, czy to ćwiczenie znajduje się w pominiętej kategorii. Ponów pobieranie katalogu przed podglądem lub zapisem.`);

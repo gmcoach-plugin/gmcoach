@@ -575,3 +575,70 @@ export function createTemplateReservationExecutor({ journalPath, isRequestNotSen
     return entry.promise;
   };
 }
+
+/**
+ * 733 (live 1.0.732: "Existing calendar reservation conflicts with cycle; nothing is overwritten." — a dead end): every
+ * cycle date holding a reservation not owned by this cycle is listed (date, session, reservation code and name), with the
+ * first start date at which the whole cycle (same session spacing) is free, and three clickable options. Read-only:
+ * GM Coach never deletes calendar reservations; replacing them is the user's own step in the Speediance app.
+ */
+const reservationName = plan => ['name', 'title', 'templateName', 'planName', 'trainingName', 'courseName'].map(key => plan?.[key]).find(value => typeof value === 'string' && value.trim())?.trim() ?? null;
+export function foreignCalendarReservations(planList, ownCode = null) {
+  const rows = (Array.isArray(planList) ? planList : []).map(plan => ({ plan, entry: classifyCalendarTemplateEntry(plan) })).filter(row => row.entry?.isReservation);
+  if (!rows.length || (ownCode && rows.length === 1 && rows[0].entry.code === ownCode)) return [];
+  const foreign = rows.filter(row => row.entry.code !== ownCode);
+  return (foreign.length ? foreign : rows).map(row => ({ code: row.entry.code, name: reservationName(row.plan) }));
+}
+const shiftDate = (date, days) => { const d = new Date(date + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10); };
+/**
+ * 735 (live 1.0.726, confirmed by calendar readback: deleting a custom template also deletes its calendar reservations).
+ * A custom reservation's code IS its template code (calendarPlanCode: code/templateCode), so conflicting dates map to
+ * exact templates. Only a proposal: deletion still needs explicit consent per template and speediance_delete_saved_program.
+ */
+export function conflictingTemplateGroups(conflicts) {
+  const byCode = new Map();
+  for (const row of Array.isArray(conflicts) ? conflicts : []) for (const r of row.reservations ?? []) {
+    if (!r?.code) continue;
+    const entry = byCode.get(r.code) ?? { code: r.code, name: r.name ?? null, dates: [] };
+    if (!entry.name && r.name) entry.name = r.name;
+    if (!entry.dates.includes(row.date)) entry.dates.push(row.date);
+    byCode.set(r.code, entry);
+  }
+  return [...byCode.values()].map(t => ({ ...t, dates: t.dates.sort() }));
+}
+export function conflictingTemplatesHow(templates) {
+  return 'Usunięcie szablonu w Speediance kasuje też jego rezerwacje w kalendarzu (potwierdzone odczytem 1.0.726). Szablony i daty, które znikną: ' + templates.map(t => (t.name ?? t.code) + ' [' + t.code + ']: ' + t.dates.join(', ')).join('; ') + '. Usunięcia NIE da się cofnąć (może też zniknąć historia wykonań). Kroki: 1) speediance_get_saved_program dla każdego kodu; 2) pokaż nazwę, kod i daty i zapytaj o wyraźną zgodę; 3) tylko po zgodzie speediance_delete_saved_program (program_code, program_name, base_digest, confirm=true, verify_calendar_dates=[daty tego szablonu]); 4) jeśli calendarAfterDelete.cleared=false, powiedz to uczciwie i zaproponuj ręczne usunięcie w aplikacji albo shift_start; 5) gdy wszystkie daty wolne, ponów ten sam zapis. GM Coach nie usuwa niczego automatycznie.';
+}
+/** 735: after a verified template delete, which of the given dates still hold a reservation of that template code. */
+export function reservationsRemainingAfterDelete(dayList, code, dates) {
+  const remaining = [], unreadable = [];
+  for (const date of Array.isArray(dates) ? dates : []) {
+    const day = dayList(date);
+    if (day === undefined) { unreadable.push(date); continue; }
+    if ((Array.isArray(day) ? day : []).some(plan => { const e = classifyCalendarTemplateEntry(plan); return e?.isReservation && e.code === code; })) remaining.push(date);
+  }
+  return { checkedDates: (dates ?? []).length - unreadable.length, remaining, unreadable, cleared: remaining.length === 0 && unreadable.length === 0 };
+}
+export function planCalendarConflicts(rows, dayList, ownCodeFor = () => null, { maxShiftDays = 63, ownCodes = [] } = {}) {
+  const list = (Array.isArray(rows) ? rows : []).filter(row => typeof row?.date === 'string');
+  const conflicts = list.map(row => ({ date: row.date, sessionId: row.sessionId ?? null, reservations: foreignCalendarReservations(dayList(row.date), ownCodeFor(row.sessionId)) })).filter(row => row.reservations.length);
+  if (!conflicts.length) return { conflicts: [] };
+  const own = new Set(ownCodes.filter(Boolean));
+  const startDate = list.map(row => row.date).sort()[0];
+  const busy = date => { const day = dayList(date); if (day === undefined) return undefined; return foreignCalendarReservations(day, null).some(row => !own.has(row.code)); };
+  const findShift = step => { for (let d = step; d <= maxShiftDays; d += step) { let ok = true; for (const row of list) { const b = busy(shiftDate(row.date, d)); if (b === undefined) return null; if (b) { ok = false; break; } } if (ok) return d; } return null; };
+  const any = findShift(1), week = findShift(7);
+  const firstFreeStartDate = any === null ? null : shiftDate(startDate, any);
+  const sameWeekdays = week === null ? null : shiftDate(startDate, week);
+  const names = [...new Set(conflicts.flatMap(row => row.reservations.map(r => r.name ?? r.code)))];
+  const dates = conflicts.map(row => row.date);
+  const conflictingTemplates = conflictingTemplateGroups(conflicts);
+  const options = [
+    { id: 'shift_start', label: firstFreeStartDate ? `Przesuń start na ${firstFreeStartDate} (pierwszy wolny dzień)` : 'Przesuń start (brak wolnego terminu w ' + maxShiftDays + ' dniach — wybierz datę)', startDate: firstFreeStartDate, ...(sameWeekdays && sameWeekdays !== firstFreeStartDate ? { sameWeekdaysStartDate: sameWeekdays, sameWeekdaysLabel: `albo ${sameWeekdays} (te same dni tygodnia)` } : {}), how: 'gm_coach_build_cycle z cycleDraftRef i startDate, nowy podgląd, potem zapis.' },
+    { id: 'delete_conflicting_templates', label: 'Usuń szablony tych rezerwacji (nieodwracalne, tylko za wyraźną zgodą)', requiresExplicitConsent: true, irreversible: true, templates: conflictingTemplates, how: conflictingTemplatesHow(conflictingTemplates) },
+    { id: 'replace_reservations', label: 'Zastąp istniejące rezerwacje (tylko za wyraźną zgodą)', requiresExplicitConsent: true, how: 'GM Coach nie usuwa rezerwacji z kalendarza. Za zgodą użytkownik usuwa w aplikacji Speediance rezerwacje z dat: ' + dates.join(', ') + ', potem ponów ten sam zapis (dziennik wznowi bez duplikatów).' },
+    { id: 'cancel', label: 'Anuluj zapis', how: 'Nic nie zapisano; szkic zostaje do późniejszej decyzji.' }
+  ];
+  const message = `Kalendarz ma już rezerwacje w dniach cyklu: ${conflicts.slice(0, 12).map(row => row.date + ' (' + row.reservations.map(r => r.name ?? r.code).join(', ') + ')').join('; ')}${conflicts.length > 12 ? ` i ${conflicts.length - 12} więcej` : ''}. Nic nie nadpisano ani nie zapisano. Zapytaj klikanymi opcjami: 1) ${options[0].label}${options[0].sameWeekdaysLabel ? ' ' + options[0].sameWeekdaysLabel : ''}; 2) ${options[1].label}: ${conflictingTemplates.map(t => (t.name ?? t.code) + ' [' + t.code + '] ' + t.dates.join(', ')).join('; ')}; 3) ${options[2].label}; 4) ${options[3].label}. Następny krok dla 2): speediance_get_saved_program dla każdego kodu, pokaż nazwę, kod i daty, które znikną, ostrzeż, że usunięcia nie da się cofnąć, i po wyraźnej zgodzie speediance_delete_saved_program z verify_calendar_dates; potem ponów ten sam zapis.`;
+  return { conflicts, reservationNames: names, startDate, firstFreeStartDate, shiftDays: any, ...(sameWeekdays ? { sameWeekdaysStartDate: sameWeekdays } : {}), options, message };
+}

@@ -37,7 +37,11 @@ export function encodeSavedPresentation(source){
  for(const [field,limit]of [['nativeStaticDisplayReadOnly',16000],['presetDisplayReadOnly',16384],['savedReadSemanticMetadataReadOnly',4096]])if(value[field]!==undefined&&Buffer.byteLength(JSON.stringify(value[field]),'utf8')>limit)throw new TypeError('Presentation control envelope exceeds bound.');
  const out={};for(const [key,v]of Object.entries(value))if(envelopeNames.has(key))out[key]=v;
  out.outputView='presentation';out.presentationSchema='gm-coach.saved-presentation.v1';out.writeReady=false;out.scientificApproval=false;out.requiresFullReadForMutation=true;
- out.omittedFields=Object.keys(value).filter(key=>!envelopeNames.has(key)&&key!=='exercises');out.sharedSetFields=[];const index=new Map();
+ out.omittedFields=Object.keys(value).filter(key=>!envelopeNames.has(key)&&key!=='exercises');
+ // 727 (live 1.0.726: ~6 extra full reads only to get base_digest for speediance_delete_saved_program): the concurrency
+ // token for deletion only (delete re-reads the template and compares it); never an edit/write authority.
+ if(typeof value.baseDigest==='string'&&/^[a-f0-9]{64}$/.test(value.baseDigest))out.deleteBaseDigest=value.baseDigest;
+ out.sharedSetFields=[];const index=new Map();
  out.exercises=value.exercises.map(ex=>{if(!ex||Array.isArray(ex)||typeof ex!=='object'||!Array.isArray(ex.sets))throw new TypeError('Presentation sets missing.');return {...ex,sets:ex.sets.map(set=>{
   if(!set||Array.isArray(set)||typeof set!=='object')throw new TypeError('Invalid presentation set.');if(Object.hasOwn(set,'sharedFieldsRefs'))throw new TypeError('Presentation reserved-field-collision.');const row={...set},refs={};
   for(const field of sharedNames)if(Object.hasOwn(row,field)){if(row[field]===undefined)continue;const key=JSON.stringify([field,row[field]]);let id=index.get(key);if(id===undefined){id=out.sharedSetFields.length;index.set(key,id);out.sharedSetFields.push({field,value:row[field]});}refs[field]=id;delete row[field];}

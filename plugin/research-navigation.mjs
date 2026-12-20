@@ -6,6 +6,7 @@ const TOPIC_TERMS=Object.freeze({
   muscle_mass:['muscle mass','lean mass','hypertroph'],
   exercise:['']
 });
+import {MAX_CANONICAL_BATCH_SOURCES} from './research-batch-projection.mjs';
 const fold=value=>String(value??'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
 export function findResearchInRetainedBatches({getBatch,now=Date.now,batchIds,topic,terms,termMatch='phrase',category,limit=12}){
   if(typeof getBatch!=='function'||typeof now!=='function'||!Array.isArray(batchIds)||batchIds.length<1||batchIds.length>8||new Set(batchIds).size!==batchIds.length||batchIds.some(id=>typeof id!=='string'||id.length<1||id.length>128)||!Object.hasOwn(TOPIC_TERMS,topic)||terms!==undefined&&(typeof terms!=='string'||terms.length>100)||!['phrase','all_words'].includes(termMatch)||topic==='exercise'&&!terms?.trim()||category!==undefined&&(typeof category!=='string'||category.length>80)||!Number.isSafeInteger(limit)||limit<1||limit>12)throw new Error('Invalid bounded research navigation request.');
@@ -14,7 +15,7 @@ export function findResearchInRetainedBatches({getBatch,now=Date.now,batchIds,to
   for(const batchId of batchIds){
     const batch=getBatch(batchId);
     if(!batch||batch.batchId!==batchId||!Number.isFinite(batch.expiresAt)||batch.expiresAt<=now())throw new Error('UNKNOWN_OR_EXPIRED_BATCH');
-    if(!Array.isArray(batch.sources)||batch.sources.length>40)throw new Error('INVALID_CANONICAL_BATCH');
+    if(!Array.isArray(batch.sources)||batch.sources.length>MAX_CANONICAL_BATCH_SOURCES)throw new Error('INVALID_CANONICAL_BATCH');
     coverage.push({batchId,sourceCount:batch.sources.length});
     for(const source of batch.sources){
       if(!source||typeof source.id!=='string'||!/^pubmed:\d{1,12}$/.test(source.id)||typeof source.title!=='string'||!Array.isArray(source.matchedCategories))throw new Error('INVALID_CANONICAL_BATCH');

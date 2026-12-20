@@ -8,6 +8,9 @@ const text=(value,max)=>typeof value==='string'&&value.length<=max&&value.isWell
 const strings=(value,count,max)=>{if(!Array.isArray(value)||value.length>count)throw Error();const result=[];for(let i=0;i<value.length;i++){const v=own(value,String(i));if(!text(v,max)||!v)throw Error();result.push(v);}return result;};
 const boundary=(value,offset)=>offset===0||offset===value.length||!(value.charCodeAt(offset-1)>=0xd800&&value.charCodeAt(offset-1)<=0xdbff&&value.charCodeAt(offset)>=0xdc00&&value.charCodeAt(offset)<=0xdfff);
 const preview=value=>{let end=Math.min(160,value.length);if(!boundary(value,end))end--;return {titlePreview:value.slice(0,end),titlePreviewTruncated:end<value.length,titleUtf16Length:value.length,titleSha256:sha(value)};};
+// 713 (live 1.0.712: a 10-category search with maxResultsPerQuery 5 retained 46 sources and every abstract read of it
+// failed INVALID_CANONICAL_BATCH): the bound is the largest batch the search can create (16 queries × 5 results).
+export const MAX_CANONICAL_BATCH_SOURCES=80;
 export const RESEARCH_PROJECTION_ERROR_CODES=Object.freeze(['INVALID_ARGUMENTS','UNKNOWN_OR_EXPIRED_BATCH','INVALID_CANONICAL_BATCH','INVALID_OFFSET','OUTPUT_BUDGET_TOO_SMALL','SOURCE_NOT_IN_BATCH','ABSTRACT_UNAVAILABLE']);
 const fail=code=>({ok:false,readOnly:true,scientificApproval:false,executableAllowed:false,error:{code}});
 
@@ -29,7 +32,7 @@ export function createResearchBatchProjectionReader({getBatch,now=Date.now}={}){
    if(!plain(batch)||own(batch,'batchId')!==input.batchId)return fail('UNKNOWN_OR_EXPIRED_BATCH');
    const expiresAt=own(batch,'expiresAt');
    if(!Number.isFinite(timestamp)||!Number.isFinite(expiresAt)||expiresAt<=timestamp)return fail('UNKNOWN_OR_EXPIRED_BATCH');
-   const sources=own(batch,'sources');if(!Array.isArray(sources)||sources.length>40)return fail('INVALID_CANONICAL_BATCH');
+   const sources=own(batch,'sources');if(!Array.isArray(sources)||sources.length>MAX_CANONICAL_BATCH_SOURCES)return fail('INVALID_CANONICAL_BATCH');
    const rows=[],ids=new Set();
    for(let i=0;i<sources.length;i++){
     const s=own(sources,String(i));if(!plain(s))return fail('INVALID_CANONICAL_BATCH');

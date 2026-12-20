@@ -18,7 +18,7 @@ const VERSION_GATE_CODES = Object.freeze(['SPEEDIANCE_APP_VERSION_REQUIRED', 'SP
 
 async function readBoundedJson(response) {
   const limit = 65536;
-  if (!response || response.status !== 200) fail('http');
+  if (!response || response.status !== 200) throw Object.assign(new NativeLoginError('http'), { httpStatus: response?.status });
   if (!response.body || typeof response.body.getReader !== 'function') fail('response');
   const reader = response.body.getReader();
   const chunks = [];
@@ -60,15 +60,22 @@ export async function nativeLogin({ email, password, region, loginClientType = '
   const negotiated = fixedVersion === undefined;
   let version = fixedVersion ?? String(versionPolicy.requestVersion({ region }).versionCode);
   const headers = { Host: host, Timestamp: nextRequestTimestamp(), Versioncode: version, App_type: appType, Timezone: 'GMT', Utc_offset: '+0000', 'Content-Type': 'application/json', 'Accept-Language': 'en', 'User-Agent': 'Dart/3.9 (dart:io)', Mobiledevices: '{"brand":"google","device":"emulator64_x86_64_arm64","deviceType":"sdk_gphone64_x86_64","os":"","os_version":"31","manufacturer":"Google"}' };
+  // Diagnostyka hosta: bez dowodu w odpowiedziach nie zgadujemy innego hosta, tylko pokazujemy, który zawiódł.
+  function tagHost(error) {
+    if (['http', 'transport', 'timeout', 'response', 'response-too-large'].includes(error.code) && error.host === undefined) {
+      error.host = host;
+      error.message += ' (host: ' + host + (error.httpStatus ? ', HTTP ' + error.httpStatus : '') + ', region: ' + region + ')';
+    }
+    return error;
+  }
   async function attempt(endpoint, payload) {
     const controller = new AbortController();
     let timer;
-    const timeout = new Promise((_, reject) => { timer = setTimeout(() => { controller.abort(); reject(new NativeLoginError('timeout')); }, timeoutMs); });
+    const timeout = new Promise((_, reject) => { timer = setTimeout(() => { controller.abort(); reject(tagHost(new NativeLoginError('timeout'))); }, timeoutMs); });
     try {
       return await Promise.race([Promise.resolve().then(async () => readBoundedJson(await fetchImpl(`https://${host}/api/app/v2/login/${endpoint}`, { method: 'POST', headers: { ...headers }, body: JSON.stringify(payload), signal: controller.signal, redirect: 'error' }))), timeout]);
     } catch (error) {
-      if (error instanceof NativeLoginError) throw error;
-      fail('transport');
+      throw tagHost(error instanceof NativeLoginError ? error : new NativeLoginError('transport'));
     } finally { clearTimeout(timer); controller.abort(); }
   }
   async function post(endpoint, payload) {
@@ -96,7 +103,7 @@ export async function nativeLogin({ email, password, region, loginClientType = '
     }
   }
   const identity = await post('verifyIdentity', { type: 2, userIdentity: email.trim() });
-  if (identity.isExist === false) fail('account-not-found');
+  if (identity.isExist === false) throw Object.assign(new NativeLoginError('account-not-found', 'Speediance login failed (account-not-found, host: ' + host + ', region: ' + region + ').'), { host });
   if (identity.hasPwd === false) fail('password-not-set');
   if (identity.isExist !== true || identity.hasPwd !== true) fail('identity');
   const session = await post('byPass', { userIdentity: email.trim(), password, type: 2 });

@@ -55,7 +55,8 @@ export async function runCliWithRecovery(runtime, args, options, execute) {
 
   const command = await runtime.resolve();
   if (!command) {
-    const error = new Error('No runnable Speediance CLI was found in the configured or bundled locations.');
+    const reason = typeof runtime.lastFailure === 'function' ? runtime.lastFailure() : null;
+    const error = new Error('No runnable Speediance CLI was found in the configured or bundled locations.' + (reason ? ' ' + reason : ''));
     error.code = CLI_NOT_FOUND_CODE;
     throw error;
   }

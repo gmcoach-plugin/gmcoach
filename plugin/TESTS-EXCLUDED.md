@@ -11,11 +11,13 @@ Wymagaja prywatnych danych konta lub fixtures, ktorych nie dolaczono:
 - tests/client-version-negotiation.test.mjs
 - tests/coaching-memory.test.mjs
 - tests/coaching-profile.test.mjs
+- tests/coach-skill-699.test.mjs
 - tests/completed-exercise-history.test.mjs
 - tests/completed-history-comparison-transport.test.mjs
 - tests/completed-session-reader.test.mjs
 - tests/cycle-draft-store.test.mjs
 - tests/equipment-order-real.test.mjs
+- tests/fix-695-regressions.test.mjs
 - tests/model-plan-ledger-instructions.test.mjs
 - tests/native-login.test.mjs
 - tests/period-statistics-public.test.mjs
@@ -33,6 +35,7 @@ Wymagaja prywatnych danych konta lub fixtures, ktorych nie dolaczono:
 - tests/server-log.test.mjs
 - tests/session-heart-transport.test.mjs
 - tests/session-rowing-transport.test.mjs
+- tests/skills-722.test.mjs
 - tests/static-protocol-context.test.mjs
 - tests/template-saving.test.mjs
 - tests/time-budget-late-transport.test.mjs

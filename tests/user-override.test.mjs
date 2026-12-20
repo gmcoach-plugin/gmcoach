@@ -66,15 +66,16 @@ test('an override for a different code still blocks and says so', async () => {
   await assert.rejects(preview('speediance_preview_program', { userOverride: userOverride(['time_budget']) }), /kod interview_incomplete\)\. Podany userOverride nie obejmuje tego kodu/);
 });
 
-test('"*" overrides every overridable guard, including the science gate', async () => {
-  const result = await preview('speediance_preview_program', { needsScience: true, userOverride: userOverride(['*']) });
+test('706: explicitly named codes override the guards, including the science gate; "*" is rejected', async () => {
+  await assert.rejects(preview('speediance_preview_program', { needsScience: true, userOverride: userOverride(['*']) }), /"\*" jest niedozwolone/);
+  const result = await preview('speediance_preview_program', { needsScience: true, userOverride: userOverride(['interview_incomplete', 'science_gate']) });
   assert.deepEqual(result.overriddenGuards.map(row => row.code).sort(), ['interview_incomplete', 'science_gate']);
   assert.equal(result.researchReviewStatus, 'not_reviewed_user_requested');
   assert.equal(result.scientificApproval, false);
 });
 
 test('Speediance API rejection cannot be overridden and explains what to do', async () => {
-  await assert.rejects(preview('speediance_preview_program', { apiFail: true, userOverride: userOverride(['*']) }), error => {
+  await assert.rejects(preview('speediance_preview_program', { apiFail: true, userOverride: userOverride(['interview_incomplete', 'speediance_api_rejected']) }), error => {
     assert.equal(error.guardCode, 'speediance_api_rejected');
     assert.match(error.message, /nie do pominięcia\)\. Co możesz zrobić: To odpowiedź serwera Speediance/);
     assert.match(error.message, /"overridable":false/);
@@ -82,9 +83,9 @@ test('Speediance API rejection cannot be overridden and explains what to do', as
   });
 });
 
-test('pending write override requires explicit confirmation text even with "*"', async () => {
+test('pending write override requires explicit confirmation text even with its code', async () => {
   const core = build(async () => { override.guardBlock('pending_write_unknown', 'Ten sam plan ma nierozstrzygnięty stary zapis; nie ponawiaj POST.'); return { saved: true }; });
-  await assert.rejects(core('speediance_create_program', { userOverride: userOverride(['*']) }), /gm_coach_reconcile_pending_program_write/);
+  await assert.rejects(core('speediance_create_program', { userOverride: userOverride(['pending_write_unknown']) }), /gm_coach_reconcile_pending_program_write/);
   const result = await core('speediance_create_program', { userOverride: { ...userOverride(['pending_write_unknown']), confirmPendingWriteDidNotHappen: 'Sprawdziłem aplikację, tego planu tam nie ma.' } });
   assert.equal(result.saved, true);
   assert.equal(result.overriddenGuards[0].userConfirmation, 'Sprawdziłem aplikację, tego planu tam nie ma.');
@@ -109,10 +110,10 @@ test('real server lists userOverride and stops a disconnected account with an ex
     for (const name of ['speediance_preview_program', 'speediance_create_program', 'speediance_preview_training_cycle', 'speediance_schedule_saved_program', 'gm_coach_audit_training_interview']) {
       assert.deepEqual(listed.find(tool => tool.name === name).inputSchema.properties.userOverride, override.userOverrideSchema, name);
     }
-    const blocked = await request('tools/call', { name: 'speediance_preview_program', arguments: { profile: 'nieistniejacy', userOverride: userOverride(['*']) } });
+    const blocked = await request('tools/call', { name: 'speediance_preview_program', arguments: { profile: 'nieistniejacy', userOverride: userOverride(['interview_incomplete']) } });
     assert.equal(blocked.result.isError, true);
     assert.match(blocked.result.content[0].text, /\[GM Coach/);
-    const unsupported = await request('tools/call', { name: 'speediance_list_accounts', arguments: { userOverride: userOverride(['*']) } });
+    const unsupported = await request('tools/call', { name: 'speediance_list_accounts', arguments: { userOverride: userOverride(['interview_incomplete']) } });
     assert.match(unsupported.result.content[0].text, /userOverride nie dotyczy speediance_list_accounts/);
   } finally {
     child.kill();

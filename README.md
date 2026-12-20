@@ -80,6 +80,19 @@ When the plan is ready, GM Coach shows the full workout, explains its choices an
   <img src="docs/gm-coach-plan-approval.png" alt="GM Coach showing a complete Saturday workout with Eccentric mode, ready for approval" width="640">
 </p>
 
+## What's new in 1.0.736
+
+- **Interrupted cycle write can be finished:** if saving a multi-week cycle stops partway, it can be resumed without a false "cycle prescription changed" error.
+- **Whole cycle in one or two steps** (`gm_coach_build_cycle`) with automatic fixes, warm-up, stretching and deload taken from your previous plan.
+- **Progression and continuity:** progression between blocks is checked for realism, and doses, %1RM and exercises continue from your previous plan.
+- **Weighted warm-up ramp** calculated from your working load, always lighter than the work.
+- **Calendar conflicts** are found in the preview, with clear options (another start date or deleting conflicting templates after your approval).
+- **Full plan in tables before consent** to save.
+- **New skills:** posture correction and nutrition; local body measurements and a progress report.
+- **Readable template names** in Polish or English and a Speediance-based session time estimate.
+
+Full list of changes: [releases](https://github.com/gmcoach-plugin/gmcoach/releases).
+
 ## What's new in 1.0.694
 
 - **Fixed** the "researchCategories is not iterable" error when planning multiple weeks.

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 
 async function readProjectFile(relativePath) {
-  return readFile(relativePath.startsWith('tests/') ? new URL('./' + relativePath.slice(6), import.meta.url) : path.join(projectRoot, relativePath), 'utf8');
+  return readFile(path.join(projectRoot, relativePath), 'utf8');
 }
 
 test('plugin MCP manifests use accepted executable and contained server paths', async () => {
@@ -230,7 +230,7 @@ test('exercise history bounds its opt-in session scan and uses the same reader a
   assert.match(history, /scanCompletedExerciseHistory\(\{/);
   assert.match(history, /groupId: exercise\.id/);
   assert.match(history, /fetchSession: \(\{ trainingId, type \}\) => readSessionForProfile\(profile, trainingId, type\)/);
-  assert.ok(server.includes('const session = await readSessionForProfile(profile, id, sessionType, includeTelemetry ? {apiRead:boundTelemetryRead} : undefined);'));
+  assert.ok(server.includes('session = await readSessionForProfile(profile, id, sessionType, includeTelemetry ? {apiRead:boundTelemetryRead} : undefined);'));
   const readerStart = server.indexOf('async function readSessionForProfile(');
   const readerEnd = server.indexOf('async function readHistoryForProfile(', readerStart);
   assert.ok(readerStart >= 0 && readerEnd > readerStart, 'inspect exact shared reader boundary');
@@ -300,21 +300,21 @@ test('actual session invalidation clears composite catalog keys for exact profil
   assert.ok(start > 0 && end > start);
   const construct = new Function('credentialStore', 'unlink', 'writeApprovals', 'exerciseLibraryCache', 'accessoryCatalogCache', source.slice(start, end) + '; return invalidateLocalSession;');
   for (const fail of [false, true]) {
-    const exercise = new Map([['alice:EU:1', 'old1'], ['alice:Global:2', 'old2'], ['alice2:EU:1', 'other'], ['alice-extra:EU:1', 'other2']]);
-    const accessory = new Map([['alice:EU', 'old'], ['alice2:EU', 'other']]);
-    const approvals = new Map([['old', {profile:'alice'}], ['other', {profile:'alice2'}]]);
+    const exercise = new Map([['patryk:EU:1', 'old1'], ['patryk:Global:2', 'old2'], ['patryk2:EU:1', 'other'], ['patryk-extra:EU:1', 'other2']]);
+    const accessory = new Map([['patryk:EU', 'old'], ['patryk2:EU', 'other']]);
+    const approvals = new Map([['old', {profile:'patryk'}], ['other', {profile:'patryk2'}]]);
     let secret = 'old-session'; let unlinks = 0;
     const invalidate = construct({getSecret:async()=>secret, deleteSecret:async()=>{if(!fail)secret=null;}}, async()=>{unlinks++;}, approvals, exercise, accessory);
     if (fail) {
-      await assert.rejects(invalidate({profile:'alice',token:'synthetic-token'}), /unieważnić starej sesji/);
+      await assert.rejects(invalidate({profile:'patryk',token:'synthetic-token'}), /unieważnić starej sesji/);
       assert.equal(exercise.size, 4); assert.equal(accessory.size, 2); assert.equal(unlinks, 0);
     } else {
-      await invalidate({profile:'alice',token:'synthetic-token'});
-      assert.equal(exercise.has('alice:EU:1'), false); assert.equal(exercise.has('alice:Global:2'), false);
-      assert.equal(accessory.has('alice:EU'), false);
-      assert.equal(exercise.get('alice2:EU:1'), 'other'); assert.equal(exercise.get('alice-extra:EU:1'), 'other2'); assert.equal(accessory.get('alice2:EU'), 'other');
+      await invalidate({profile:'patryk',token:'synthetic-token'});
+      assert.equal(exercise.has('patryk:EU:1'), false); assert.equal(exercise.has('patryk:Global:2'), false);
+      assert.equal(accessory.has('patryk:EU'), false);
+      assert.equal(exercise.get('patryk2:EU:1'), 'other'); assert.equal(exercise.get('patryk-extra:EU:1'), 'other2'); assert.equal(accessory.get('patryk2:EU'), 'other');
       assert.equal(approvals.has('old'), false); assert.equal(approvals.has('other'), true); assert.equal(unlinks, 1);
-      exercise.set('alice:EU:1', 'fresh-after-drift'); assert.equal(exercise.get('alice:EU:1'), 'fresh-after-drift');
+      exercise.set('patryk:EU:1', 'fresh-after-drift'); assert.equal(exercise.get('patryk:EU:1'), 'fresh-after-drift');
     }
   }
 });

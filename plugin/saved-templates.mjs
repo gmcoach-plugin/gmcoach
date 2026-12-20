@@ -1526,6 +1526,12 @@ function verifySavedTemplateReadback({
           }
         }
 
+        // 724: %1RM is a real prescription value; when both sides carry it, any difference blocks.
+        const pctCells = value => String(value ?? '').split(',').map(cell => cell.trim()).filter(Boolean);
+        if (pctCells(expectedAction.percent1rmStr).length && pctCells(actualAction.percent1rmStr).length) {
+          const e = pctCells(expectedAction.percent1rmStr), g = pctCells(actualAction.percent1rmStr), n = Math.max(e.length, g.length);
+          if (Array.from({ length: n }, (_, i) => Number(e.length === 1 ? e[0] : e[i]) === Number(g.length === 1 ? g[0] : g[i])).some(same => !same)) addFieldMismatch(mismatches, basePath + '.percent1rmStr', expectedAction.percent1rmStr, actualAction.percent1rmStr, 'Procent 1RM różni się od payloadu.');
+        }
         if (compareCapacities && Object.hasOwn(expectedAction, 'capacity')) {
           const expectedCapacity = Number(expectedAction.capacity);
           const actualCapacity = Number(actualAction.capacity);
@@ -1692,12 +1698,34 @@ export function acceptEquivalentReadbackDifferences(result, expectedPayload, rea
   const sameCells = (a, b) => { const x = cells(a), y = cells(b); const n = Math.max(x.length, y.length); for (let i = 0; i < n; i++) if ((x.length === 1 ? x[0] : x[i]) !== (y.length === 1 ? y[0] : y[i])) return false; return true; };
   const timedEquivalent = index => { const e = cells(expected[index]?.completionMethod), a = cells(actual[index]?.completionMethod); return a.every(cell => cell === '0') && e.every(cell => cell === '2') && sameCells(expected[index]?.countType, actual[index]?.countType); };
   const accepted = [];
+  // 724 (real GET 2026-12-18, HYP2 Gora A, Arm Circles on an Incline Bench 1x45 s): a timed no-load warmup/stretch row
+  // sent with weights 0 and completionMethod 2 came back with the device default load (2.0 kg) and a rep-coded
+  // completionMethod while the app still shows the 45 s timed set. Only that exact shape is equivalent: same IDs,
+  // static preset, identical setsAndReps, every sent set timed, no sent load, GET load a small default (<=5) and
+  // GET countType still timed (2). Any sent load, rep-coded send, different dose or larger GET load still blocks.
+  const timedNoLoadRow = index => {
+    const sent = expected[index] ?? {}, got = actual[index] ?? {};
+    if (Number(sent.templatePresetId) !== -1 || Number(got.templatePresetId ?? -1) !== -1) return false;
+    if (Number(sent.groupId) !== Number(got.groupId) || Number(sent.actionLibraryId) !== Number(got.actionLibraryId)) return false;
+    if (!cells(sent.completionMethod).every(cell => cell === '2') || !sameCells(sent.setsAndReps, got.setsAndReps)) return false;
+    if (!cells(sent.weights).every(cell => Number(cell) === 0)) return false;
+    const gotLoads = cells(got.weights);
+    return gotLoads.every(cell => cell !== '' && Number.isFinite(Number(cell)) && Number(cell) >= 0 && Number(cell) <= 5) && cells(got.countType).every(cell => cell === '2');
+  };
+  const unitRow = /^readback\.actionLibraryList\[(\d+)\]\.setsAndReps\[(\d+)\] unit$/;
   const keep = row => {
+    const unitAt = unitRow.exec(row.path ?? '');
+    if (unitAt) {
+      const index = Number(unitAt[1]);
+      if (timedNoLoadRow(index) && row.expected === 'seconds' && row.actual === 'reps') { accepted.push(row.path + ' (seria czasowa bez obciążenia: GET koduje completionMethod inaczej, countType=2 i ta sama dawka)'); return false; }
+      return true;
+    }
     if (row.path === 'readback.totalCapacity' && anyRm) { accepted.push('totalCapacity (Smart RM: pojemność wyliczana przez maszynę)'); return false; }
     const both = /^(readback\.actionLibraryList\[\d+\]\.[A-Za-z0-9]+) \(expected\)$/.exec(row.path ?? '');
     if (both) { const at2 = parse(both[1]); if (at2 && ['breakTime', 'counterweight', 'weights', 'capacity'].includes(at2.field) && absent(expected[at2.index]?.[at2.field]) && absent(actual[at2.index]?.[at2.field])) { accepted.push(row.path + ' (brak w payloadzie i w GET)'); return false; } return true; }
     const at = parse(row.path); if (!at) return true;
     const sent = expected[at.index] ?? {}, got = actual[at.index] ?? {};
+    if (at.field === 'weights' && timedNoLoadRow(at.index)) { accepted.push(row.path + ' (seria czasowa bez obciążenia: domyślny ciężar urządzenia ' + cells(got.weights)[0] + ')'); return false; }
     if (['breakTime', 'breakTime2', 'counterweight', 'counterweight2', 'weights'].includes(at.field) && absent(got[at.field])) {
       if (at.field === 'breakTime' || at.field === 'breakTime2') {
         const otherRest = at.field === 'breakTime' ? 'breakTime2' : 'breakTime';
@@ -1726,6 +1754,10 @@ export function acceptEquivalentReadbackDifferences(result, expectedPayload, rea
     if (at.field === 'weights' && rm(at.index) && cells(sent.weights).every(cell => Number(cell) === 3.5) && absent(got.counterweight) &&
       !absent(got.percent1rmStr) && !absent(got.counterweight2) && sameCells(sent.counterweight2, got.counterweight2) && cells(got.weights).every(cell => Number(cell) > 0)) {
       accepted.push(row.path + ' (Smart RM: GET pokazuje ciężar wyliczony przez maszynę dla RM ' + cells(got.counterweight2)[0] + ')'); return false;
+    }
+    // 724: Smart RM with %1RM: GET weights are the device-computed kg for the same %1RM and RM level (app shows e.g. 75.0kg(75%1RM)); a different %1RM or level still blocks.
+    if (at.field === 'weights' && rm(at.index) && !absent(sent.percent1rmStr) && !absent(got.percent1rmStr) && (() => { const x = cells(sent.percent1rmStr), y = cells(got.percent1rmStr), n = Math.max(x.length, y.length); for (let i = 0; i < n; i++) if (Number(x.length === 1 ? x[0] : x[i]) !== Number(y.length === 1 ? y[0] : y[i])) return false; return true; })() && !absent(got.counterweight2) && sameCells(sent.counterweight2, got.counterweight2) && cells(got.weights).every(cell => Number(cell) > 0)) {
+      accepted.push(row.path + ' (Smart RM: ciężar wyliczony przez Speediance dla ' + cells(got.percent1rmStr)[0] + '%1RM)'); return false;
     }
     if (at.field === 'countType' && (sameCells(sent.completionMethod, got.completionMethod) || timedEquivalent(at.index))) { accepted.push(row.path + ' (metadane jednostki; jednostkę rozstrzyga completionMethod)'); return false; }
     if (at.field === 'completionMethod' && timedEquivalent(at.index)) { accepted.push(row.path + ' (0 = seria czasowa przy zgodnym countType)'); return false; }

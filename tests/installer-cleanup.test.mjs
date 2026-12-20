@@ -67,7 +67,7 @@ test('Unix runtime reuse checks actual Node platform and architecture before nat
   assert.match(source, /refresh_dependencies == 0 && node_runtime_reused == 1.*\$plugin_dir\/bin\/speediance-cli/);
 });
 
-test('every Unix required_files shell token exists in the canonical package manifest', {skip:'source-tree only: needs unsanitized core hash, AGENTS.md, dev atoms or tests in package manifest'}, async () => {
+test('every Unix required_files shell token exists in the canonical package manifest', async () => {
   const source = await readInstaller('install-codex-desktop.sh');
   const body = source.match(/^required_files=\(\n([\s\S]*?)^\)/m)?.[1];
   assert.ok(body, 'required_files array must be present');

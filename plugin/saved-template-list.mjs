@@ -9,6 +9,7 @@ const HAS_MORE_KEYS = new Set(['hasnext', 'hasmore', 'hasnextpage', 'has_next', 
 const TOTAL_KEYS = new Set(['total', 'totalcount', 'totalrecords', 'totalelements']);
 const PAGE_COUNT_KEYS = new Set(['pagecount', 'totalpages', 'totalpage']);
 const MAX_WRAPPER_NODES = 256;
+export const SAVED_TEMPLATE_LIST_GUARD_CODE = 'saved_template_list_incomplete';
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -35,7 +36,7 @@ function parseTemplateList(envelope, { allowPartial = false, pageObservation = f
   const issues = [];
   let strictMessage = null;
   function incomplete(code, message, counts = {}) {
-    if (!allowPartial) { const error = new Error(message); error.code = 'saved_template_list_incomplete'; error.issue = { code, ...counts }; throw error; }
+    if (!allowPartial) { const error = new Error(message); error.code = SAVED_TEMPLATE_LIST_GUARD_CODE; error.guardCode = SAVED_TEMPLATE_LIST_GUARD_CODE; error.issue = { code, ...counts }; throw error; }
     strictMessage ??= message;
     issues.push({ code, ...counts });
   }
@@ -128,7 +129,13 @@ export async function getSavedCustomTemplates(profile, deviceType, apiRequest) {
   const observed = await getVerifiedSavedCustomTemplates(profile, deviceType, apiRequest);
   if (observed.completeness.status !== 'complete') {
     const issue = observed.completeness.issues[0];
-    throw new Error(observed.strictMessage ?? `Lista szablonów jest niekompletna (${issue?.code ?? 'unknown'}).`);
+    const cap = observed.verificationDiagnostics?.problem === 'api_list_cap_50'
+      ? ' Speediance zwrócił dokładnie 50 szablonów przy total=0, a kolejna strona była pusta; na prawdziwym koncie ten limit ukrył dalsze szablony, więc listy nie uznano za pełną. Konto może legalnie mieć więcej niż 50 szablonów; to nie jest błąd i nie wymaga usuwania. Zapis nowych planów i cykli korzysta wtedy z kodu zwróconego przez zapis i dokładnego odczytu, a operacje na istniejącym szablonie z jego dokładnego kodu.' : '';
+    const error = new Error((observed.strictMessage ?? `Lista szablonów jest niekompletna (${issue?.code ?? 'unknown'}).`) + cap);
+    error.code = SAVED_TEMPLATE_LIST_GUARD_CODE; error.guardCode = SAVED_TEMPLATE_LIST_GUARD_CODE;
+    error.issue = issue ? { ...issue } : { code: 'unknown' };
+    if (observed.verificationDiagnostics) error.verificationDiagnostics = { ...observed.verificationDiagnostics };
+    throw error;
   }
   return observed.templates;
 }

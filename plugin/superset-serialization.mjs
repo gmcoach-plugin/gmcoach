@@ -201,6 +201,7 @@ export function expandPlanForSerialization(plan) {
       entries.push({ exercise: stepExercise, sets: [{ ...step.set, rest: step.restAfterSeconds }], superset: true });
     }
   }
+  mergeRampUpEntries(entries);
   if (entries.reduce((total, entry) => total + entry.sets.length, 0) > MAX_SERIALIZED_LOGICAL_STEPS) {
     throw new Error('Plan rozwija się do ponad 100 kroków/serii API po zapisaniu superserii. Zmniejsz liczbę rund.');
   }
@@ -275,4 +276,27 @@ export function normalizeSupersetBlocks(rawBlocks, exercises) {
       steps: serialized.steps
     };
   });
+}
+
+/**
+ * 731: a Customize ramp-up (warm-up entry) directly followed by the Customize work of the same exercise (same group, variant,
+ * unit and side prescription, not a superset) is ONE Speediance position: ramp sets first, then the work sets. A loadType is
+ * per position in the API, so a ramp before Smart RM work stays its own position. Ramp sets above 90% of the first work set
+ * (or not lighter) are never written into the merged position.
+ */
+export function mergeRampUpEntries(entries) {
+  for (let i = 0; i < entries.length - 1; i++) {
+    const ramp = entries[i], work = entries[i + 1];
+    const w = ramp.exercise, m = work.exercise;
+    if (ramp.superset || work.superset || (w.section ?? 'main') !== 'warmup' || (m.section ?? 'main') !== 'main') continue;
+    if (w.loadType !== 'customize-manual' || m.loadType !== 'customize-manual' || w.id !== m.id || (w.actionLibraryId ?? null) !== (m.actionLibraryId ?? null)) continue;
+    if ((w.unilateralPrescription ?? null) !== (m.unilateralPrescription ?? null)) continue;
+    const workSets = (work.sets ?? []).filter(set => set?.dropSet !== true);
+    const c = workSets[0]?.weight, unit = workSets[0]?.weightUnit;
+    if (!(c > 0) || !Array.isArray(ramp.sets) || !ramp.sets.length) continue;
+    if (ramp.sets.some(set => set?.weightUnit !== unit || !Number.isFinite(set?.weight) || set?.unit !== workSets[0]?.unit)) continue;
+    const kept = ramp.sets.filter(set => set.weight <= c * 0.9 + 1e-9 && set.weight < c);
+    entries.splice(i, 2, { ...work, sets: [...kept, ...work.sets], rampUpSets: kept.length, rampUpEntryId: w.entryId ?? null });
+  }
+  return entries;
 }

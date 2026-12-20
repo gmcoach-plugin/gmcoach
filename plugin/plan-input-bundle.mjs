@@ -16,7 +16,7 @@ export async function collectPlanInputs(args,{resolveProfile,readProfileConfig,a
   const startedAt=performance.now();
   const phaseTimingsMs={};
   if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).some(key=>!['profile','month','program_codes','days','consent_to_read_history','include_recent_session_details'].includes(key)))throw new Error('Unexpected plan input fields.');
-  if(args.consent_to_read_history!==true)throw new Error('Plan inputs require explicit history read consent.');
+  if(args.consent_to_read_history!==true)throw new Error('Plan inputs require explicit history read consent. Po zgodzie użytkownika na odczyt historii dodaj consent_to_read_history:true, np. {"profile":"<profil>","consent_to_read_history":true,"program_codes":["<kod>"]}.');
   if(args.include_recent_session_details!==undefined&&typeof args.include_recent_session_details!=='boolean')throw new Error('Invalid recent detail flag.');
   if(typeof args.profile!=='string'||!args.profile.trim()||typeof args.month!=='string'||!/^\d{4}-(0[1-9]|1[0-2])$/.test(args.month)||!Number.isSafeInteger(args.days)||args.days<1||args.days>90||!Array.isArray(args.program_codes)||args.program_codes.length>4||new Set(args.program_codes).size!==args.program_codes.length||args.program_codes.some(code=>typeof code!=='string'||!/^[A-Za-z0-9._-]{1,128}$/.test(code)))throw new Error('Invalid bounded plan inputs request.');
   const profile=await resolveProfile(args.profile);

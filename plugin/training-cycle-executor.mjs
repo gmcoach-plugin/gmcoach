@@ -64,7 +64,7 @@ function validate(record, identity, sessions, occurrences) {
 /** Production orchestrator. Callbacks must perform real science/context checks,
  * remote mutations and readback; none of their success is inferred here. */
 export async function executeTrainingCycle({ journalPath, accountFingerprint, prescriptionDigest, sessions, occurrences, continuationCheckpointFloor = null, adoptableJournals = null,
-  revalidate, checkCalendar, createSession, reconcileSession, verifySession, reserve, verifyReservation, isRequestNotSent = () => false }) {
+  revalidate, checkCalendar, createSession, reconcileSession, verifySession, reserve, verifyReservation, isRequestNotSent = () => false, isDefinitiveCreateRejection = () => false }) {
   if (!/^[a-f0-9]{64}$/.test(accountFingerprint ?? '') || !/^[a-f0-9]{64}$/.test(prescriptionDigest ?? '') || !Array.isArray(sessions) || !sessions.length || sessions.length > 364 || !Array.isArray(occurrences) || !occurrences.length || occurrences.length > 364) throw new Error('Invalid cycle execution identity.');
   for (const fn of [revalidate, checkCalendar, createSession, reconcileSession, verifySession, reserve, verifyReservation]) if (typeof fn !== 'function') throw new Error('Missing cycle execution capability.');
   if (new Set(sessions.map(row => row.sessionId)).size !== sessions.length || new Set(occurrences.map(row => row.occurrenceId)).size !== occurrences.length) throw new Error('Duplicate cycle operation identities.');
@@ -116,7 +116,7 @@ export async function executeTrainingCycle({ journalPath, accountFingerprint, pr
           const started = Object.values(old.sessions).some(entry => entry.state !== 'new') || Object.values(old.occurrences).some(entry => entry.state !== 'new');
           if (!started) continue;
           const same = sessions.every(row => old.sessions[row.sessionId].executionDigest === row.executionDigest) && Object.keys(old.occurrences).length === occurrences.length && occurrences.every(row => old.occurrences[row.occurrenceId]);
-          if (!same) throw new Error('Wcześniejszy dziennik tego cyklu ma rozpoczęte sesje z innym payloadem; nowe tworzenie zablokowano, aby uniknąć duplikatów.');
+          if (!same) { const created = Object.entries(old.sessions).filter(([, entry]) => entry.templateCode || entry.returnedCode).map(([id, entry]) => id + '=' + (entry.templateCode ?? entry.returnedCode)); const changed = sessions.filter(row => old.sessions[row.sessionId].executionDigest !== row.executionDigest).map(row => row.sessionId); throw Object.assign(new Error('Wcześniejszy dziennik tego cyklu ma rozpoczęte sesje z innym payloadem (zmienione: ' + changed.join(', ') + '; szablony już na koncie: ' + (created.join(', ') || 'brak') + '); nowe tworzenie zablokowano, aby uniknąć duplikatów. Decyzja użytkownika: (1) zostaw istniejące szablony i przygotuj podgląd dokładnie tego samego planu co wcześniej, żeby dokończyć zapis; (2) zastąp poprawionym planem (za zgodą użytkownika): gm_coach_reconcile_pending_program_write {confirm:true, abandon_cycle_journal:"' + String(other).split(/[\\/]/).pop() + '", replace_journal_templates:true} — usuwa tylko szablony tego dziennika i archiwizuje go; potem zapisz nowy plan.'), { cycleJournalConflict: { journal: String(other).split(/[\\/]/).pop(), changedSessions: changed, createdTemplates: created } }); }
           record = { ...old, identity };
           await save(journalPath, record);
           break;
@@ -136,6 +136,8 @@ export async function executeTrainingCycle({ journalPath, accountFingerprint, pr
         const entry = record.sessions[session.sessionId];
         if (entry.state === 'pending') {
           const code = await reconcileSession(session, entry);
+          if (code && entry.returnedCode !== undefined && code !== entry.returnedCode) throw new Error('Uncertain cycle creation reconciliation differs from journaled response code; no POST replay.');
+          if (code && Object.entries(record.sessions).some(([id, other]) => id !== session.sessionId && other.templateCode === code)) throw new Error('Uncertain cycle creation reconciled to a code owned by another session; no POST replay.');
           if (!code || !await verifySession(session, code)) throw new Error('Uncertain cycle creation remains blocked; no POST replay.');
           entry.state = 'verified'; entry.templateCode = code; await save(journalPath, record);
         } else if (['new', 'preparing'].includes(entry.state)) {
@@ -143,12 +145,21 @@ export async function executeTrainingCycle({ journalPath, accountFingerprint, pr
           entry.state = 'preparing'; await save(journalPath, record);
           // Preserve uncertainty unless the private transport capability proves this request never reached fetch.
           let code;
-          try { code = await createSession(session, async baseline => { entry.baselineCodes = baseline; await save(journalPath, record); }, async () => { entry.state = 'pending'; await save(journalPath, record); }); }
+          try { code = await createSession(session, async baseline => { entry.baselineCodes = baseline; await save(journalPath, record); }, async () => { entry.state = 'pending'; delete entry.returnedCode; await save(journalPath, record); }, async returned => {
+            // Exact code returned by this POST, journaled before any readback so an uncertain readback never needs the template list.
+            if (entry.state !== 'pending' || typeof returned !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(returned)) throw new Error('Invalid create response code checkpoint.');
+            const owned = Object.entries(record.sessions).some(([id, other]) => id !== session.sessionId && (other.templateCode === returned || other.returnedCode === returned));
+            if (owned) throw new Error('Create response returned a code already owned by another session of this cycle; no POST replay.');
+            entry.returnedCode = returned; await save(journalPath, record);
+          }); }
           catch (error) {
             if (isRequestNotSent(error, 'create') === true) { entry.state = 'preparing'; await save(journalPath, record); }
+            // Only server-owned provenance of an explicit API capacity refusal (no template created) re-opens the session.
+            else if (entry.state === 'pending' && entry.returnedCode === undefined && isDefinitiveCreateRejection(error) === true) { entry.state = 'preparing'; entry.lastCreateRejection = 'api-template-capacity'; await save(journalPath, record); }
             throw error;
           }
           if (entry.state !== 'pending') throw new Error('Create callback omitted durable dispatch checkpoint.');
+          if (entry.returnedCode !== undefined && code !== entry.returnedCode) throw new Error('Create result differs from journaled response code; no POST replay.');
           if (!code || !await verifySession(session, code)) throw new Error('Cycle creation readback failed; no POST replay.');
           entry.templateCode = code; entry.state = 'verified'; await save(journalPath, record);
         } else if (!await verifySession(session, entry.templateCode)) throw new Error('Verified cycle program was removed or changed; do not recreate automatically.');
@@ -197,6 +208,8 @@ export function assertContinuationCheckpointFloor(floor, current) {
     if (old.state === 'verified' && (fresh.state !== 'verified' || fresh.templateCode !== old.templateCode)) throw new Error('Verified continuation program checkpoint regressed.');
     if (old.state === 'pending' && !['pending','verified'].includes(fresh.state)) throw new Error('Uncertain continuation creation checkpoint regressed.');
     if (old.state === 'pending' && JSON.stringify(fresh.baselineCodes) !== JSON.stringify(old.baselineCodes)) throw new Error('Original uncertain creation baseline changed.');
+    if (old.state === 'pending' && old.returnedCode !== undefined && fresh.state === 'pending' && fresh.returnedCode !== old.returnedCode) throw new Error('Original uncertain creation response code changed.');
+    if (old.state === 'pending' && old.returnedCode !== undefined && fresh.state === 'verified' && fresh.templateCode !== old.returnedCode) throw new Error('Original uncertain creation response code changed.');
   }
   for (const [id, old] of Object.entries(floor.occurrences)) {
     const fresh = current.occurrences[id];

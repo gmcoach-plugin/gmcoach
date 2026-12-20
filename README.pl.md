@@ -80,6 +80,19 @@ Gdy plan jest gotowy, GM Coach pokazuje cały trening, wyjaśnia swoje wybory i 
   <img src="docs/gm-coach-plan-approval.png" alt="GM Coach pokazuje kompletny sobotni trening z trybem Eccentric, gotowy do zatwierdzenia" width="640">
 </p>
 
+## Nowości w 1.0.736
+
+- **Przerwany zapis cyklu można dokończyć:** gdy zapis wielotygodniowego cyklu zatrzyma się w połowie, można go wznowić bez fałszywego błędu „zmieniła się preskrypcja cyklu”.
+- **Cały cykl w jednym–dwóch krokach** (`gm_coach_build_cycle`) z automatycznymi poprawkami, rozgrzewką, rozciąganiem i deloadem z poprzedniego planu.
+- **Progresja i ciągłość:** progresja między blokami jest sprawdzana pod kątem realności, a dawki, %1RM i ćwiczenia kontynuują poprzedni plan.
+- **Rampa rozgrzewkowa z ciężarem** liczona od ciężaru roboczego, zawsze lżejsza od pracy.
+- **Konflikty z kalendarzem** wykrywane już w podglądzie, z jasnymi opcjami (inna data startu albo usunięcie kolidujących szablonów po Twojej zgodzie).
+- **Pełny plan w tabelach przed zgodą** na zapis.
+- **Nowe skille:** korekcja postawy i żywienie; lokalne pomiary ciała i raport postępów.
+- **Czytelne nazwy szablonów** po polsku lub angielsku oraz szacunek czasu sesji według modelu Speediance.
+
+Pełna lista zmian: [wydania](https://github.com/gmcoach-plugin/gmcoach/releases).
+
 ## Nowości w 1.0.694
 
 - **Naprawiony błąd** "researchCategories is not iterable" przy planach wielotygodniowych.

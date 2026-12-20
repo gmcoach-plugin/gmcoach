@@ -168,7 +168,12 @@ export function createScalableCycleDispatch(services) {
           const current = await store.status(key);
           if (['prepared', 'reviewed'].includes(current?.state)) await store.setPreferenceReviews({ ...key, reviews: undefined, blockOverrides: [] });
         }
-        return store.prepare({ ...key, buildPages: async function* (header, parts, capabilities) { const index = await readCycleIndex(header, parts, validateInput); const prepared = await prepare({ header, index, access: capabilities }, account.profile, account.fingerprint); if (prepared.profileFingerprint !== account.fingerprint) throw new Error('Resolved account changed during cycle preparation.'); yield* scalableCyclePages(prepared); } });
+        // 734: the calendar conflict (read-only, same options as at write) is reported with the prepared draft, before review.
+        let preparedOccurrences = null;
+        const preparedResult = await store.prepare({ ...key, buildPages: async function* (header, parts, capabilities) { const index = await readCycleIndex(header, parts, validateInput); const prepared = await prepare({ header, index, access: capabilities }, account.profile, account.fingerprint); if (prepared.profileFingerprint !== account.fingerprint) throw new Error('Resolved account changed during cycle preparation.'); preparedOccurrences = prepared.facts?.occurrences ?? index?.occurrences ?? null; yield* scalableCyclePages(prepared); } });
+        if (typeof services.calendarCheck !== 'function' || !preparedOccurrences || !preparedResult || typeof preparedResult !== 'object') return preparedResult;
+        const calendarCheck = await services.calendarCheck(account.profile, preparedOccurrences).catch(() => null);
+        return calendarCheck ? { ...preparedResult, calendarCheck } : preparedResult;
       }
       case 'speediance_bind_training_cycle_continuation': {
         if (typeof services.bindContinuation !== 'function' || !/^[a-f0-9]{48}$/.test(args.originalDraftId ?? '') || args.originalDraftId === args.draftId || args.resumeIntent !== 'resume-original-exact-cycle') throw new Error('Fresh separate revision and explicit resume intent required.');
@@ -208,7 +213,10 @@ export function createScalableCycleDispatch(services) {
         const snapshot = await inspect(async (record, parts, access) => ({ header: record.header, index: await readCycleIndex(record.header, parts, validateInput), access, reviewInput: record.reviewInput, proof: record.review, manifestDigest: record.manifestDigest, continuation:record.continuation, assertContinuationSource:()=>{if(record.continuation)store.assertContinuationSource(record.continuation);} }));
         const jobKey = account.fingerprint + ':' + args.draftId, existing = executionJobs.get(jobKey);
         if (existing?.state === 'running') return await executionReport(existing, account, snapshot, 'in-progress');
-        if (existing?.state === 'done' && existing.presentationDigest === args.presentationDigest) return { ...existing.result, executionStatus: 'completed' };
+        // A capacity refusal is a non-fatal pause awaiting the user's deletion decision: the next call resumes from the journal.
+        const capacityPause = existing?.state === 'done' && existing.result?.operationStatus === 'template-capacity-approval-required';
+        if (existing?.state === 'done' && existing.presentationDigest === args.presentationDigest && !capacityPause) return { ...existing.result, executionStatus: 'completed' };
+        if (capacityPause) executionJobs.delete(jobKey);
         if (existing?.state === 'failed') executionJobs.delete(jobKey);
         const proof = await store.authorize({ ...key, presentationDigest: args.presentationDigest, researchReviewDigest: args.researchReviewDigest, confirm: args.confirm, allowConsumedResume: true, revalidate: async expected => { const current = await review(snapshot, account.profile, snapshot.reviewInput, { presentationDigest: args.presentationDigest, manifestDigest: snapshot.manifestDigest }, account.fingerprint); for (const field of ['contextDigest', 'prescriptionDigest', 'researchReviewDigest']) if (current[field] !== expected[field]) throw new Error('Cycle context or research changed; review all pages again.'); } });
         // Background job: survives client timeouts; repeated calls report progress or resume from the durable journal.
@@ -221,8 +229,11 @@ export function createScalableCycleDispatch(services) {
         executionJobs.set(jobKey, job);
         services.log?.('cycle-execution-start', { draftId: args.draftId, resumed: job.resumed });
         job.promise.then(async () => services.log?.('cycle-execution-' + job.state, { draftId: args.draftId, seconds: Math.round((job.finishedAt - job.startedAt) / 1000), error: job.error ?? null, progress: typeof services.executionProgress === 'function' ? await services.executionProgress(account.profile, job.sessionIds).catch(() => null) : null }));
-        await Promise.race([job.promise, new Promise(resolve => setTimeout(resolve, inlineWaitMs))]);
-        if (job.state === 'done') return { ...job.result, executionStatus: 'completed' };
+        // 715: the inline wait timer is cleared once the job settles (a pending 15-min timer per call kept the process alive).
+        let inlineTimer;
+        try { await Promise.race([job.promise, new Promise(resolve => { inlineTimer = setTimeout(resolve, inlineWaitMs); })]); }
+        finally { clearTimeout(inlineTimer); }
+        if (job.state === 'done') return { ...job.result, executionStatus: job.result?.operationStatus === 'template-capacity-approval-required' ? 'awaiting-template-deletion-approval' : 'completed' };
         if (job.state === 'failed') { executionJobs.delete(jobKey); throw new Error(job.error); }
         return await executionReport(job, account, snapshot, 'in-progress');
       }
@@ -235,7 +246,14 @@ export function createScalableCycleDispatch(services) {
       default: throw new Error('Unknown scalable cycle tool.');
     }
   };
-  return handle;
+  // 711 (live 1.0.710): a missing draft file surfaced as raw ENOENT with the local path (cyclePreviewId passed as draftId).
+  return async (name, args) => {
+    try { return await handle(name, args); }
+    catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+      throw Object.assign(new Error('[cycle_draft_not_found] Nie ma szkicu cyklu o tym draftId na tym profilu (szkic wygasł, został anulowany albo to inny identyfikator). cyclePreviewId z gm_coach_build_cycle nie jest draftId: pełne tabele podglądu daje gm_coach_build_cycle z cycleDraftRef + fullTables:true; listę szkiców — speediance_read_training_cycle_pages bez draftId.'), { guardCode: 'cycle_draft_not_found', code: 'cycle_draft_not_found' });
+    }
+  };
 }
 /** Presentation identity excludes live template slots/deletion proposal (re-read from the API at every preparation and execution). */
 export function stablePresentationPage(page) {

@@ -33,6 +33,8 @@ elseif ([Environment]::UserInteractive -and -not $env:GM_COACH_NONINTERACTIVE) {
   $langAnswer = Read-Host 'Jezyk / Language: [1] Polski  [2] English'
   if ("$langAnswer".Trim() -match '^(2|en|eng|english|angielski)$') { $script:Lang = 'en' }
 }
+# 726: domyslny jezyk nazw szablonow GM Coach / default template-name language (read by the MCP server)
+try { $gmCoachDir = Join-Path $HOME '.gm-coach'; New-Item -ItemType Directory -Force -Path $gmCoachDir | Out-Null; [IO.File]::WriteAllText((Join-Path $gmCoachDir 'settings.json'), ('{"language":"' + $script:Lang + '"}')) } catch { }
 function T([string]$pl, [string]$en) { if ($script:Lang -eq 'en') { $en } else { $pl } }
 
 $TunnelClientVersion = '0.0.19'

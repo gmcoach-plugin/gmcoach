@@ -12,14 +12,14 @@ test('ordinary saved caller requires full enrichment and every stable bounded pa
  const saved=read('skills/speediance-coach/instructions-saved.md');
  for(const token of ['output_scope=exact-program-with-preset-metadata','metadataPage.nextOffset aż do null','metadataPage.next z poprzedniej strony','baseDigest, accountScope, groupListDigest, groupsTotal','actionIndex/set/actionLibraryId','resource-bound','zimny szeroki katalog','wcześniejszej wyraźnej zgody','metadata_group_limit=4','1–8 grup','K kolejnych dokładnych GET','resource-bound oznacza nierozstrzygnięte grupy mimo nextOffset=null'])assert.ok(saved.includes(token),token);
 });
-test('task routes preserve complete original core and exact projected atoms', {skip:'source-tree only: needs unsanitized core hash, AGENTS.md, dev atoms or tests in package manifest'},()=>{
+test('task routes preserve complete original core and exact projected atoms',()=>{
  const m=JSON.parse(read('skills/speediance-coach/instructions-routing.json'));const source=read(m.sourcePath);
  assert.equal(hash(source),m.sourceSha256);const chars=source;assert.equal(chars.length,m.sourceDecodedChars);
  let end=0;for(const a of m.atoms){assert.equal(a.start,end);assert.ok(a.end>a.start);const value=chars.slice(a.start,a.end);assert.equal(hash(value),a.sha256Utf8);assert.equal(a.ordinary,'full-core');end=a.end;}
  assert.equal(end,chars.length);
  for(const route of ['common','saved','fiction','completed']){const module=m.modules[route];const actual=read(module.path);const expected=module.prefix+m.atoms.filter(a=>a[route]).map(a=>chars.slice(a.start,a.end)).join('');assert.equal(actual,expected+(route==='saved'?savedExtension:''));assert.equal(hash(expected),module.targetSha256);assert.ok(!m.atoms.some(a=>a.metadata&&a[route]));}
 });
-test('one-day plan module retains exact selected core atoms and full science route', {skip:'source-tree only: needs unsanitized core hash, AGENTS.md, dev atoms or tests in package manifest'},()=>{
+test('one-day plan module retains exact selected core atoms and full science route',()=>{
  const spec=JSON.parse(read('scripts/plan-day-atoms.json'));
  const m=JSON.parse(read('skills/speediance-coach/instructions-routing.json'));
  const source=read(spec.source),target=read(spec.target);
@@ -32,7 +32,7 @@ test('one-day plan module retains exact selected core atoms and full science rou
  const science=read('skills/training-science/SKILL.md');assert.match(science,/zwykłego nowego dnia, planu wielu sesji bez cyklu i prostego deloadu/);
  const shipping=read('scripts/plugin-files.txt').split(/\r?\n/);for(const path of [spec.target,'skills/training-science/instructions-plan-day.md'])assert.ok(shipping.includes(path),path);
 });
-test('simple saved-edit route is the exact bounded core projection with full write gates', {skip:'source-tree only: needs unsanitized core hash, AGENTS.md, dev atoms or tests in package manifest'},()=>{
+test('simple saved-edit route is the exact bounded core projection with full write gates',()=>{
  const spec=JSON.parse(read('scripts/saved-edit-lean-atoms.json'));
  const routing=JSON.parse(read('skills/speediance-coach/instructions-routing.json'));
  const source=read(spec.source),target=read(spec.target);
@@ -114,7 +114,7 @@ test('fiction final output explains choices and exposes exact ledger without red
 });
 
 
-test('fiction six omitted duplicates remain in full science modules while lean science handles the exception', {skip:'source-tree only: needs unsanitized core hash, AGENTS.md, dev atoms or tests in package manifest'},()=>{
+test('fiction six omitted duplicates remain in full science modules while lean science handles the exception',()=>{
  const m=JSON.parse(read('skills/speediance-coach/instructions-routing.json')),source=read(m.sourcePath);
  const map=[[109,'instructions-core.md'],[110,'instructions-core.md'],[111,'instructions-core.md'],[113,'instructions-core.md'],[117,'instructions-core.md'],[122,'instructions-science.md']];
  assert.equal(m.atoms.length,124);

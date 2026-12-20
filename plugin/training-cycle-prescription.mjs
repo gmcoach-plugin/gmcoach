@@ -118,6 +118,7 @@ function prescriptionSummary(plan) {
       side: set.side ?? 'unknown', mode: set.mode, restSeconds: set.rest,
       ...(set.rirTarget === undefined ? {} : { rirTarget: set.rirTarget }),
       ...(exercise.loadType === 'smart-rm' ? { rmLevel: validateReferenceClientRmLevel({ rmLevel: set.rmLevel, reps: set.reps, presetName: exercise.smartRmPresetName }, { allowPercentLevel: Boolean(set.percentResolved) }).rmLevel } : {}),
+      ...(exercise.loadType === 'smart-rm' && Number.isFinite(set.percentResolved?.percent1RM) ? { percent1RM: set.percentResolved.percent1RM } : {}),
       ...(exercise.loadType === 'fixed-kg' ? { prescribedLoad: { value: set.weightKg, unit: 'kg' } } : {}),
       ...(exercise.loadType === 'customize-manual' ? { prescribedLoad: { value: set.weight, unit: set.weightUnit } } : {}),
       ...(exercise.loadType === 'profile-auto' ? { prescribedLoad: { value: set.calculatedLoad, unit: set.loadUnit } } : {}),
@@ -176,6 +177,10 @@ export function compareWeeklyPrescriptions(beforeRows, afterRows, charge) {
         if (previous.loadType === 'smart-rm') {
           change.machinePreset = { from: previous.machinePreset, to: next.machinePreset, physicalLoad: 'unknown' };
           change.machineRmLevel = { from: x.rmLevel, to: y.rmLevel, physicalLoadDirection: 'unknown' };
+          // 716: a resolved %1RM of the SAME exercise, preset and mode has a known physical direction (higher %1RM = heavier).
+          // It is the load lever only with fewer reps, realistic at the new %1RM; another preset/mode stays unknown.
+          if (Number.isFinite(x.percent1RM) && Number.isFinite(y.percent1RM) && previous.machinePreset === next.machinePreset && x.mode === y.mode)
+            change.percent1RM = { from: x.percent1RM, to: y.percent1RM, physicalLoadDirection: y.percent1RM > x.percent1RM && y.amount < x.amount && doseFeasible(y.percent1RM, y.amount, y.rirTarget) ? 'heavier-fewer-reps' : 'unknown' };
         }
         if (previous.loadType === 'vita') change.level = { from: x.level, to: y.level };
         if (previous.loadType === 'cardio') change.targetIntensity = { from: x.targetIntensity, to: y.targetIntensity };
@@ -188,6 +193,54 @@ export function compareWeeklyPrescriptions(beforeRows, afterRows, charge) {
   return { pairing: 'catalog-entry-section-and-calendar-occurrence-order', physiologicalProgressionConfirmed: false, expandedExecutionRows: 'unknown', exercises: comparisons };
 }
 
+
+// 714: reps to failure at a %1RM (RTS / Helms RIR–%1RM table, RPE 10 column; linear between rows, −2.7 pp per rep past 12).
+// 716: moved here from cycle-build.mjs (re-exported there) so the shared lever rule can use it without an import cycle.
+const FAILURE_PERCENT = [100, 95.5, 92.2, 89.2, 86.3, 83.7, 81.1, 78.6, 76.2, 73.9, 70.7, 68.0];
+export function repsToFailureAt(percent1RM) {
+  if (!Number.isFinite(percent1RM)) return null;
+  if (percent1RM >= 100) return 1;
+  for (let i = 1; i < FAILURE_PERCENT.length; i++) if (percent1RM >= FAILURE_PERCENT[i]) return Math.round(i + (FAILURE_PERCENT[i - 1] - percent1RM) / (FAILURE_PERCENT[i - 1] - FAILURE_PERCENT[i]));
+  return Math.round(FAILURE_PERCENT.length + (FAILURE_PERCENT.at(-1) - percent1RM) / 2.7);
+}
+/** 714: a set is realistic when reps + RIR do not exceed the reps to failure at its %1RM (e.g. 75% ≈ 10 → RIR 1 at most 9 reps). */
+export function doseFeasible(percent1RM, reps, rir) {
+  const failure = repsToFailureAt(percent1RM);
+  return failure === null || !Number.isSafeInteger(reps) || reps + (Number.isSafeInteger(rir) ? rir : 0) <= failure;
+}
+/** 717: reps in reserve the %1RM really leaves at these reps (RTS table) minus the stated RIR (>0 = lighter than stated). */
+export function doseRirGap(percent1RM, reps, rir) {
+  const failure = repsToFailureAt(percent1RM);
+  if (failure === null || !Number.isSafeInteger(reps) || !Number.isSafeInteger(rir)) return null;
+  return failure - reps - rir;
+}
+/** 717: lower bound of the same table: the set is too light for its RIR when it really leaves more than slack (2) extra reps. */
+export function doseTooLight(percent1RM, reps, rir, slack = 2) {
+  const gap = doseRirGap(percent1RM, reps, rir);
+  return gap !== null && gap > slack;
+}
+// 713: the progression levers of ONE paired main-exercise comparison (status local-prescription-comparison). Shared by the
+// cycle preview block-transition gate and the build_cycle precheck, so both count exactly the same changes. A Smart RM
+// selector (machineRmLevel) is not a lever: its physical direction stays unknown. 716: a resolved %1RM rise of the same
+// preset/mode with fewer, realistic reps (percent1RM.physicalLoadDirection 'heavier-fewer-reps') is the load lever.
+export function prescriptionProgressionLevers(exercise) {
+  const found = new Set();
+  if (exercise?.status !== 'local-prescription-comparison') return found;
+  if (exercise.deltaLocalPrescribedSets > 0) found.add('sets');
+  const deltas = [];
+  for (const set of exercise.sets ?? []) {
+    if (set.status !== 'comparable-local-prescription') continue;
+    deltas.push(set.deltaAmount);
+    if (set.deltaAmount > 0) found.add(set.unit === 'reps' ? 'reps' : 'duration');
+    if (set.rir?.status === 'known' && set.rir.delta < 0) found.add('rir');
+    if (set.mode && set.mode.from !== set.mode.to) found.add('mode');
+    if (set.deltaRestSeconds < 0) found.add('density');
+    if (set.percent1RM?.physicalLoadDirection === 'heavier-fewer-reps') found.add('load');
+    if (set.load?.delta > 0 || set.level && set.level.to > set.level.from || set.targetIntensity && set.targetIntensity.to > set.targetIntensity.from) found.add('load');
+  }
+  if (new Set(deltas).size > 1 || exercise.deltaLocalPrescribedSets !== 0 && (exercise.sets ?? []).some(set => set.status === 'unmatched')) found.add('set-scheme');
+  return found;
+}
 
 const preparedCycleProjections = new WeakSet(), projectedCycleInputs = new WeakSet();
 function freezeCycleProjection(value) { if (value && typeof value === 'object') { for (const child of Object.values(value)) freezeCycleProjection(child); Object.freeze(value); } return value; }

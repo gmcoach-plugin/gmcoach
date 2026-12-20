@@ -1,14 +1,16 @@
 # GM Coach — instrukcja wszystkich narzędzi MCP
 
-Przed pierwszym wywołaniem nieznanego narzędzia przeczytaj jego sekcję. Kolejność odpowiada przepływowi pracy: diagnostyka/konto → profil/historia → katalog → badania → podgląd → zapis/edycja/kalendarz → cykle → import/eksport. Linie „Wymagane” są sprawdzane testem tests/tools-reference.test.mjs względem schematów w mcp_server.mjs. Łącznie narzędzi: 92.
+Przed pierwszym wywołaniem nieznanego narzędzia, gdy ściągawka z instrukcji startowych i schemat nie wystarczają, przeczytaj tylko jego sekcję (nie cały plik). Kolejność odpowiada przepływowi pracy: diagnostyka/konto → profil/historia → katalog → badania → podgląd → zapis/edycja/kalendarz → cykle → import/eksport. Linie „Wymagane” są sprawdzane testem tests/tools-reference.test.mjs względem schematów w mcp_server.mjs. Łącznie narzędzi: 92.
 
 ## Zasady wspólne
 
+- Szybka ścieżka: tej dokumentacji nie czytaj z dysku, jeśli wystarczą instrukcje startowe i schemat narzędzia. Poprawiaj tylko wskazane pola (referencja do poprzedniego podglądu lub poprawka częściowa, gdy schemat ją oferuje). %1RM tylko z poziomów zwracanych przez narzędzia; rest-pause/klaster/drop set tylko jako wiersze serii z decyzją intensity_techniques applied i wartością set-rows z gm_coach_derive_evidence_bindings. gm_coach_suggest_load: wiele ćwiczeń jednym wywołaniem przez exercises (wynik zawiera allowedPercent1RMByPreset); w podglądzie cyklu sesję już sprawdzoną przez speediance_preview_program podaj przez sessions[].programPreviewId zamiast pełnego planu; niezależne wywołania wysyłaj równolegle.
 - profile: techniczny klucz profilu z speediance_list_accounts (np. "default"). Pomijaj go tylko w narzędziach bez tego pola.
 - Schematy mają zwykle additionalProperties=false: nie dodawaj pól spoza listy (np. template_codes zamiast program_codes).
 - Zgody: consent_to_read_history / consent_to_read_speediance / consent_to_read_health / consent_to_read_activities ustawiaj na true dopiero po zgodzie użytkownika na dany odczyt. confirm=true w narzędziach zapisu dopiero po pokazaniu dokładnego wyniku podglądu i wyraźnej zgodzie.
 - Identyfikatory: draftId/challengeId/previewId/edit_preview_id/schedule_preview_id mają 48 znaków; base_digest i presentationDigest 64 znaki hex — zawsze kopiuj je ze świeżego wyniku, nie przepisuj ze starej rozmowy.
-- Blokada GM Coach zwraca kod i podpowiedź; userOverride (kod albo ["*"]) przekazuj wyłącznie po wyraźnym poleceniu użytkownika.
+- Blokada GM Coach zwraca kod i podpowiedź; userOverride (dokładne kody, bez "*") przekazuj wyłącznie po wyraźnym, celowym poleceniu użytkownika pominięcia tej konkretnej blokady; reason = jego dosłowne słowa. Dotyczy też gm_coach_build_cycle (np. coaching_quality) i cyklu: science_gate w build_cycle/speediance_preview_training_cycle daje podgląd bez oceny naukowej (scienceGateSkippedByUser); gm_coach_review_training_cycle wtedy bez evidence/decisionEvidence; zapis nadal tylko po podglądzie i zgodzie.
+- gm_coach_build_cycle: researchCalls w wyniku to gotowe wywołania gm_coach_search_training_research dla niepotwierdzonych kategorii; źródło z librarySources przechodzi bramkę dopiero po powrocie jego PMID w takim batchu (title/rok/URL kopiuj dokładnie). evidence_not_in_fresh_batch podaje reasons i expected. Niejednoznaczna nazwa wybiera wariant z poprzedniego planu (prepare_plan_inputs). deload {week, setsFactor, rir} wypełnia pusty blok deloadu; setsFactor w blocks.changes jest rozwijany na serie.
 - Daty: YYYY-MM-DD; miesiąc: YYYY-MM.
 - decisionEvidence.target: dokładnie plan | exercise:<entryId> | set:<entryId>:<numer serii> | warmup:<n> | stretch:<n> (np. set:1001:2). Nie używaj stretching:N ani warmups:N. value kopiuj z gm_coach_derive_evidence_bindings.
 - evidence: id e1–e12, researchSourceId pubmed:<PMID> z gm_coach_search_training_research (maxResultsPerQuery ≤ 5, do 16 zapytań).
@@ -282,6 +284,69 @@ Przed pierwszym wywołaniem nieznanego narzędzia przeczytaj jego sekcję. Kolej
 
 - **Typowe błędy:** Id musi mieć dokładnie 48 znaków hex.
 - **Następny krok:** gm_coach_get_memory.
+
+### gm_coach_save_body_measurements
+
+- **Do czego / kiedy:** Lokalny zapis pomiarów ciała (723) per profil: data, waga, obwody talia/biodra/klatka/ramię/udo, opcjonalnie % tłuszczu, źródło. Także import paczki z innego komputera i usuwanie dni.
+- **Dostęp i zgoda:** zapis lokalny (nie konto), tylko na prośbę i po zgodzie użytkownika; source inne niż manual lub import_bundle wymaga też `import_consent_confirmed`
+- **Wymagane:** `consent_confirmed`
+- **Argumenty, limity i wartości:**
+
+| Pole | Opis |
+|---|---|
+| profile | lokalny profil; dane każdego profilu są osobne |
+| measurements | 1–100 wpisów: date (wymagane), weight+weight_unit kg/lb (20–400 kg), circumference_unit cm/in + waist/hips/chest/arm/thigh (10–250 cm), body_fat_percent 2–75, source manual/speediance/apple_health/google_fit, note ≤200 |
+| import_bundle | portableBundle z gm_coach_get_body_measurements; nie łącz z measurements |
+| remove_dates | dni do usunięcia (wszystkie źródła) |
+| import_consent_confirmed | true dla danych importowanych/z aplikacji podanych przez użytkownika |
+| consent_confirmed | true po zgodzie na zapis |
+
+- **Minimalny przykład:**
+
+```json
+{"profile":"default","consent_confirmed":true,"measurements":[{"date":"2026-12-18","weight":82.4,"weight_unit":"kg","circumference_unit":"cm","waist":88}]}
+```
+
+- **Typowe błędy:** brak jednostki → `body_measurement_unit_required` (zapytaj, nie zgaduj); wartość poza zakresem → `body_measurement_out_of_range`; import bez zgody → `body_measurement_import_consent_required`. Ten sam dzień i źródło zastępuje poprzedni wpis.
+- **Następny krok:** gm_coach_get_body_measurements albo gm_coach_get_progress_report.
+
+### gm_coach_get_body_measurements
+
+- **Do czego / kiedy:** Odczyt pomiarów ciała profilu z trendem: zmiana od pierwszego i poprzedniego wpisu, tempo/tydzień, średnie tygodniowe (kg/cm); opcjonalnie paczka do przeniesienia.
+- **Dostęp i zgoda:** odczyt lokalny, bez konta; zgoda niepotrzebna
+- **Wymagane:** brak
+- **Inne pola:** profile, start_date, include_portable_bundle
+- **Minimalny przykład:**
+
+```json
+{"profile":"default","include_portable_bundle":true}
+```
+
+- **Typowe błędy:** saved=false → brak pomiarów; zaproponuj pomiar tylko, gdy pasuje do celu. trend.trendIndicative=true (mniej niż 3 pomiary lub < 14 dni) → powiedz, że trend jest orientacyjny.
+- **Następny krok:** gm_coach_save_body_measurements (import_bundle na drugim komputerze).
+
+### gm_coach_get_progress_report
+
+- **Do czego / kiedy:** Raport postępów (723): trend siły ćwiczeń głównych (e1RM/obciążenie/powtórzenia), stagnacja ≥3 tygodnie przy podobnej dawce z pytaniami o sen/dietę/objętość, wzorce regularności i dni, szacunek opuszczonych sesji, kamienie milowe, powiązanie z pomiarami.
+- **Dostęp i zgoda:** odczyt historii konta Speediance po wyraźnej zgodzie; profil bez konta → raport tylko z lokalnych pomiarów (accountConnected=false, trainingHistory.status=requires-account); niczego nie zapisuje
+- **Wymagane:** `consent_to_read_history`
+- **Argumenty, limity i wartości:**
+
+| Pole | Opis |
+|---|---|
+| exercise_ids | 1–6 ID grup ćwiczeń głównych; pomiń, a narzędzie samo wybierze najczęściej trenowane (exerciseSelection.suggestions) |
+| days | 28–365, domyślnie 90 |
+| session_limit | 1–30 sesji na ćwiczenie, domyślnie 20 |
+| include_measurements | domyślnie true: lokalne pomiary tego profilu |
+
+- **Minimalny przykład:**
+
+```json
+{"profile":"default","consent_to_read_history":true,"exercise_ids":[101,202],"days":90}
+```
+
+- **Typowe błędy:** exerciseErrors dla niepotwierdzonego ID; status insufficient-data przy <3 sesjach lub <21 dniach historii; historia może być częściowa (coverage).
+- **Następny krok:** pokaż summaryTable jako tabelę, komentarz pod nią; przy stagnacji zadaj pytania z questionsToConsider i zaproponuj zmianę planu.
 
 ## 3. Historia, regeneracja i szablony
 
@@ -721,7 +786,7 @@ Przed pierwszym wywołaniem nieznanego narzędzia przeczytaj jego sekcję. Kolej
 {"profile":"default","requests":[{"section":"main","terms":"chest press"},{"section":"stretching","terms":"chest stretch"}]}
 ```
 
-- **Typowe błędy:** Każde request wymaga terms (≥2 znaki) albo groupId; requests 1–32; perRequestLimit 1–20.
+- **Typowe błędy:** Każde request wymaga terms (≥2 znaki) albo groupId; requests 1–32; perRequestLimit 1–20 (domyślnie 5). Ćwiczenie z potwierdzonym brakiem wymaganych akcesoriów = available. exactMatchPending → katalog ma dokładną nazwę; potwierdź ją zamiast zamiennika.
 - **Następny krok:** speediance_get_exercise_presets dla wybranych.
 
 ### speediance_search_exercises
@@ -974,7 +1039,7 @@ Przed pierwszym wywołaniem nieznanego narzędzia przeczytaj jego sekcję. Kolej
 - **Do czego / kiedy:** Sugestia ciężaru: domyślnie reference-client-assessment; labatt-reference-epley z danych użytkownika; history-channel-total = Customize z kanałów L/R historii (patrz reguły na górze dokumentu).
 - **Pola Labatt:** labatt_source, labatt_saved_anchor, labatt_history, target_rir — tylko z load_method=labatt-reference-epley (wtedy wymagane też profile, unit, set_reps); z domyślną metodą błąd. Przykład: {profile, exercise_id:235, load_method:"labatt-reference-epley", labatt_source:"working-set", target_rir:2, unit:"kg", set_reps:[5]}.
 - **Dostęp i zgoda:** obliczenie lokalne; refresh_speediance_data=true czyta konto (consent_to_read_speediance=true)
-- **Wymagane:** `exercise_id`
+- **Wymagane:** brak (podaj exercise_id albo exercises)
 - **Argumenty, limity i wartości:**
 
 | Pole | Typ | Wymagane | Limity / wartości |
@@ -1046,6 +1111,9 @@ Przed pierwszym wywołaniem nieznanego narzędzia przeczytaj jego sekcję. Kolej
 | blocks | array | tak | min. elementów 1; maks. elementów 32 |
 | additionalSetupRange | obiekt | tak | — |
 | sessionLimitMinutes | number | nie | max 1440 |
+
+- **Aliasy (przyjmowane, gdy są jednoznaczne; każda zamiana jest jawnie pokazana w `inputNormalizations`):** `section`: `warm-up`/`warm_up`→`warmup`, `stretch`/`stretching`/`cool-down`/`cool_down`→`cooldown`; `sets`→`setCount`; `side` albo tekst w `sides`→tablica jednoelementowa; `restWithinSet`/`restBetweenSets`/`restAfterBlock`/`transitionAfterBlock`→odpowiednie pole `…Range`; `loadMode`: `smartRm`/`smart_rm`→`smart-rm`, `bw`→`bodyweight`; w `work`: `seconds`/`duration`/`durationSec`→`durationSeconds`, `repetitions`→`reps`, `tempo`/`secondsPerRep`→`secondsPerRepRange`, `unit` `sec`/`s`→`seconds`, `rep`→`reps`, brak `unit` uzupełniany z jedynego pola dawki; liczba N zamiast zakresu→`{minSeconds:N,maxSeconds:N}`; `min`/`max`→`minSeconds`/`maxSeconds`; brak `secondsPerRepRange`→`null` (tempo nieznane, coverage `partial`). `sides:["both"]` jest niejednoznaczne i zostaje odrzucone.
+- **Błędy:** wszystkie problemy wracają naraz, każdy z dokładną ścieżką (np. `blocks[2].section`), otrzymaną wartością i dozwolonymi wartościami, plus minimalny poprawny przykład. Limity Smart RM, zerowa przerwa/przejście po ostatnim bloku i limit 100 wierszy pozostają ścisłe.
 
 - **Inne pola:** userOverride
 - **Minimalny przykład:**
@@ -1552,14 +1620,33 @@ te same pola co speediance_preview_program + "previewId":"<48 znaków>","confirm
 
 ### gm_coach_reconcile_pending_program_write
 
-- **Do czego / kiedy:** Rozlicz lokalny znacznik niepewnego tworzenia. QuickTest (nazwa `Test … [GM-…]`): podaj `schedule_preview_id` świeżego podglądu QuickTest. Zwykły program: pomiń `schedule_preview_id`, podaj `program_name` i `program_code` — znacznik jest rozstrzygany tylko, gdy odczyt po kodzie ma dokładnie tę nazwę i jest jedynym szablonem o tej nazwie na kompletnej liście; znacznik trafia do `resolved-pending-writes-<data>` z kodem. Nic nie zapisuje na koncie.
+- **Do czego / kiedy:** Rozlicz lokalny znacznik niepewnego tworzenia programu (markerId, nazwa i data są w gm_coach_get_local_diagnostics → pendingProgramWrites i w komunikacie blokady). **Nowy przepływ (zwykły program):** podaj `marker_id` (albo `program_name`) i `confirm:true`; `program_code` jest opcjonalny. Narzędzie samo szuka nazwy na wszystkich stronach listy i sprawdza dokładny odczyt po kodzie: znaleziony → zapis oznaczony jako wykonany; kompletna lista bez tej nazwy → oznaczony jako niewykonany; niepewne → `decisionRequired` z opcjami dla użytkownika (bez błędu). Porzucenie znacznika tylko po wyraźnym poleceniu użytkownika: `userOverride` z kodem `pending_write_unknown` i jego słowami w `confirmPendingWriteDidNotHappen`. QuickTest (nazwa `Test … [GM-…]`): podaj `schedule_preview_id` świeżego podglądu QuickTest i `program_code`. Nic nie zapisuje na koncie.
 - **Dostęp i zgoda:** ZAPIS do konta Speediance — tylko po pokazaniu dokładnego wyniku i wyraźnej zgodzie użytkownika (confirm=true)
-- **Wymagane:** `program_code`, `confirm`
+- **Wymagane:** `confirm`
 - **Argumenty, limity i wartości:**
 
 | Pole | Typ | Wymagane | Limity / wartości |
 |---|---|---|---|
-| program_code | string | tak | wzorzec `^[A-Za-z0-9._-]{1,128}$` |
+| marker_id | string | nie | wzorzec `^(legacy|[a-f0-9]{16}|[a-f0-9]{64})### gm_coach_reconcile_pending_program_write
+
+- **Do czego / kiedy:** Rozlicz lokalny znacznik niepewnego tworzenia programu (markerId, nazwa i data są w gm_coach_get_local_diagnostics → pendingProgramWrites i w komunikacie blokady). **Nowy przepływ (zwykły program):** podaj `marker_id` (albo `program_name`) i `confirm:true`; `program_code` jest opcjonalny. Narzędzie samo szuka nazwy na wszystkich stronach listy i sprawdza dokładny odczyt po kodzie: znaleziony → zapis oznaczony jako wykonany; kompletna lista bez tej nazwy → oznaczony jako niewykonany; niepewne → `decisionRequired` z opcjami dla użytkownika (bez błędu). Porzucenie znacznika tylko po wyraźnym poleceniu użytkownika: `userOverride` z kodem `pending_write_unknown` i jego słowami w `confirmPendingWriteDidNotHappen`. QuickTest (nazwa `Test … [GM-…]`): podaj `schedule_preview_id` świeżego podglądu QuickTest i `program_code`. Nic nie zapisuje na koncie.
+- **Dostęp i zgoda:** ZAPIS do konta Speediance — tylko po pokazaniu dokładnego wyniku i wyraźnej zgodzie użytkownika (confirm=true)
+- **Wymagane:** `confirm`
+- **Argumenty, limity i wartości:**
+
+| Pole | Typ | Wymagane | Limity / wartości |
+|---|---|---|---|
+; markerId z diagnostyki lub komunikatu blokady |
+| program_code | string | nie | wzorzec `^[A-Za-z0-9._-]{1,128}### gm_coach_reconcile_pending_program_write
+
+- **Do czego / kiedy:** Rozlicz lokalny znacznik niepewnego tworzenia programu (markerId, nazwa i data są w gm_coach_get_local_diagnostics → pendingProgramWrites i w komunikacie blokady). **Nowy przepływ (zwykły program):** podaj `marker_id` (albo `program_name`) i `confirm:true`; `program_code` jest opcjonalny. Narzędzie samo szuka nazwy na wszystkich stronach listy i sprawdza dokładny odczyt po kodzie: znaleziony → zapis oznaczony jako wykonany; kompletna lista bez tej nazwy → oznaczony jako niewykonany; niepewne → `decisionRequired` z opcjami dla użytkownika (bez błędu). Porzucenie znacznika tylko po wyraźnym poleceniu użytkownika: `userOverride` z kodem `pending_write_unknown` i jego słowami w `confirmPendingWriteDidNotHappen`. QuickTest (nazwa `Test … [GM-…]`): podaj `schedule_preview_id` świeżego podglądu QuickTest i `program_code`. Nic nie zapisuje na koncie.
+- **Dostęp i zgoda:** ZAPIS do konta Speediance — tylko po pokazaniu dokładnego wyniku i wyraźnej zgodzie użytkownika (confirm=true)
+- **Wymagane:** `confirm`
+- **Argumenty, limity i wartości:**
+
+| Pole | Typ | Wymagane | Limity / wartości |
+|---|---|---|---|
+; opcjonalny dla zwykłego programu, wymagany dla QuickTest |
 | program_name | string | nie | min. znaków 1; maks. znaków 80; tylko zwykły program |
 | schedule_preview_id | string | nie | min. znaków 48; maks. znaków 48; tylko QuickTest |
 | confirm | boolean | tak | stała true |
@@ -1568,7 +1655,7 @@ te same pola co speediance_preview_program + "previewId":"<48 znaków>","confirm
 - **Minimalny przykład:**
 
 ```json
-{"profile":"default","program_code":"ABC123","schedule_preview_id":"<48 znaków>","confirm":true}
+{"profile":"default","marker_id":"<markerId z diagnostyki>","confirm":true}
 ```
 
 - **Typowe błędy:** Wymaga planu zgodnego z digestem dla pierwotnej daty.
@@ -1629,6 +1716,18 @@ te same pola co speediance_preview_program + "previewId":"<48 znaków>","confirm
 - **Typowe błędy:** totalWeeks 1–52; sessionsPerWeek 1–7; sessionMinutes 10–240.
 - **Następny krok:** gm_coach_derive_training_cycle_prescription.
 
+### gm_coach_build_cycle
+
+- **Do czego / kiedy:** Domyślna ścieżka planu wielotygodniowego (704): zwarte szablony + bloki → serwer kompiluje, sprawdza, buduje scienceSkeleton i uruchamia pełny podgląd cyklu. Poprawki przez cycleDraftRef.
+- **Dostęp i zgoda:** odczyt katalogu konta (jak podgląd); nie zapisuje; zgoda jak dla podglądu
+- **Wymagane:** brak
+
+### gm_coach_check_plan_draft
+
+- **Do czego / kiedy:** Szybka kontrola szkicu planu lub cyklu (sessionTemplates+blocks) przed preview, bez nauki; wszystkie problemy naraz z kodami.
+- **Dostęp i zgoda:** odczyt lokalny, bez konta; zgoda niepotrzebna
+- **Wymagane:** brak
+
 ### gm_coach_expand_training_schedule
 
 - **Do czego / kiedy:** Rozwiń tygodniowy/rotacyjny wzorzec na listę dat.
@@ -1680,7 +1779,7 @@ te same pola co speediance_preview_program + "previewId":"<48 znaków>","confirm
 
 - **Do czego / kiedy:** Podgląd całego cyklu (normalizacja, nauka każdej sesji); zwraca cyclePreviewId.
 - **Dostęp i zgoda:** podgląd: czyta katalog/konto i bramkę naukową, niczego nie zapisuje
-- **Wymagane:** `startDate`, `totalWeeks`, `sessions`, `occurrences`, `organization`
+- **Wymagane:** `startDate`, `totalWeeks`, `organization` (oraz sessions+occurrences albo sessionTemplates+blocks)
 - **Argumenty, limity i wartości:**
 
 | Pole | Typ | Wymagane | Limity / wartości |
@@ -1692,6 +1791,7 @@ te same pola co speediance_preview_program + "previewId":"<48 znaków>","confirm
 | claimedWeeklySessionCounts | array | nie | maks. elementów 52 |
 | sessions | array | tak | min. elementów 1; maks. elementów 364 |
 | sharedDecisionEvidence | array | nie | maks. elementów 1575 |
+| cycleDraftRef | string | nie | wzorzec `^[a-f0-9]{32}$`; poprawka bez pełnego planu (703) |
 | occurrences | array | tak | min. elementów 1; maks. elementów 364 |
 
 - **Inne pola:** profile, intakeAnswers, deload, userOverride
@@ -1718,7 +1818,7 @@ te same pola co speediance_preview_program + "previewId":"<48 znaków>","confirm
 | evidence | array | tak | min. elementów 0; maks. elementów 12 |
 | decisionEvidence | array | tak | min. elementów 4; maks. elementów 4 |
 
-- **Inne pola:** prepareStyleReview, styleCompatibilityReview, userOverride
+- **Inne pola:** prepareStyleReview, styleCompatibilityReview, userOverride, detail (domyślnie compact ≤ 20 KB: decyzje, digesty, cyclePreviewId, sesje i daty; zapis potrzebuje tylko cyclePreviewId; detail:"full" zwraca pełne fakty)
 - **Minimalny przykład:**
 
 ```json
@@ -1748,7 +1848,7 @@ te same pola co speediance_preview_program + "previewId":"<48 znaków>","confirm
 {"profile":"default","cyclePreviewId":"<48 hex>","confirm":true}
 ```
 
-- **Typowe błędy:** Świeży cyclePreviewId z kompletną oceną.
+- **Typowe błędy:** Świeży cyclePreviewId z kompletną oceną. Częściowy zapis z innym payloadem: jeśli dziennik ma resumeExactPlan (błąd lub gm_coach_get_local_diagnostics), po zgodzie użytkownika dokończ dokładnie ten plan: speediance_preview_training_cycle z podanym cycleDraftRef → review → execute (istniejące szablony tylko odczyt, powstają brakujące).
 - **Następny krok:** speediance_get_training_calendar.
 
 ### speediance_begin_training_cycle_draft
@@ -2233,3 +2333,54 @@ te same pola co speediance_preview_program + "previewId":"<48 znaków>","confirm
 - **Typowe błędy:** Stare rekordy bez źródła → unavailable (nie rekonstruuj).
 - **Następny krok:** gm_coach_export_shared_plan.
 
+## Cykl 704 — domyślna ścieżka: `gm_coach_build_cycle`
+
+1. Odczyty równolegle (profil, historia w zakresie zgody, zapisany cykl, kalendarz); w tym czasie możesz prowadzić wywiad.
+2. `gm_coach_build_cycle` z ZWARTYM opisem: startDate, totalWeeks, goal, deload {week, setsFactor, rir}, templates (ćwiczenie = nazwa z katalogu albo actionLibraryId; sets+reps albo durationSec albo rows; rir, restSec, mode; drop set jako rows z technique "dropSet" i niższym percent1RM; superset {group, setupKey}), blocks (weeks, changes, progression, rotation). Podejmujesz tylko decyzje trenerskie.
+3. Serwer sam: wariant z katalogu (albo kandydaci), preset dla zakresu powtórzeń (np. 13 → Stamina), najbliższy dozwolony %1RM, rozgrzewka/rozciąganie, superserie, organization.blocks, blok deloadu i tydzień porównania, przerwy drop setu (`autoFixes`), kontrola szkicu i `coachingQuality` (objętość na partię, pchanie/ciągnięcie, góra/dół, progresja, realny deload).
+4. Wynik `needs_science`: uzupełnij `scienceSkeleton` (każdy wiersz = pozycja sharedDecisionEvidence; applied według appliedTemplate; value tylko gdy REVIEW — resztę i reviewedValue liczy serwer), źródła najpierw z `librarySources` (wbudowana biblioteka, każde źródło nadal weryfikuje bramka), PubMed tylko na luki. Wywołaj `gm_coach_build_cycle` z `cycleDraftRef` + sharedEvidence + sharedDecisionEvidence.
+5. Wynik `needs_fixes`/`preview_rejected`: popraw WSZYSTKIE pozycje naraz i wywołaj ponownie z `cycleDraftRef` + tylko zmienionymi polami. Wynik `preview`: pokaż tabele i przejdź do oceny cyklu.
+6. (705) Każdy szablon wymaga `rationale`; percent1RM inny niż automatyczny wymaga `percentReason`; `recoveryContext` nie jest przyjmowany przez build_cycle. Ćwiczenie podawaj nazwą z katalogu albo ID WARIANTU (actionLibraryId), nie ID grupy; nierozpoznane = `exercise_unknown`. Wywołania z `cycleDraftRef` zwracają tylko nowe issues i scienceSkeleton tylko po zmianie (pełny wynik: `verbose:true`); patch `templates` scala pola po templateId.
+7. (707) Wariant z poprzedniego planu serwer ustala sam dla wszystkich szablonów (sam czyta zapisany cykl); `exercise_ambiguous` tylko bez takiej podstawy (recommended + candidateCount; lista: verbose). `blocks.changes.exercise` = entryId, ref, actionLibraryId albo nazwa. Poprawki `sharedEvidence`/`sharedDecisionEvidence`/`preferenceReviews` są scalane (id, kategoria+targets, pole; `replace:true` zastępuje, `{…, remove:true}` usuwa); `preferenceReviews` z scopeDigest albo bez. Używaj tylko `cycleDraftRef` z góry wyniku. Deload w bloku z tygodniami roboczymi serwer wydziela sam; jawnie sprzeczny deload = `deload_policy` przed podglądem. `recovery_context` (bez odczytu regeneracji) wstawia serwer. `needsAttention` (balans) nie blokuje: pokaż propozycje użytkownikowi, przyjęte podaj w `acceptSuggestions`. Pełne tabele podglądu: verbose albo speediance_read_training_cycle_pages.
+- Święto w planie (gm_coach_build_cycle): needsAttention.holidays daje warianty `move:<sesja>:<data>` oraz `skip:<sesja>:<data>` (pominięcie sesji bez przesunięcia; podgląd pokazuje `skippedByUser`, tydzień dostaje jawny wyjątek scheduleExceptions, bez userOverride). Krótki tydzień na wyraźne życzenie użytkownika: `organization.scheduleExceptions:[{weeks:[1],dimensions:["frequency"],reason:"<słowa użytkownika>",userAuthorized:true}]` zamiast userOverride dla cycle_intake_conflict. Podgląd zwraca `reviewBindingValues` (weekly_volume, frequency, progression_rotation, recovery_deload) dla gm_coach_review_training_cycle — bez ręcznego speediance_preview_training_cycle.
+
+Nie twórz skryptów ani plików (Python, PowerShell) do budowy planu. Raportuj uczciwie: przy `needs_*`, `preview_rejected` lub `ok:false` nie pisz, że plan przeszedł kontrolę.
+
+## Cykl 703: wildcardy, cycleDraftRef i zbiorczy raport braków
+
+- Kolejność cyklu: odczyty równolegle → `gm_coach_prepare_plan_inputs` → `gm_coach_suggest_load` zbiorczo → `gm_coach_derive_evidence_bindings` → JEDEN `gm_coach_prepare_evidence_pack` dla ćwiczeń całego cyklu (unikalne entryId ze wszystkich szablonów) → `gm_coach_check_plan_draft` (z `organization`) → JEDEN `speediance_preview_training_cycle` z wildcardami → poprawki wyłącznie przez `cycleDraftRef`.
+- Nie twórz skryptów ani plików (Python, PowerShell, .json na dysku) do budowy planu ani argumentów narzędzi: plan składaj bezpośrednio w wywołaniu (sessionTemplates + blocks).
+- `sharedDecisionEvidence`: `targets: [{sessionId, target}]`, gdzie sessionId = `<templateId>.<blockId>`, `*.<blockId>` (wszystkie sesje bloku) albo `*` (wszystkie sesje), a target = `plan`, dokładny cel albo wildcard `exercise:*`, `set:*`, `warmup:*`, `stretch:*`. Serwer rozwija wildcard do każdego celu tej kategorii w każdej rozwiniętej sesji i sam wylicza znormalizowane `value` oraz `sourceAssessments[].reviewedValue` (pomiń je). Grupa może mieć 1 cel. Wildcard obejmuje cele, których requiredStatus = status decyzji (np. osobny wildcard `not_applicable` dla serii cardio). Bramka nadal sprawdza KAŻDY rozwinięty cel osobno: źródło, cytaty, limity słów, dopasowanie.
+- „Jedna decyzja na kategorię” dotyczy jednej sesji. W cyklu to jedna ocena źródła na kategorię i blok przez wildcard, a nie jedna decyzja na cały cykl bez celów.
+- `sharedEvidence` trafia także do planu z `evidence: []` (bez decyzji applied z własnymi źródłami). Lepiej pomiń `evidence` w szablonach; `gm_coach_check_plan_draft` ostrzega o pustych listach.
+- Każdy wynik i błąd `speediance_preview_training_cycle` zwraca `cycleDraftRef` (48 h, ten sam proces, profil i konto). Poprawka: `{cycleDraftRef, startDate, totalWeeks, organization, …tylko zmienione pola}`; `sessionTemplates`/`blocks`/`sessions` są scalane po id, inne pola zastępowane, `null` usuwa pole. Serwer waliduje całość od nowa. Nie wysyłaj ponownie całego planu.
+- Błąd nauki/niezgodności/wejścia zawiera `guard.cycleRepairReport`: organizationIssues, missingCategories (per kategoria, rodzaj celu, bloki), requiredFreshSearches (np. timed_exercise), zasady (partial → qualifies, nutrition_context przy znanym żywieniu = applied) oraz `sharedDecisionEvidenceSkeleton` z wildcardami do wypełnienia pól REVIEW. Popraw wszystko jedną poprawką.
+- `organization.blocks`: domyślnie bloki dwutygodniowe (1–2, 3–4, …), przy nieparzystej liczbie tygodni ostatni jednotygodniowy; deload mieści się w ostatnim bloku. Inna struktura tylko za jawną zgodą użytkownika.
+- `gm_coach_prepare_evidence_pack` zwraca `reusableAssessments`: wcześniejsze oceny (30 dni) i — z `previousProgramCodes` przy kontynuacji — oceny poprzedniego zapisanego planu GM Coach dla tych samych kategorii i ćwiczeń. To propozycje: oceń je dla nowej dawki; nowa ocena tylko dla `needsNewAssessment` i zmian.
+- Wyniki kompaktowe (domyślnie): historia w `prepare_plan_inputs` jako zwarta tabela, `programStructure` jako streszczenie bloków/progresji, `prepare_evidence_pack` bez pełnych abstraktów i listy odrzuconych źródeł. `detail:"full"` zwraca pełne dane.
+- Gdy kontrola zwróci `ok:false` albo błąd, nie pisz, że plan „przeszedł kontrolę”; popraw od razu i nie kończ tury pytaniem „dokończyć?”.
+
+## Tryb szablonów cyklu i szybka kontrola (702)
+
+- `speediance_preview_training_cycle`: zamiast `sessions` podaj `sessionTemplates[]` ({templateId, dayOffset 0–6, plan}) i `blocks[]` ({blockId, weeks[], templateIds?, changes[]}). `changes`: templateId?, exercise? (entryId), setIndexes? (1-based), sets, reps, durationSec, percent1RM, preset, rir, restSec, resistanceMode, technique (none|dropSet, dropSet wymaga setIndexes). `occurrences` opcjonalne (generowane z dayOffset) albo z parą templateId+blockId. sessionId rozwiniętej sesji = `templateId.blockId`. Każda rozwinięta sesja przechodzi pełną walidację. Błędy: `cycle_template_invalid`, `cycle_block_change_invalid` (wszystkie naraz w guard.inputIssues + nextAction).
+- `preferenceReviews` na poziomie cyklu = alias `cyclePreferenceReviews` (raz dla całego cyklu).
+- `exercise_selection`: pominięty actionLibraryId serwer uzupełnia tylko, gdy pozostałe klucze są identyczne z wartością serwera; inna wartość nadal daje `science_decision_mismatch`.
+- `gm_coach_check_plan_draft` (lokalny, tylko odczyt, bez nauki): plan albo sessionTemplates+blocks(+occurrences), opcjonalnie maxSessionMinutes; kody: action_library_id_missing, percent1RM_off_curve, technique_not_serializable, cycle_occurrence_invalid, cycle_template_invalid, cycle_block_change_invalid, time_budget.
+- Budżet: cały 6-tygodniowy plan w ok. 6–8 wywołaniach (odczyty równolegle → prepare_plan_inputs → suggest_load zbiorczo → badania raz → check_plan_draft → jeden preview_training_cycle), w głównym czacie bez subagenta.
+
+- (702 cd.) Bez preferenceReviews podgląd cyklu zwraca `requiredPreferenceReviews` dla całego cyklu (jeden `scopeDigest`, `preferenceReviewsSkeleton`); powtórz z `preferenceReviews` na poziomie cyklu.
+- `sharedEvidence` (do 12 źródeł) trafia do każdej sesji bez własnego evidence; każda sesja nadal przechodzi pełną bramkę i limity cytatów.
+- `sharedDecisionEvidence.targets[].sessionId` może być `*.blockId` (wszystkie szablony bloku) albo `templateId.blockId`. Przy niezgodności wartości błąd zawiera `guard.expectedDecisionsAllSessions` dla wszystkich sesji naraz; wartości zależne od dawki nie są akceptowane automatycznie.
+- `detail`: `compact` (domyślnie) albo `full` w gm_coach_prepare_plan_inputs, speediance_preview_program, speediance_preview_training_cycle, speediance_search_exercises, gm_coach_get_saved_plan_baselines.
+- `gm_coach_prepare_plan_inputs.planned_exercises` (do 20 fraz) zwraca `variantCandidates`, `allowedPercent1RM` oraz `planAssumptions` (potwierdzenie jednym kliknięciem w nowym czacie).
+- Wyszukiwania PubMed są buforowane lokalnie 30 dni (klucz = skompilowane zapytanie kategorii, bez danych osobowych); nowa partia jest tworzona przy każdym użyciu.
+
+## 1.0.726: czas sesji, superserie, nazwy szablonów, cofanie propozycji
+
+- Czas sesji w `gm_coach_build_cycle` (kolumna `min`, limit `maxSessionMinutes`, `time_budget`) liczony jest wzorem Speediance, tym samym co `durationMinute` w kalendarzu po zapisie: 2,7 s na powtórzenie albo sekundy pracy na czas, przerwa po każdej serii, 10 s na serię i 10 s na ćwiczenie; ćwiczenia jednostronne z katalogu (`isLeftRight`) liczone na obie strony. Na 24 zapisanych szablonach różnica ±1 min.
+- Superserie: serwer zna ustawienie każdego ćwiczenia z katalogu (`outPositionAiCourse` = wysokość wyciągu, akcesoria, kąt ławki; zgodne z odczytem szablonów). Gdy sesja przekracza limit (albo jest 3 min od niego), `needsAttention.suggestions` zawiera `superset:<sesja>:<A>+<B>` z oszczędnością czasu i powodem: mata + wyciąg albo wyciąg + wyciąg na tej samej wysokości i z tymi samymi akcesoriami. Para z nieznanym ustawieniem ma `requiresUserConfirmation:true` i gotowe pytanie; przyjęta para jest zapamiętana dla profilu. Preferencja profilu „bez superserii” wyłącza propozycje. `gm_coach_find_exercise_candidates` pokazuje `cableHeight`.
+- Cofnięcie przyjętej propozycji: `rejectSuggestions:["<id>"]` albo `acceptSuggestions:["undo:<id>"]` z `cycleDraftRef`.
+- Tryb oporu w `mode` może być kodem (1 Standard, 2 Chain, 3 Eccentric) albo nazwą PL/EN (np. "Eccentric", "łańcuch").
+- `exercise` przyjmuje też actionLibraryId zapisany jako tekst.
+- Nazwy szablonów cyklu: `<CEL> <TAG> · <tytuł sesji> · <tydzień>`, np. PL „HIP K3F7 · Góra A · T1-2”, „HIP K3F7 · Góra A · Deload”, EN „HYP K3F7 · Upper A · Wk1-2”. TAG (4 znaki) jest stały dla cyklu i niezależny od języka; język z `language` (pl/en), inaczej `GM_COACH_LANGUAGE`, inaczej pl. `keepTitles:true` zostawia gołe tytuły. Wtyczka rozpoznaje też stare nazwy („HYP GM1 W5 DB”, „HYP2 Gora A”, „GM1 · … [GM-…]”).
+- Nieukończony dziennik zapisu cyklu po zastąpieniu planu: za zgodą użytkownika `gm_coach_reconcile_pending_program_write` z `confirm:true` i `abandon_cycle_journal:"cycle-<hex>.json"` (z `cycleWritesInProgress`). Serwer sprawdza odczytem, że szablonów dziennika nie ma już na koncie, i archiwizuje dziennik (bez kasowania, bez zmian na koncie).

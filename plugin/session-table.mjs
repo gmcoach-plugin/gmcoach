@@ -12,7 +12,11 @@ function groupSets(sets, exercise) {
 }
 export function buildSessionTable(plan) {
   const load = exercise => exercise.loadType === 'smart-rm' ? 'Smart RM ' + (exercise.smartRmPresetName ?? '') : exercise.loadType === 'customize-manual' ? 'Customize' : exercise.loadType === 'bodyweight' ? 'masa ciała' : exercise.loadType ?? '';
-  const row = exercise => ({ section: exercise.section ?? 'main', entryId: exercise.entryId ?? exercise.id, catalogId: exercise.id, actionLibraryId: exercise.actionLibraryId, ...(exercise.executionOccurrence === undefined ? {} : { executionOccurrence: exercise.executionOccurrence }), title: exercise.title ?? String(exercise.id), load: load(exercise).trim(), sets: groupSets(exercise.sets, exercise).join('; ') });
+  // 733: a loaded warm-up position of a main exercise (ramp, a separate position before Smart RM work) is labelled.
+  const mainIds = new Set((plan?.exercises ?? []).filter(e => (e.section ?? 'main') === 'main').map(e => e.actionLibraryId));
+  const rampRefs = new Set((plan?.warmup?.items ?? []).filter(item => item?.kind === 'ramp_up_set').map(item => item.executionRef));
+  const isRamp = e => e.section === 'warmup' && (rampRefs.has(e.entryId) || (mainIds.has(e.actionLibraryId) && e.loadType !== 'bodyweight' && (e.sets?.[0]?.unit ?? 'reps') === 'reps'));
+  const row = exercise => ({ section: exercise.section ?? 'main', ...(isRamp(exercise) ? { label: 'Serie wstępne' } : {}), entryId: exercise.entryId ?? exercise.id, catalogId: exercise.id, actionLibraryId: exercise.actionLibraryId, ...(exercise.executionOccurrence === undefined ? {} : { executionOccurrence: exercise.executionOccurrence }), title: (isRamp(exercise) ? 'Serie wstępne: ' : '') + (exercise.title ?? String(exercise.id)), load: load(exercise).trim(), sets: groupSets(exercise.sets, exercise).join('; ') });
   const exercises = (plan?.exercises ?? []).map(row);
   // Rationale shown under the table for %1RM sets (goal, reps, RIR, 1RM source).
   const percentLoadNotes = (plan?.exercises ?? []).flatMap(exercise => [...new Set((exercise.sets ?? []).filter(set => set.percentResolved).map(set => set.percentResolved.preview))].map(note => (exercise.title ?? String(exercise.id)) + ': ' + note));

@@ -66,3 +66,36 @@ test('actual MCP registration and branch expose local compact calculator only',a
   const result=await dispatch({blocks:[block('press')],additionalSetupRange:fixed(0)});
   assert.equal(result.totalSeconds.minSeconds,210);
 });
+
+test('compact errors name every bad path, value and allowed values at once, with a minimal example',()=>{
+  const bad={blocks:[block('press',{section:'core',setCount:0,extra:1}),block('row',{sides:['both'],loadMode:'heavy',work:{unit:'minutes',durationSeconds:30}})],additionalSetupRange:fixed(0)};
+  assert.throws(()=>calculateCompactSketch(bad),error=>{
+    assert.match(error.message,/blocks\[0\]\.section: "core" — allowed: warmup, main, cooldown/);
+    assert.match(error.message,/blocks\[0\]\.setCount: 0 — expected an integer 1–32/);
+    assert.match(error.message,/blocks\[0\]: unknown field\(s\) extra — allowed: id, section/);
+    assert.match(error.message,/blocks\[1\]\.sides: \["both"\]/);
+    assert.match(error.message,/blocks\[1\]\.loadMode: "heavy" — allowed: smart-rm, bodyweight, other, none/);
+    assert.match(error.message,/blocks\[1\]\.work\.unit: "minutes" — allowed: reps, seconds/);
+    assert.match(error.message,/Minimal valid example: \{"blocks"/);
+    assert.equal(error.validationErrors.length,6);
+    return true;});
+  const example=JSON.parse(/Minimal valid example: (.*)$/s.exec((()=>{try{calculateCompactSketch(bad);}catch(e){return e.message;}})())[1]);
+  assert.equal(calculateCompactSketch(example).writeReady,false);
+});
+
+test('compact accepts unambiguous aliases and discloses each normalization',()=>{
+  const result=calculateCompactSketch({blocks:[
+    {id:'warm',section:'warm-up',sets:1,side:'bilateral',work:{seconds:300},loadMode:'none',restWithinSet:0,restBetweenSets:0,restAfterBlock:0,transitionAfterBlock:{min:30,max:60}},
+    {id:'press',section:'main',setCount:2,sides:['bilateral'],work:{unit:'rep',reps:10},loadMode:'smartRm',smartRmPreset:'Gain Muscle',restWithinSetRange:fixed(0),restBetweenSetsRange:90,restAfterBlockRange:fixed(0),transitionAfterBlockRange:fixed(10)},
+    {id:'stretch',section:'stretching',setCount:1,sides:['not-applicable'],work:{unit:'sec',duration:60},loadMode:'bodyweight',restWithinSetRange:0,restBetweenSetsRange:0,restAfterBlockRange:0,transitionAfterBlockRange:0}
+  ],additionalSetupRange:60});
+  assert.deepEqual(result.rows.map(row=>row.section),['warmup','main','main','cooldown']);
+  assert.equal(result.rows[0].declaredWork.durationSeconds,300);assert.equal(result.rows[3].declaredWork.unit,'seconds');
+  assert.equal(result.coverage,'partial');assert.ok(result.unknown.some(scope=>scope.endsWith(':rep-tempo')));
+  assert.ok(result.inputNormalizations.some(note=>/section "stretching" → cooldown/.test(note)));
+  assert.ok(result.inputNormalizations.some(note=>/work\.seconds → durationSeconds/.test(note)));
+  assert.equal(result.scienceScopeHints.smartRmPresent,true);
+  // Aliases never loosen safety: smart-rm range, final gap, and conflicting alias pairs stay strict.
+  assert.throws(()=>calculateCompactSketch({blocks:[block('p',{work:{seconds:30,durationSeconds:30}})],additionalSetupRange:0}),/conflicting fields for durationSeconds/);
+  assert.throws(()=>calculateCompactSketch({blocks:[block('p',{transitionAfterBlockRange:5})],additionalSetupRange:0}),/blocks\[0\]\.transitionAfterBlockRange: .*Final row/);
+});

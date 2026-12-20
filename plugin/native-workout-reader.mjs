@@ -1,4 +1,6 @@
 import { normalizeNativeWorkoutSummaries } from './native-workout-summary.mjs';
+import { monthKeysBetween } from './calendar-dates.mjs';
+import { describeApiRejection } from './api-rejection-diagnostics.mjs';
 import { inspectCompletedCalendarIdentities, resolveCompletedCalendarIdentity } from './completed-calendar-identity.mjs';
 
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -15,6 +17,7 @@ function sessionId(value) {
  */
 export function createNativeWorkoutReader({ apiRead, now = () => new Date(), deviceType = 1 } = {}) {
   const todayCoverage = new WeakMap();
+  if (!Number.isSafeInteger(deviceType) || deviceType < 1 || deviceType > 1_000_000) throw new TypeError('Invalid device type.');
   if (typeof apiRead !== 'function' || typeof now !== 'function') throw new TypeError('Native history requires a reader and clock.');
   function clockDay() {
     const date = now();
@@ -23,7 +26,7 @@ export function createNativeWorkoutReader({ apiRead, now = () => new Date(), dev
   }
   async function data(path) {
     const envelope = await apiRead(path);
-    if (!record(envelope) || envelope.code !== 0 || !Object.hasOwn(envelope, 'data')) throw new Error('Speediance did not confirm history data.');
+    if (!record(envelope) || envelope.code !== 0 || !Object.hasOwn(envelope, 'data')) throw Object.assign(new Error('Speediance did not confirm history data.'), record(envelope) ? describeApiRejection({ apiCode: envelope.code, envelope, apiPath: path }) : {});
     return envelope.data;
   }
   function activityReport(raw,start,end) {
@@ -93,9 +96,8 @@ export function createNativeWorkoutReader({ apiRead, now = () => new Date(), dev
     const end = addDays(clockDay(), 1), start = addDays(end, -days);
     const startDate = formatDate(start), endDateExclusive = formatDate(end);
     const months = [];
-    const cursor = new Date(start.getFullYear(), start.getMonth(), 1);
     const last = addDays(end, -1);
-    while (cursor <= last) { months.push(formatDate(cursor).slice(0,7)); cursor.setMonth(cursor.getMonth()+1); }
+    months.push(...monthKeysBetween(formatDate(start).slice(0,7), formatDate(last).slice(0,7)));
     const readMonths = months.slice(-12), unreadMonths = months.slice(0,-12), failedMonths = [];
     let importedActivities=null,excludedImportedCount=0,rejectedRecordCount=0,rejectedRecordReasons={},missingIdentityShapes={};
     let mobileSessions = [], unscopedMobileSessions = [], mobileAvailable = false, mobileExcludedOutOfRange = 0, mobileUndatedCount = 0, mobileFailureKind = null;
@@ -150,6 +152,7 @@ export function createNativeWorkoutReader({ apiRead, now = () => new Date(), dev
   async function calendarIdentities(month) {
     return inspectCompletedCalendarIdentities(await data(`/app/v5/trainingCalendar/monthNew?date=${encodeURIComponent(month)}&selectedDeviceType=${deviceType}`), { month, deviceType });
   }
+  const attemptOf = (kind, error) => ({ kind, apiCode: error?.apiCode ?? null, apiMessage: error?.apiMessage ?? null, apiEndpoint: error?.apiEndpoint ?? null });
   async function calendarSession(trainingId, type, date) {
     sessionId(trainingId);
     if (type !== undefined && !['course','ai'].includes(type)) throw new TypeError('Invalid calendar namespace.');
@@ -158,9 +161,43 @@ export function createNativeWorkoutReader({ apiRead, now = () => new Date(), dev
     const entries = [];
     for (const month of months) entries.push(...await calendarIdentities(month));
     const identity = resolveCompletedCalendarIdentity(entries, { trainingId, type, date });
-    const endpoint = identity.kind === 'course' ? 'courseTrainingInfoDetail' : 'aiCourseTrainingInfoDetail';
-    const detail = await data(`/app/trainingInfo/${endpoint}/${trainingId}`);
-    return { ...identity, info: null, detail, detailSourceEndpoint: `/app/trainingInfo/${endpoint}` };
+    const endpointOf = kind => (kind === 'course' ? 'courseTrainingInfoDetail' : 'aiCourseTrainingInfoDetail');
+    const endpoint = endpointOf(identity.kind);
+    let detail;
+    try { detail = await data('/app/trainingInfo/' + endpoint + '/' + trainingId); }
+    catch (error) {
+      // Official programs and other course-like sessions may live in the sibling namespace; never stop the plan on one rejection.
+      const attempts = [attemptOf(identity.kind, error)];
+      const other = identity.kind === 'course' ? 'ai' : 'course';
+      try {
+        const alternative = await data('/app/trainingInfo/' + endpointOf(other) + '/' + trainingId);
+        if (hasContent(alternative)) return { ...identity, info: null, detail: alternative, detailSourceEndpoint: '/app/trainingInfo/' + endpointOf(other), detailFallback: { from: identity.kind, to: other, attempts } };
+        attempts.push({ kind: other, apiCode: 0, apiMessage: 'empty-detail', apiEndpoint: null });
+      } catch (otherError) { attempts.push(attemptOf(other, otherError)); }
+      let summary = null;
+      try { summary = await data('/app/trainingInfo/courseTrainingInfo/' + trainingId); } catch (summaryError) { attempts.push(attemptOf('summary', summaryError)); }
+      if (summary === null) throw Object.assign(error, { detailAttempts: attempts });
+      return { ...identity, info: summary, detail: [], detailSourceEndpoint: '/app/trainingInfo/courseTrainingInfo', detailStatus: 'detail-rejected-summary-only', detailAttempts: attempts };
+    }
+    return { ...identity, info: null, detail, detailSourceEndpoint: '/app/trainingInfo/' + endpoint };
+  }
+  const hasContent = value => Array.isArray(value) ? value.length > 0 : record(value) && Object.keys(value).length > 0;
+  /** Read-only probe for a session of unknown type: known detail endpoints in order; one rejection never stops the next attempt. */
+  async function probeSessionNamespaces(id, { skip = [] } = {}) {
+    const trainingId = sessionId(id), attempts = [];
+    const note = (kind, error) => attempts.push({ kind, apiCode: error?.apiCode ?? null, apiMessage: error?.apiMessage ?? null, apiEndpoint: error?.apiEndpoint ?? null });
+    for (const kind of ['program', 'free'].filter(item => !skip.includes(item))) {
+      try { const payload = await session(trainingId, kind); if (hasContent(payload.detail)) return { found: true, kind, payload, attempts }; attempts.push({ kind, apiCode: 0, apiMessage: 'empty-detail', apiEndpoint: null }); }
+      catch (error) { note(kind, error); }
+    }
+    for (const [kind, endpoint] of [['course', 'courseTrainingInfoDetail'], ['ai', 'aiCourseTrainingInfoDetail']].filter(([item]) => !skip.includes(item))) {
+      try {
+        const detail = await data('/app/trainingInfo/' + endpoint + '/' + trainingId);
+        if (hasContent(detail)) return { found: true, kind, payload: { training_id: trainingId, kind, info: null, detail, detailSourceEndpoint: '/app/trainingInfo/' + endpoint, identityProvenance: 'namespace-probe-without-calendar-identity' }, attempts };
+        attempts.push({ kind, apiCode: 0, apiMessage: 'empty-detail', apiEndpoint: null });
+      } catch (error) { note(kind, error); }
+    }
+    return { found: false, attempts };
   }
   async function resolveAutomaticSession(trainingId, mobileSummaries, date) {
     sessionId(trainingId);
@@ -264,5 +301,5 @@ export function createNativeWorkoutReader({ apiRead, now = () => new Date(), dev
     const sessions = await today(value);
     return { sessions, ...todayCoverage.get(sessions) };
   }
-  return { summariesForDate, workouts, workoutsReport, session, today, todayReport, calendarSession, calendarIdentities, resolveAutomaticSession };
+  return { summariesForDate, workouts, workoutsReport, session, today, todayReport, calendarSession, calendarIdentities, resolveAutomaticSession, probeSessionNamespaces };
 }

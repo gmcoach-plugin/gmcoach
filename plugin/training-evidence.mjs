@@ -180,6 +180,13 @@ export function deriveSetRowTechniqueValue(exercises = [], supersetBlocks = []) 
   }
   return parts.length ? `set-rows:${parts.join(';')}` : 'not_used';
 }
+function setRowSerializedTechniqueLabels(setRowValue) {
+  if (typeof setRowValue !== 'string' || !setRowValue.startsWith('set-rows:')) return [];
+  const labels = [];
+  if (/:(?:reverse-)?drop-set@/.test(setRowValue)) labels.push('drop-set');
+  if (/:rest-pause-cluster@/.test(setRowValue)) labels.push('rest-pause', 'cluster set');
+  return labels;
+}
 const UNSERIALIZED_TECHNIQUE_TERMS = Object.freeze([
   { label: 'superseria/superset', pattern: /(?<![\p{L}\p{N}_])superser\p{L}*(?![\p{L}\p{N}_])|\bsuper[ -]?ser\p{L}*\b|\bsupersets?\b|\bpaired[ -]?sets?\b|\bgiant[ -]?set\p{L}*\b|\btri[ -]?set\p{L}*\b|\bcompound[ -]?set\p{L}*\b/giu },
   { label: 'drop-set', pattern: /\bdrop[ -]?set\p{L}*\b|\bmechanical[ -]?drop[ -]?sets?\b|\bser(?:ie|ii|ię|iami)\s+(?:drop|zrzutow\p{L}*)\b/giu },
@@ -216,7 +223,7 @@ export function normalizeTrainingEvidence(rationale, sources, { allowEmpty = fal
       throw new Error(`${prefix}: wymagane są dane źródła.`);
     }
     const id = requiredText(source.id, `${prefix}: ID`, LIMITS.id);
-    if (!/^e(?:[1-9]|1[0-2])$/.test(id)) throw new Error(`${prefix}: ID musi mieć format e1–e12.`);
+    if (!/^e(?:[1-9]|1[0-2])$/.test(id)) throw Object.assign(new Error(`${prefix}: ID musi mieć format e1–e12 (otrzymano ${JSON.stringify(id)}; np. "e${Math.min(index + 1, 12)}").`), { guardCode: 'plan_input_invalid', inputIssueCode: 'evidence_id_format' });
     const researchSourceId = requiredText(source.researchSourceId, `${prefix}: PubMed ID`, LIMITS.researchSourceId);
     if (!/^pubmed:\d{1,12}$/.test(researchSourceId)) throw new Error(`${prefix}: wymagany jest identyfikator PubMed w formacie pubmed:<PMID>.`);
     if (!Array.isArray(source.researchBatchIds) || source.researchBatchIds.length < 1 || source.researchBatchIds.length > 8) {
@@ -282,7 +289,7 @@ export function normalizeEvidencePlanItems(warmup, postWorkoutStretching) {
       itemFields: ['kind', 'activity', 'dosage', 'targetExerciseIds', 'executionRef'],
       normalizeItem(item, index) {
         if (!['general', 'dynamic_mobility', 'ramp_up_set', 'skill_rehearsal'].includes(item.kind)) {
-          throw new Error(`Rozgrzewka ${index + 1}: kind musi być general, dynamic_mobility, ramp_up_set albo skill_rehearsal.`);
+          throw Object.assign(new Error(`Rozgrzewka ${index + 1}: kind musi być general, dynamic_mobility, ramp_up_set albo skill_rehearsal (otrzymano ${JSON.stringify(item.kind ?? null)}).`), { guardCode: 'plan_input_invalid', inputIssueCode: 'warmup_kind_invalid' });
         }
         let targetExerciseIds;
         if (item.targetExerciseIds !== undefined) {
@@ -677,11 +684,25 @@ export function assertNoUnserializedTechniqueInstructions({
   const planDecisions = new Map(decisionEvidence
     .filter((item) => UNSERIALIZED_TECHNIQUE_CATEGORIES.includes(item?.category) && item?.target === 'plan')
     .map((item) => [item.category, item]));
+  let canonicalSetRowValue = 'not_used';
+  try { canonicalSetRowValue = deriveSetRowTechniqueValue(exercises, supersetBlocks); } catch { canonicalSetRowValue = 'not_used'; }
+  const serializedTechniqueLabels = setRowSerializedTechniqueLabels(canonicalSetRowValue);
   if (requireDecisionEvidence) {
     for (const category of UNSERIALIZED_TECHNIQUE_CATEGORIES) {
       const decision = planDecisions.get(category);
-      if (!decision || decision.status !== 'not_used' || decision.value !== 'not_used') {
-        throw new Error(`Plan zablokowany — ${category} musi mieć wartość i status not_used. Obecny zapis Speediance nie potrafi zapisać tej techniki jako wykonywalnej struktury programu.`);
+      const setRowValue = canonicalSetRowValue;
+      const consistentSetRows = setRowValue !== 'not_used' && decision?.status === 'applied' && decision?.value === setRowValue;
+      const consistentNotUsed = setRowValue === 'not_used' && decision?.status === 'not_used' && decision?.value === 'not_used';
+      if (!consistentSetRows && !consistentNotUsed) {
+        const setRows = setRowValue === 'not_used' ? [] : setRowValue.slice('set-rows:'.length).split(';');
+        const found = decision ? `obecnie status=${JSON.stringify(decision.status ?? null)}, value=${JSON.stringify(decision.value ?? null)}` : 'brak decyzji target=plan dla tej kategorii';
+        const cause = setRows.length
+          ? ` Serwer wykrył w seriach planu technikę ${setRowValue} (format: ćwiczenie:rodzaj@serie). Kolejne serie z przerwą ≤${SET_ROW_DROP_MAX_REST_SECONDS} s i niższym kg (albo więcej powtórzeń) to drop-set, a z przerwą ≤${SET_ROW_CLUSTER_MAX_REST_SECONDS} s i tymi samymi powtórzeniami/kg to rest-pause-cluster. Napraw serie wskazanych ćwiczeń: ustaw przerwę między nimi powyżej ${SET_ROW_CLUSTER_MAX_REST_SECONDS} s (zwykłe serie) albo usuń dodatkowe serie techniki, potem ponownie wywołaj gm_coach_derive_evidence_bindings i wpisz dla ${category} value=not_used, status=not_used.`
+          : ` Plan nie zawiera serii z tą techniką, więc wpisz decyzję {category:"${category}", target:"plan", value:"not_used", status:"not_used", relationship:"not_applicable", evidenceIds:[], supportingExcerpts:[], sourceAssessments:[], reasoning:"…"}.`;
+        throw Object.assign(new Error(setRows.length ? `Plan zablokowany — ${category} nie zgadza się z seriami planu (${found}). Serie rozpisane jako osobne wiersze są zapisywalne w Speediance: wpisz decyzję ${category} z value="${setRowValue}" i status=applied (ze źródłami i cytatami jak każda decyzja applied; skopiuj value z gm_coach_derive_evidence_bindings). Jeśli techniki nie chcesz, ustaw przerwę między tymi seriami powyżej ${SET_ROW_CLUSTER_MAX_REST_SECONDS} s albo usuń dodatkowe serie i wpisz value=not_used, status=not_used.` : `Plan zablokowany — ${category} musi mieć wartość i status not_used (${found}). Obecny zapis Speediance nie potrafi zapisać tej techniki jako wykonywalnej struktury programu.${cause}`), {
+          guardCode: 'technique_not_serializable',
+          guardDetails: { category, found: decision ? { status: decision.status ?? null, value: decision.value ?? null } : null, required: setRows.length ? { value: setRowValue, status: 'applied' } : { value: 'not_used', status: 'not_used' }, detectedSetRows: setRows }
+        });
       }
     }
   }
@@ -700,7 +721,7 @@ export function assertNoUnserializedTechniqueInstructions({
     ])
   ];
   for (const [field, value] of executionFields) {
-    const mention = findUnserializedTechniqueMention(value, { supersetsSerialized: supersetBlocks.length > 0, dropSetsSerialized: exercises.some((exercise) => Array.isArray(exercise?.sets) && exercise.sets.some((set) => set?.dropSet === true)) });
+    const mention = findUnserializedTechniqueMention(value, { supersetsSerialized: supersetBlocks.length > 0, dropSetsSerialized: exercises.some((exercise) => Array.isArray(exercise?.sets) && exercise.sets.some((set) => set?.dropSet === true)), serializedLabels: serializedTechniqueLabels });
     if (mention) throw unserializedTechniqueError(field, mention.label);
   }
 
@@ -716,17 +737,18 @@ export function assertNoUnserializedTechniqueInstructions({
     ])
   ];
   for (const [field, value] of explanatoryFields) {
-    const mention = findUnserializedTechniqueInstruction(value, { supersetsSerialized: supersetBlocks.length > 0, dropSetsSerialized: exercises.some((exercise) => Array.isArray(exercise?.sets) && exercise.sets.some((set) => set?.dropSet === true)) });
+    const mention = findUnserializedTechniqueInstruction(value, { supersetsSerialized: supersetBlocks.length > 0, dropSetsSerialized: exercises.some((exercise) => Array.isArray(exercise?.sets) && exercise.sets.some((set) => set?.dropSet === true)), serializedLabels: serializedTechniqueLabels });
     if (mention) throw unserializedTechniqueError(field, mention.label);
   }
 }
 
-function findUnserializedTechniqueInstruction(value, { supersetsSerialized = false, dropSetsSerialized = false } = {}) {
+function findUnserializedTechniqueInstruction(value, { supersetsSerialized = false, dropSetsSerialized = false, serializedLabels = [] } = {}) {
   if (typeof value !== 'string' || !value.trim()) return null;
   for (const sentence of value.split(/(?<=[.!?;\n])\s+/u)) {
     for (const { label, pattern } of UNSERIALIZED_TECHNIQUE_TERMS) {
       if (supersetsSerialized && label === 'superseria/superset') continue;
     if (dropSetsSerialized && label === 'drop-set') continue;
+    if (serializedLabels.includes(label)) continue;
       const matches = [...sentence.matchAll(new RegExp(pattern.source, pattern.flags))];
       if (!matches.length) continue;
       if (hasAffirmativePlanUsage(sentence, matches)) return { label };
@@ -784,11 +806,12 @@ function hasNearbyNegation(sentence, cueStart, cueEnd) {
     CLAUSE_NEGATION.test(before.slice(Math.max(0, before.lastIndexOf(','), before.lastIndexOf(';'), before.lastIndexOf(':'))));
 }
 
-function findUnserializedTechniqueMention(value, { supersetsSerialized = false, dropSetsSerialized = false } = {}) {
+function findUnserializedTechniqueMention(value, { supersetsSerialized = false, dropSetsSerialized = false, serializedLabels = [] } = {}) {
   if (typeof value !== 'string' || !value.trim()) return null;
   for (const { label, pattern } of UNSERIALIZED_TECHNIQUE_TERMS) {
     if (supersetsSerialized && label === 'superseria/superset') continue;
     if (dropSetsSerialized && label === 'drop-set') continue;
+    if (serializedLabels.includes(label)) continue;
     if (new RegExp(pattern.source, pattern.flags).test(value)) return { label };
   }
   return null;
@@ -945,18 +968,21 @@ export function validateEvidenceExcerptAnchors(decisionEvidence, evidence) {
     }
   }
 
+  const anchorIssues = [];
   for (const decision of appliedDecisionAnchors) {
     const hasCategorySpecificAnchor = decision.anchors.some((anchor) => categoriesByExcerptAnchor.get(anchor)?.size === 1);
     if (!hasCategorySpecificAnchor) {
       const shared = [...new Set(decision.anchors.flatMap((anchor) => [...(categoriesByExcerptAnchor.get(anchor) || [])]).filter((category) => category !== decision.category))];
-      throw new Error(`Decyzja ${decision.category} (${decision.target}): co najmniej jeden zweryfikowany fragment musi być osobnym wsparciem tej kategorii; ten sam fragment nie może być jej jedynym wsparciem razem z inną kategorią.${shared.length ? ` Fragmenty tej decyzji są użyte także w: ${shared.join(', ')}.` : ''} Napraw: dodaj inny dosłowny fragment (z tego lub innego źródła z batcha) użyty wyłącznie dla ${decision.category}, mieszcząc się w limicie 25 słów na źródło.`);
+      anchorIssues.push(`Decyzja ${decision.category} (${decision.target}): co najmniej jeden zweryfikowany fragment musi być osobnym wsparciem tej kategorii; ten sam fragment nie może być jej jedynym wsparciem razem z inną kategorią.${shared.length ? ` Fragmenty tej decyzji są użyte także w: ${shared.join(', ')}.` : ''} Napraw: dodaj inny dosłowny fragment (z tego lub innego źródła z batcha) użyty wyłącznie dla ${decision.category}, mieszcząc się w limicie 25 słów na źródło.`);
     }
   }
 
   for (const [sourceId, quotes] of uniqueQuotesBySource) {
     const totalWords = [...quotes.values()].reduce((total, count) => total + count, 0);
-    if (totalWords > SOURCE_MAX_UNIQUE_WORDS) throw new Error(`Źródło ${sourceId}: łączna liczba unikalnych cytowanych słów przekracza limit 25 (obecnie ${totalWords} w ${quotes.size} różnych fragmentach). Napraw: powtarzaj identyczny fragment tam, gdzie wystarcza (liczy się raz), skróć fragmenty do co najmniej 5 słów albo cytuj inne źródło z batcha dla części kategorii.`);
+    if (totalWords > SOURCE_MAX_UNIQUE_WORDS) anchorIssues.push(`Źródło ${sourceId}: łączna liczba unikalnych cytowanych słów przekracza limit 25 (obecnie ${totalWords} w ${quotes.size} różnych fragmentach). Napraw: powtarzaj identyczny fragment tam, gdzie wystarcza (liczy się raz), skróć fragmenty do co najmniej 5 słów albo cytuj inne źródło z batcha dla części kategorii.`);
   }
+  // All independent excerpt-anchor problems in one error (code evidence_anchor); the limits themselves are unchanged.
+  if (anchorIssues.length) throw Object.assign(new Error(anchorIssues.length === 1 ? anchorIssues[0] : `Cytaty: ${anchorIssues.length} niezależnych problemów; popraw wszystkie naraz. ` + anchorIssues.map((text, index) => `${index + 1}) ${text}`).join(' ')), { guardCode: 'evidence_anchor', guardDetails: { anchorIssues } });
 }
 
 function normalizeExcerptForMatch(value) {
@@ -1014,13 +1040,70 @@ function scienceCoverageError(message, coverage, expected, scope = 'session') {
   };
   return Object.assign(new Error(message), { code: scienceDiagnostics.code, scienceDiagnostics });
 }
+const recoveryStatusOf = value => /(?:^|;)status=([^;]*)/.exec(String(value ?? ''))?.[1] ?? null;
+// 702: only an omitted/null actionLibraryId in exercise_selection is filled from the server binding; every other key
+// must already match exactly, so the reviewed decision itself is unchanged and the value is unambiguous.
+function exerciseSelectionAutofill(value, wanted) {
+  try {
+    const given = JSON.parse(value), expectedValue = JSON.parse(wanted);
+    if (!given || !expectedValue || typeof given !== 'object' || typeof expectedValue !== 'object' || Array.isArray(given)) return false;
+    if (!Number.isSafeInteger(expectedValue.actionLibraryId) || (given.actionLibraryId !== undefined && given.actionLibraryId !== null)) return false;
+    const keys = new Set([...Object.keys(expectedValue), ...Object.keys(given)]);
+    keys.delete('actionLibraryId');
+    return [...keys].every(key => JSON.stringify(given[key]) === JSON.stringify(expectedValue[key]));
+  } catch { return false; }
+}
+function exerciseSelectionDiff(value, wanted) {
+  try {
+    const given = JSON.parse(value), expectedValue = JSON.parse(wanted);
+    if (given && expectedValue && typeof given === 'object' && typeof expectedValue === 'object') {
+      return [...new Set([...Object.keys(expectedValue), ...Object.keys(given)])].filter(key => JSON.stringify(given[key]) !== JSON.stringify(expectedValue[key]));
+    }
+  } catch { /* not JSON */ }
+  return null;
+}
+// Diagnostics only: report every decision whose value differs from the server-derived binding in ONE error, so the
+// model can repair all of them in a single retry. Values are never rewritten or accepted here; the strict
+// per-decision checks still run unchanged once the caller copies the exact expected values.
+function assertNoScienceValueMismatches(coverage, expected) {
+  const mismatches = [];
+  coverage.forEach((item, index) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item) || typeof item.value !== 'string') return;
+    const required = expected.get(`${item.category}:${item.target}`);
+    if (!required || required.value === undefined) return;
+    const value = item.value.trim();
+    if (!value || value === required.value) return;
+    // Same server-resolved recovery declaration substitution as the per-decision path below.
+    if (item.category === 'recovery_context' && item.target === 'plan' && recoveryStatusOf(item.value) !== null && recoveryStatusOf(item.value) === recoveryStatusOf(required.value)) return;
+    if (item.category === 'exercise_selection' && exerciseSelectionAutofill(value, required.value)) return;
+    const differingKeys = item.category === 'exercise_selection' ? exerciseSelectionDiff(value, required.value) : null;
+    mismatches.push({ decisionIndex: index + 1, category: item.category, target: item.target, value: required.value, reviewedValue: required.value, ...(differingKeys ? { differingKeys } : {}) });
+  });
+  if (!mismatches.length) return;
+  const first = mismatches[0];
+  const expectedDecision = { category: first.category, target: first.target, value: first.value };
+  const list = mismatches.map(row => `Decyzja ${row.decisionIndex} ${row.category} (${row.target})${row.differingKeys?.length ? ` [różniące się klucze: ${row.differingKeys.join(', ')}]` : ''}: ${JSON.stringify(row.value)}`).join('; ');
+  throw Object.assign(new Error(`Decyzja ${first.decisionIndex}: wartość nie odpowiada znormalizowanej wartości ${first.category} (${first.target}); niezgodnych decyzji: ${mismatches.length}. Napraw wszystkie naraz: w każdej wymienionej decyzji ustaw value i sourceAssessments[].reviewedValue dokładnie na oczekiwaną wartość (bez ponownego derive), potem powtórz to samo wywołanie. Oczekiwane (skopiuj 1:1 do value i reviewedValue): ${list}. Pierwsza: ${JSON.stringify(expectedDecision)}.`),
+    { guardCode: 'science_decision_mismatch', guardDetails: { expectedDecision, expectedDecisions: mismatches, mismatchCount: mismatches.length } });
+}
+export function combineDecisionErrors(errors) {
+  if (errors.length === 1) return errors[0];
+  const [first] = errors;
+  const list = errors.slice(0, 25).map(error => String(error?.message ?? error).split('\n')[0].slice(0, 220));
+  const combined = Object.assign(new Error(`${first.message}\n[GM Coach 704] Wszystkie błędy decyzji naraz (${errors.length}); popraw je w jednym wywołaniu: ${list.join(' | ')}${errors.length > 25 ? ' | …' : ''}`), first);
+  combined.guardDetails = { ...(first.guardDetails ?? {}), decisionErrorCount: errors.length, decisionErrors: errors.slice(0, 50).map(error => ({ message: String(error?.message ?? error).split('\n')[0].slice(0, 300), ...(error?.guardCode ? { guardCode: error.guardCode } : {}) })) };
+  return combined;
+}
 function normalizeExpectedEvidenceDecisions(evidence, coverage, expected) {
   if (!Array.isArray(evidence) || !Array.isArray(coverage) || coverage.length !== expected.size) {
     throw scienceCoverageError(`decisionEvidence requires exactly ${expected.size} decisions.`, coverage, expected);
   }
   const sourceById = new Map(evidence.map((source) => [source.id, source]));
+  assertNoScienceValueMismatches(coverage, expected);
   const seen = new Set();
-  const normalized = coverage.map((original, index) => {
+  // 704: every per-decision error is collected and reported at once (the first message stays first and unchanged).
+  const decisionErrors = [];
+  const normalized = coverage.map((original, index) => { try { return (() => {
     let item = original;
     const prefix = `Decyzja ${index + 1}`;
     if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error(`${prefix}: wymagany jest obiekt decyzji.`);
@@ -1037,6 +1120,10 @@ function normalizeExpectedEvidenceDecisions(evidence, coverage, expected) {
     if (item.category === 'recovery_context' && item.target === 'plan' && required.value !== undefined && item.value !== required.value &&
       recoveryStatus(item.value) !== null && recoveryStatus(item.value) === recoveryStatus(required.value)) {
       item = { ...item, value: required.value, ...(Array.isArray(item.sourceAssessments) ? { sourceAssessments: item.sourceAssessments.map(assessment => assessment && typeof assessment === 'object' ? { ...assessment, reviewedValue: required.value } : assessment) } : {}) };
+    }
+    if (item.category === 'exercise_selection' && required.value !== undefined && typeof item.value === 'string' && item.value.trim() !== required.value && exerciseSelectionAutofill(item.value.trim(), required.value)) {
+      const previous = item.value.trim();
+      item = { ...item, value: required.value, ...(Array.isArray(item.sourceAssessments) ? { sourceAssessments: item.sourceAssessments.map(assessment => assessment && typeof assessment === 'object' && (assessment.reviewedValue === undefined || String(assessment.reviewedValue).trim() === previous) ? { ...assessment, reviewedValue: required.value } : assessment) } : {}) };
     }
     if (required.requiredStatus && item.status !== required.requiredStatus) {
       throw new Error(`${prefix}: decyzja ${item.category} (${item.target}) musi mieć status ${required.requiredStatus}.`);
@@ -1176,7 +1263,8 @@ function normalizeExpectedEvidenceDecisions(evidence, coverage, expected) {
       ...(sourceAssessments ? { sourceAssessments } : {}),
       reasoning
     };
-  });
+  })(); } catch (error) { decisionErrors.push(error); return null; } });
+  if (decisionErrors.length) throw combineDecisionErrors(decisionErrors);
 
   for (const [key, item] of expected) {
     if (!seen.has(key)) throw scienceCoverageError(`Brak powiązania naukowego dla decyzji ${item.category} (${item.target}).`, coverage, expected);

@@ -21,7 +21,7 @@ export async function readCompletedSessionBatch(args,{resolveProfile,readProfile
   const settled=await Promise.allSettled(args.sessions.map(async row=>{
     const began=performance.now();
     try{return {status:'complete',key:row,detail:await readDetail({...row,profile,output_view:'planning'}),durationMs:Math.round(performance.now()-began)};}
-    catch(error){return {status:'error',key:row,error:typeof error?.code==='string'?error.code:'DETAIL_READ_FAILED',durationMs:Math.round(performance.now()-began)};}
+    catch(error){return {status:'error',key:row,error:typeof error?.code==='string'?error.code:'DETAIL_READ_FAILED',...(error?.apiCode!==undefined?{apiCode:error.apiCode,apiMessage:error.apiMessage??null,apiEndpoint:error.apiEndpoint??null}:{}),...(Array.isArray(error?.detailAttempts)?{detailAttempts:error.detailAttempts}:{}),durationMs:Math.round(performance.now()-began)};}
   }));
   const current=await readProfileConfig(profile);
   if(accountFingerprint(current)!==fingerprint)throw new Error('Account changed during completed-session batch.');

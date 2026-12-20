@@ -16,10 +16,10 @@ test('one candidate index covers main, warmup and stretching without promoting u
   assert.equal(index.results[1].candidates[0].groupId,2);
   assert.equal(index.results[2].candidates.find(row=>row.groupId===3).equipmentStatus,'requirements-unknown');
   assert.equal(index.results[2].candidates.find(row=>row.groupId===3).accessoryMetadataStatus,'unknown');
-  assert.equal(index.results[2].candidates.find(row=>row.groupId===4).accessoryMetadataStatus,'confirmed');
+  assert.equal(index.results[2].candidates.find(row=>row.groupId===4).accessoryMetadataStatus,undefined) // 725: confirmed is the omitted default;
   assert.equal(index.results[2].candidates.find(row=>row.groupId===4).equipmentStatus,'missing-accessory');
   assert.equal(index.results[0].candidates[0].actionLibraryVariants[0].id,101);
-  assert.deepEqual(index.results[0].candidates[0].requiredAccessories,[{id:7,name:'Bench',nameStatus:'catalog-confirmed'}]);
+  assert.deepEqual(index.results[0].candidates[0].requiredAccessories,[{id:7,name:'Bench'}]);
   assert.deepEqual(index.results[2].candidates.find(row=>row.groupId===4).requiredAccessories,[{id:9,name:null,nameStatus:'unknown'}]);
   assert.equal(index.categories.reduce((sum,row)=>sum+row.count,0),4);
   assert.deepEqual(index.muscleGroups,[{muscle:'Chest',count:1}]);
@@ -37,7 +37,7 @@ test('equally relevant candidates prefer confirmed accessory metadata',()=>{
   ];
   const result=buildExerciseCandidateIndex(rows,{ownershipKnown:true,ownedAccessories:[]},[{section:'stretching',terms:'chest stretch'}]);
   assert.equal(result.results[0].candidates[0].groupId,2);
-  assert.equal(result.results[0].candidates[0].accessoryMetadataStatus,'confirmed');
+  assert.equal(result.results[0].candidates[0].accessoryMetadataStatus,undefined) // 725: confirmed is the omitted default;
 });
 
 test('exact exercise name outranks related but different movement',()=>{
@@ -51,7 +51,7 @@ test('exact exercise name outranks related but different movement',()=>{
 
 test('unknown ownership and incomplete variants remain explicit',()=>{
   const index=buildExerciseCandidateIndex([{id:1,title:'Hip Stretch',category:'Recovery',equipmentMetadataAvailable:true,equipmentMetadataStatus:'valid-empty',requiredAccessoryIds:[],variantCatalogStatus:'unavailable'}],{ownershipKnown:false,ownedAccessories:[]},[{section:'stretching',terms:'hip'}]);
-  assert.equal(index.results[0].candidates[0].equipmentStatus,'ownership-unknown');
+  assert.equal(index.results[0].candidates[0].equipmentStatus,'available'); // 725: confirmed no-accessory exercise needs no ownership
   assert.deepEqual(index.results[0].candidates[0].actionLibraryVariants,[]);
   assert.equal(index.executableApproval,false);
   assert.throws(()=>buildExerciseCandidateIndex([],{},[{section:'main',terms:'--'}]));

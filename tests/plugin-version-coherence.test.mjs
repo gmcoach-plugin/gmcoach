@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const pluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 
 async function readProjectFile(relativePath) {
-  return readFile(relativePath.startsWith('tests/') ? new URL('./' + relativePath.slice(6), import.meta.url) : path.join(pluginRoot, relativePath), 'utf8');
+  return readFile(path.join(pluginRoot, relativePath), 'utf8');
 }
 
 test('source plugin, bundled plugin, and MCP server share one release version', async () => {
@@ -21,7 +21,7 @@ test('source plugin, bundled plugin, and MCP server share one release version', 
   assert.match(server, /serverInfo: \{ name: 'gm-coach', version: PLUGIN_VERSION \}/);
 });
 
-test('packager and runtime diagnostics refuse to hide stale plugin or MCP versions', {skip:'source-tree only: needs unsanitized core hash, AGENTS.md, dev atoms or tests in package manifest'}, async () => {
+test('packager and runtime diagnostics refuse to hide stale plugin or MCP versions', async () => {
   const packager = await readProjectFile('scripts/package.ps1');
   const installer = await readProjectFile('scripts/install-codex-desktop.ps1');
   const diagnosticsTest = await readProjectFile('tests/mcp-instance-diagnostics.test.mjs');
@@ -39,7 +39,7 @@ test('packager and runtime diagnostics refuse to hide stale plugin or MCP versio
   assert.match(developerRules, /`restartRequired` to be `false`/);
 });
 
-test('development lessons retain current block policy and reviewed UTF8 literals', {skip:'source-tree only: needs unsanitized core hash, AGENTS.md, dev atoms or tests in package manifest'}, async () => {
+test('development lessons retain current block policy and reviewed UTF8 literals', async () => {
   const rules = await readProjectFile('AGENTS.md');
   assert.match(rules, /default two-week blocks apply to every horizon/);
   assert.match(rules, /shorter final remainder is a residual block/);

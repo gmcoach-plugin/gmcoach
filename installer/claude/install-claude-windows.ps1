@@ -30,6 +30,8 @@ if (-not $Language) {
   }
 }
 $script:Lang = $Language
+# 726: domyslny jezyk nazw szablonow GM Coach / default template-name language (read by the MCP server)
+try { $gmCoachDir = Join-Path $HOME '.gm-coach'; New-Item -ItemType Directory -Force -Path $gmCoachDir | Out-Null; [IO.File]::WriteAllText((Join-Path $gmCoachDir 'settings.json'), ('{"language":"' + $script:Lang + '"}')) } catch { }
 function T([string]$pl, [string]$en) { if ($script:Lang -eq 'en') { $en } else { $pl } }
 
 $marketName = 'gm-coach-local'

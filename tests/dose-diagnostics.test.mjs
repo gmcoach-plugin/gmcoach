@@ -86,9 +86,9 @@ test('actual bodyweight rep and timed baselines qualify strict field boundaries'
  const a=make();a.exercises[0].sets[0].readbackOnly=1;assert.throws(()=>normalize(a),/nieobsługiwane pole serii/);
 });
 
-test('actual override wrapper retains dose token with wildcard or science override and never retries malformed input',async()=>{
+test('actual override wrapper retains dose token with explicit or science override and never retries malformed input',async()=>{
  const start=source.indexOf('const USER_OVERRIDE_SCIENCE_TOOLS');const end=source.indexOf('async function dispatch(name, args = {})',start);assert.ok(start>=0&&end>start);
- for(const codes of [undefined,['*'],['science_gate']]){
+ for(const codes of [undefined,['science_gate','coaching_quality'],['science_gate']]){
   let calls=0;const names=['USER_OVERRIDE_TOOLS','parseUserOverride','userOverrideContext','overrideAuthorizes','recordOverride','classifyGuardError','describeGuard','guardErrorPayload','annotateOverriddenResult','dispatch'];
   const dispatch=async(_name,args)=>{calls++;return normalize(args)};
   const wrapper=new Function(...names,source.slice(start,end)+';return dispatchWithUserOverride;')(...names.slice(0,-1).map(k=>overrideFunctions[k]),dispatch);

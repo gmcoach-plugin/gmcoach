@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import {assertSavedPresentationArguments,presentSavedRead} from './saved-presentation.mjs';
 import {COACH_INITIALIZE_INSTRUCTIONS} from './initialize-instructions.mjs';
+import { assertPlanInputIssues, planInputIssue, planInputIssuesError } from './plan-input-issues.mjs';
 import {USER_OVERRIDE_TOOLS,userOverrideSchema,parseUserOverride,userOverrideContext,overrideAuthorizes,recordOverride,guardBlock,softGuard,classifyGuardError,describeGuard,guardErrorPayload,annotateOverriddenResult} from './user-override.mjs';
 import {captureRetainedPortableSource,exportRetainedPortableSource} from './retained-portable-source.mjs';
 import {reconstructSavedPortableSource} from './saved-source-reconstruction.mjs';
@@ -15,18 +16,24 @@ import { readReportedSessionSummary } from './reported-session-summary.mjs';
 import { readPeriodStatistics } from './period-statistics.mjs';
 import { timeEstimationSchema, normalizeTimeEstimation, assessPlanTimeBudget, assertTimeBudgetAssessment as assertTimeBudgetAssessmentStrict, assessWeeklyTimeBudget, assertCycleTrainingProfileCurrent as assertCycleTrainingProfileCurrentStrict } from './time-budget.mjs';
 import { deriveCycleStyleScope, assertCycleStyleReview, cycleStyleReviewSchema } from './cycle-style-compliance.mjs';
-import { assessPreferenceCompliance, assertPreferenceCompliance as assertPreferenceComplianceStrict, normalizePreferenceReviews, preferenceReviewsSchema, cyclePreferenceReviewsSchema, normalizeCyclePreferenceReviews } from './preference-compliance.mjs';
+import { COMPACT_RESULT_TOOLS, compactToolResult, detailProperty, planAssumptionsFrom } from './compact-results.mjs';
+import { expandCycleSessionTemplates, checkPlanDraft, sessionTemplatesSchema, templateBlocksSchema } from './cycle-session-templates.mjs';
+import { assessPreferenceCompliance, assertPreferenceCompliance as assertPreferenceComplianceStrict, normalizePreferenceReviews, preferenceReviewsSchema, cyclePreferenceReviewsSchema, normalizeCyclePreferenceReviews, requiredCyclePreferenceFields } from './preference-compliance.mjs';
 import { nativeLogin, normalizeLoginClientType } from './native-login.mjs';
 import { speedianceAppVersionUpdater, createFileClientVersionStore } from './speediance-app-version.mjs';
 import { inspectWorkoutJson, workoutJsonInspectionSchema, exportWorkoutJson, workoutJsonExportSchema } from './workout-json-interop.mjs';
 import { createNativeWorkoutReader } from './native-workout-reader.mjs';
+import { addMonthKey, localDateString } from './calendar-dates.mjs';
+import { describeApiRejection } from './api-rejection-diagnostics.mjs';
+import { nextPageOffset } from './page-progress.mjs';
+import { preferenceAssessmentItems } from './preference-review-items.mjs';
 import {boundedReadBatch} from './bounded-read-batch.mjs';
 import {buildExerciseCandidateIndex} from './exercise-candidate-index.mjs';
 import {getScienceGuidanceBatch,SCIENCE_GUIDANCE_TOPICS} from './science-guidance-index.mjs';
 import {projectSessionPlanningView} from './session-planning-view.mjs';
 import { createNativeHealthReader } from './native-health-reader.mjs';
 import { createRecoveryContextRegistry, normalizeRecoveryContextDeclaration, recoveryContextDeclarationSchema, recoveryContextDecisionBinding } from './recovery-context.mjs';
-import { deriveTrainingCyclePrescription, compareWeeklyPrescriptions, trainingCyclePrescriptionSchema } from './training-cycle-prescription.mjs';
+import { deriveTrainingCyclePrescription, compareWeeklyPrescriptions, prescriptionProgressionLevers, trainingCyclePrescriptionSchema } from './training-cycle-prescription.mjs';
 import { executeTrainingCycle } from './training-cycle-executor.mjs';
 import { createCycleDraftStore } from './cycle-draft-store.mjs';
 import { createCycleContinuationRegistry } from './cycle-continuation-identity.mjs';
@@ -45,8 +52,12 @@ import { resolveStaticProtocolContext, resolveStaticProtocolReadContext, staticP
 import { encodeStaticLoad, decodeStaticLoad } from './static-load-protocol.mjs';
 import { applyDeloadLoadPolicy, DELOAD_CUSTOMIZE_WEIGHT_REQUIRED } from './deload-load-policy.mjs';
 import { prepareEvidencePack } from './evidence-pack.mjs';
+import { attachCycleScienceGaps } from './cycle-science-gaps.mjs';
+import { analyzeSavedProgramStructure } from './saved-program-structure.mjs';
 import { suggestHistoryChannelTotal, HISTORY_CHANNEL_TOTAL_METHOD, DEFAULT_DELOAD_LOAD_FRACTION } from './history-channel-load.mjs';
 import { resolveStaticLoadMetadata, buildCustomizeUiDefaultPreview } from './static-load-limits.mjs';
+import { pairKey } from './superset-pairing.mjs';
+import { cycleTagOfArgs, parseTemplateName, matchTemplatesByName } from './cycle-template-names.mjs';
 import { readOfficialPrograms, readOfficialProgramDay } from './official-programs.mjs';
 import { getSavedCustomTemplates as readSavedCustomTemplates, getSavedCustomTemplatesForRead as readSavedCustomTemplatesForRead, getVerifiedSavedCustomTemplates } from './saved-template-list.mjs';
 import { normalizeExerciseEntry, validateExecutablePlanSections } from './executable-plan-sections.mjs';
@@ -62,7 +73,7 @@ import { withSavedHeaderDiagnosticScope, assertSavedHeaderRequestScope, savedHea
 import { COACHING_FACT_CATEGORIES, normalizeCoachingMemory, activeCoachingMemory, rememberCoachingFact, forgetCoachingFact, assertCoachingMemoryUnchanged } from './coaching-memory.mjs';
 import { withCoachingMemoryFileLock } from './coaching-memory-lock.mjs';
 import { activeAccessoryConfirmations, inspectAccessoryDeclarationCatalogue, createAccessoryConfirmationChallenges, createAccessoryConfirmationStorage, forgetAccessoryConfirmation } from './accessory-requirement-confirmation.mjs';
-import { lstatSync, openSync, fstatSync, readSync, closeSync, constants as fsConstants, readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs';
+import { lstatSync, openSync, fstatSync, readSync, closeSync, constants as fsConstants, readFileSync, writeFileSync, renameSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
 
 const coachingMemoryContext = new AsyncLocalStorage();
 const accessoryConfirmationContext = new AsyncLocalStorage();
@@ -89,10 +100,14 @@ import { fileURLToPath } from 'node:url';
 import { createCliRuntime, runCliWithRecovery, assertCoachCliCommand } from './cli-runtime.mjs';
 import { classifySpeedianceCliAuthFailure, classifySpeedianceSessionDisplacement, formatCliAvailabilityError, SOCIAL_LOGIN_HELP_TEXT } from './auth-diagnostics.mjs';
 import { assertPilatesResistanceSupported, assertWritableDeviceType, buildExerciseLoadPayload, validateReferenceClientRmLevel, estimateReferenceClientStylePercent1RM, getReferenceClientResistanceModeName, getReferenceClientRmPresetRules, REFERENCE_CLIENT_REPORTED_REP_MAX_CURVE, REFERENCE_CLIENT_RESISTANCE_MODE_NAMES, inferDefaultLoadType, isWritableResistanceMode, mapReferenceClientResistanceModesToWire, MAX_PRESET_REPS, normalizeExerciseLoadType, resolveAccountDisplayUnit, resolveRequestedLoadType } from './program-payload.mjs';
-import { classifyCalendarTemplateEntry, inspectCalendarReadCoverage, inspectTemplateReservationReadback, createTemplateReservationExecutor, extractTemplateCode, getTemplateCode, markReadOnlyProgramResult, normalizeScheduleDate, resolveCreatedTemplateCode } from './program-calendar.mjs';
+import { classifyCalendarTemplateEntry, planCalendarConflicts, reservationsRemainingAfterDelete, inspectCalendarReadCoverage, inspectTemplateReservationReadback, createTemplateReservationExecutor, extractTemplateCode, getTemplateCode, markReadOnlyProgramResult, normalizeScheduleDate, resolveCreatedTemplateCode } from './program-calendar.mjs';
 import { findAccountAccessorySelection, groupAccessoriesByName, mapEquipmentValues, parseAccessoryIds } from './equipment-inventory.mjs';
 import { assertNoUnserializedTechniqueInstructions, assertNutritionContextEvidence as assertNutritionContextEvidenceStrict, assertPlanSectionPreferences as assertPlanSectionPreferencesStrict, deriveExpectedEvidenceBindings, deriveScienceResearchScope, normalizeCycleEvidenceCoverage, normalizeEvidenceCoverage, normalizeEvidencePlanItems, normalizeTrainingEvidence, validateEvidenceExcerptAnchors as validateEvidenceExcerptAnchorsStrict, TRAINING_EVIDENCE_CATEGORIES, TRAINING_EVIDENCE_PLAN_CATEGORIES } from './training-evidence.mjs';
-import { expandExplicitDecisionGroups, expandSharedCycleDecisionEvidence } from './science-decision-groups.mjs';
+import { expandExplicitDecisionGroups, expandSharedCycleDecisionEvidence, expandWildcardDecisionTargets, hasWildcardDecisionTargets, fillMissingDecisionValues } from './science-decision-groups.mjs';
+import { attachCycleDraftRefToError, buildCycleRepairReport, createCycleDraftRefStore, sharedEvidenceFillsEmpty } from './cycle-repair.mjs';
+import { runBuildCycle, createCatalogResolver, loadScienceLibrary, librarySourcesFor, buildCycleInputSchema, precheckSharedEvidence, collectActionLibraryIds } from './cycle-build.mjs';
+import { loadPreviousCyclePrograms } from './previous-cycle-programs.mjs';
+import { assessmentSubjectsForPlan, createScienceAssessmentCache, proposeReusableAssessments, reusableAssessmentsFromPlan } from './science-assessment-cache.mjs';
 import { auditConsecutiveDayRepeats } from './consecutive-day-variety.mjs';
 import { auditResistanceModes } from './resistance-mode-policy.mjs';
 import { runSavedEditBatch } from './saved-edit-batch.mjs';
@@ -107,6 +122,7 @@ function cycleExperienceDose(facts, stored, source) {
   return auditExperienceDose({ experienceLevel: profileData.experienceLevel, week, priorityAreas: profileData.priorityAreas ?? [], blocks, history: source?.historyProgress ?? stored?.historyProgress ?? null });
 }
 import { assertStrengthAnchorMatchesActionVariant, auditTrainingInterview, compactInterviewAudit, classifyCoachingContextText, classifyRecoverySelfReport, resolveProfileStrengthAnchor, mergeTrainingProfileData, normalizeTrainingProfileData, nutritionContextEvidenceRequirement, parseTrainingProfileRecord, reconcileTrainingStyleAnswers, trainingProfileDataSchema, trainingProfileFieldNames } from './coaching-profile.mjs';
+import { bodyMeasurementEntrySchema, bodyMeasurementTrend, buildProgressReport, emptyBodyMeasurementRecord, exportBodyMeasurementBundle, localIsoDate, mergeBodyMeasurements, normalizeBodyMeasurement, parseBodyMeasurementBundle, parseBodyMeasurementRecord } from './body-progress.mjs';
 import { createTrainingResearchRegistry, findBlockedPublicationType, verifyCitationForRequest, withTrainingResearchRequestScope } from './training-research.mjs';
 import {createResearchBatchProjectionReader,RESEARCH_PROJECTION_ERROR_CODES} from './research-batch-projection.mjs';
 import {findResearchInRetainedBatches} from './research-navigation.mjs';
@@ -118,11 +134,12 @@ import { applyReferenceClientResistanceModeUpdates, applySmartRmConversions, ass
 import { normalizeAccountSavedTemplateUnitMemory, indexRememberedSavedTemplateUnits, mergeRememberedSavedTemplateUnits, normalizeSavedTemplateUnitMemory, savedTemplateUnitSignalFingerprint } from './saved-template-unit-memory.mjs';
 import { createSessionRecovery, isSafeToRetryAfterSessionRefresh } from './session-recovery.mjs';
 import { createCredentialStore, CredentialStoreError } from './credential-store.mjs';
-import { createKeyringLoader, createCliBootstrap, bundledCliPath } from './runtime-bootstrap.mjs';
+import { createKeyringLoader, createCliBootstrap, bundledCliPath, installSpeedianceCli, fallbackRuntimeDirectory } from './runtime-bootstrap.mjs';
 import { resolvePluginDataDirectory } from './plugin-data-directory.mjs';
 import { classifyProfileReadinessError, createProfileReadinessError } from './account-readiness.mjs';
-import { getConfirmedExerciseName, projectGroupPresetApiDiagnostic, loadExerciseLibraryFromTabs, recoverSavedPresentationNames, collectSavedPresentationNameIds, freshGroupAccessoryRequirements } from './exercise-library.mjs';
-import { resolvePercent1RMSet } from './percent-1rm.mjs';
+import { cableSetupOf, getConfirmedExerciseName, projectGroupPresetApiDiagnostic, loadExerciseLibraryFromTabs, recoverSavedPresentationNames, collectSavedPresentationNameIds, freshGroupAccessoryRequirements } from './exercise-library.mjs';
+import { resolvePercent1RMSet, allowedPercents } from './percent-1rm.mjs';
+import { autoRepairHint, emptySearchNextActions } from './auto-repair-hints.mjs';
 import { buildReferenceClientRmPresetCandidates, getReferenceClientRmPresetById, getReferenceClientRmPresetByName, hasGlobalReferenceClientRmPreset, isObservedRmPresetAction, mergePresetOptions, normalizedPresetName, resolvePresetId } from './preset-mapping.mjs';
 import { resolveGoalBoundSmartRmPresetName } from './goal-preset-routing.mjs';
 import { createSavedPlanIdentity, reconcileSavedPlanIdentity, createSavedEditOccurrenceMapping } from './saved-plan-identity.mjs';
@@ -130,6 +147,83 @@ import { expandPlanForSerialization, normalizeSupersetBlocks } from './superset-
 import { buildPresetPayload, resolveActionLibraryVariantId, assertPlanTimeLowerBound } from './program-serialization.mjs';
 import { assertTemplateSlotAvailable, summarizeTemplateCapacity, summarizeTemplateDemand, assertTemplateDemandAvailable, planTemplateCapacity, selectApprovedTemplateDeletions, detectTemplateLimitFromError } from './template-capacity.mjs';
 const detectedTemplateLimits = new Map();
+/** The observed Speediance list cap: exactly the unbounded list with total=0 (accounts may hold more than 50 templates). */
+function isCappedTemplateListError(error) {
+  return error?.guardCode === 'saved_template_list_incomplete' && error.issue?.code === 'total_below_rows' && error.issue.declaredCount === 0 && Number.isSafeInteger(error.issue.returnedCount) && error.issue.returnedCount > 0;
+}
+/** Strict list when complete; otherwise the visible (capped) rows, never usable as absence proof or quota count. */
+async function readTemplateListState(profile, deviceType) {
+  try { return { templates: await getSavedCustomTemplates(profile, deviceType), complete: true }; }
+  catch (error) {
+    if (!isCappedTemplateListError(error)) throw error;
+    const observed = await readSavedCustomTemplatesForRead(profile, deviceType, speedianceApiRequest);
+    return { templates: observed.templates, complete: false, completeness: observed.completeness };
+  }
+}
+// Transport-owned provenance: the Speediance server answered this exact request with an explicit non-zero envelope.
+const apiEnvelopeRejections = new WeakMap();
+/** A template create the API explicitly refused for lack of template space (server envelope + limit wording). */
+function isTemplateCapacityRejection(error, profile, apiPath = '/app/v2/customTrainingTemplate') {
+  const proof = error && typeof error === 'object' ? apiEnvelopeRejections.get(error) : null;
+  return !!proof && proof.profile === profile && proof.apiPath === apiPath && proof.method === 'POST' && detectTemplateLimitFromError(error) !== null;
+}
+async function collectCalendarTemplateCodesForCapacity(profile, deviceType, dates = []) {
+  const codes = new Set(), now = new Date(), last = [...dates].sort().at(-1) ?? localDateString(now);
+  let month = addMonthKey(localDateString(now).slice(0, 7), -2);
+  for (let i = 0; i < 24 && month <= (last > localDateString(now) ? last : localDateString(now)).slice(0, 7); i++, month = addMonthKey(month, 1)) {
+    const data = (await speedianceApiRequest(profile, '/app/v5/trainingCalendar/monthNew?date=' + encodeURIComponent(month) + '&selectedDeviceType=' + deviceType)).data;
+    if (!Array.isArray(data)) throw new Error('Calendar unavailable; template deletion proposal blocked.');
+    for (const day of data) for (const plan of day?.trainingPlanList ?? []) { const code = classifyCalendarTemplateEntry(plan)?.code; if (code) codes.add(String(code)); }
+  }
+  return [...codes];
+}
+/** After a confirmed API capacity rejection: oldest templates (createdAt when available), excluding calendar-scheduled
+ * and explicitly excluded own codes. The quota stays unknown on a capped list; never deletes anything. */
+async function templateCapacityAfterRejection(profile, deviceType, required, error, { excludeCodes = [], dates = [] } = {}) {
+  const listState = await readTemplateListState(profile, deviceType);
+  const detected = detectTemplateLimitFromError(error);
+  // A numeric limit in the rejection text is only trusted against a complete list; the visible count otherwise.
+  const limit = listState.complete && detected > 0 ? detected : listState.templates.length;
+  if (listState.complete) detectedTemplateLimits.set(profile, limit);
+  let calendarCodes, proposalStatus = 'ready';
+  try { calendarCodes = await collectCalendarTemplateCodesForCapacity(profile, deviceType, dates); } catch { calendarCodes = null; proposalStatus = 'calendar-unavailable'; }
+  // On a capped list only the rejection is known: treating the visible rows as full means each remaining new template
+  // needs one freed slot (shortage = required). The real quota is still reported as unknown.
+  const plan = planTemplateCapacity({ templates: listState.templates, requiredNewTemplates: required, calendarCodes: [...(calendarCodes ?? []), ...excludeCodes.map(String)], limit: Math.max(1, limit),
+    limitSource: listState.complete ? 'api-error-detected' : 'api-rejection-partial-list', getCode: getTemplateCode });
+  const shortage = plan.shortage;
+  const deletionProposal = calendarCodes ? plan.deletionProposal : [];
+  return { listState, plan: { ...plan, limit: listState.complete ? plan.limit : null, used: listState.complete ? plan.used : null, observedCount: listState.templates.length, shortage, fits: shortage === 0,
+    deletionProposal, proposalCoversShortage: deletionProposal.length >= shortage, proposalStatus, quotaStatus: listState.complete ? 'api-error-detected' : 'unknown-limit-api-rejected',
+    moreTemplatesMayExist: !listState.complete, sortedBy: 'createdAt-then-id-order', excludes: ['calendar-scheduled', 'current-cycle-own'], consentParameter: 'approve_template_deletions', automaticDeletion: false } };
+}
+/** Deletes only user-approved codes chosen by selectApprovedTemplateDeletions and proves absence before any new POST. */
+async function deleteApprovedTemplatesForCapacity(profile, deviceType, chosen, listState) {
+  for (const row of chosen) {
+    const template = listState.templates.find(item => String(getTemplateCode(item)) === row.code);
+    if (!template) throw new Error('Approved template is no longer listed; deletion blocked.');
+    await speedianceApiRequest(profile, `/app/customTrainingTemplate?ids=${encodeURIComponent(String(getSavedTemplateId(template)))}`, { method: 'DELETE' });
+    await deleteProgramCoachNote(profile, row.code).catch(() => false);
+  }
+  const after = await readTemplateListState(profile, deviceType);
+  const visible = new Set(after.templates.map(item => String(getTemplateCode(item))));
+  for (const row of chosen) {
+    if (visible.has(row.code)) throw new Error('Approved template deletion not confirmed by list readback; new template write blocked.');
+    if (!after.complete) {
+      let absent = false;
+      try { const detail = await speedianceApiRequest(profile, '/app/v3/customTrainingTemplate/detailByCode?code=' + encodeURIComponent(row.code)); absent = Number(detail?.code) === 0 && Object.hasOwn(detail ?? {}, 'data') && detail.data === null; }
+      catch (lookupError) { absent = /100041|Template has been deleted/i.test(String(lookupError?.message ?? '')); }
+      if (!absent) throw new Error('Approved template deletion not confirmed by exact detail readback; new template write blocked.');
+    }
+  }
+  return chosen;
+}
+function templateCapacityProposalText(plan, retryTool) {
+  const list = plan.deletionProposal.map(row => row.name + ' (' + row.code + (row.createdAt ? ', ' + row.createdAt.slice(0, 10) : '') + ')').join('; ');
+  if (plan.proposalStatus === 'calendar-unavailable') return 'API odrzuciło zapis z powodu braku miejsca na szablony, ale kalendarza nie udało się odczytać, więc propozycja usunięcia jest zablokowana. Nic nie usunięto; ponów później.';
+  if (!plan.proposalCoversShortage) return 'API odrzuciło zapis z powodu braku miejsca na szablony. Za mało szablonów spoza kalendarza do zaproponowania (' + plan.deletionProposal.length + '/' + plan.shortage + '). Nic nie usunięto; zaproponuj ponowne użycie lub edycję istniejących szablonów.';
+  return 'API odrzuciło zapis z powodu braku miejsca na szablony (rzeczywisty limit konta nieznany' + (plan.moreTemplatesMayExist ? '; lista API pokazuje najwyżej 50, konto może mieć więcej' : '') + '). Nic nie usunięto i nie utworzono. Zapytaj użytkownika jednym pytaniem: „Czy usunąć te najstarsze szablony spoza kalendarza: ' + list + '? Usunięcie jest nieodwracalne.” Tylko po wyraźnej zgodzie ' + retryTool + ' z approve_template_deletions=[kody]; GM Coach usunie najwyżej tyle, ile brakuje, potwierdzi usunięcie odczytem i dopiero wtedy zapisze. Pojedynczy szablon można też usunąć przez speediance_delete_saved_program.';
+}
 // Preview-time template capacity: when slots are short, return a ready oldest-unused deletion proposal and the consent question.
 /** Sessions of this cycle already created (pending or verified) in a started execution journal; they need no new template slot. */
 async function startedCycleTemplateCount(profile, sessionIds) {
@@ -162,8 +256,153 @@ async function cycleExecutionProgress(profile, sessionIds) {
   }
   return best;
 }
+// 724: exact per-session codes from durable cycle journals (created, verified or returned by an unconfirmed POST).
+async function cycleJournalSummaries(profile, sessionIds = null, { withResume = true } = {}) {
+  const dir = profilePaths(profile).dir, wanted = sessionIds ? [...new Set(sessionIds)].sort() : null, rows = [];
+  for (const name of await readdir(dir).catch(() => [])) {
+    if (!/^cycle-[a-f0-9]{64}\.json$/.test(name)) continue;
+    let journal; try { journal = JSON.parse(await readFile(path.join(dir, name), 'utf8')); } catch { continue; }
+    const ids = Object.keys(journal?.sessions ?? {}).sort();
+    if (wanted && (ids.length !== wanted.length || ids.some((id, index) => id !== wanted[index]))) continue;
+    const sessions = Object.entries(journal.sessions ?? {}).map(([sessionId, entry]) => ({ sessionId, state: entry?.state, templateCode: entry?.templateCode ?? entry?.returnedCode ?? null, readbackVerified: entry?.state === 'verified' }));
+    const occurrences = Object.values(journal.occurrences ?? {});
+    const complete = sessions.every(row => row.state === 'verified') && occurrences.every(entry => entry?.state === 'verified');
+    const started = sessions.some(row => row.state !== 'new') || occurrences.some(entry => entry?.state !== 'new');
+    if (!started || complete) continue;
+    const resumeExactPlan = withResume && typeof readCycleResumeSource === 'function' ? await readCycleResumeSource(path.join(dir, name), profile).catch(() => null) : null;
+    let cycleTag = null; if (typeof cycleTagOfArgs === 'function') { try { cycleTag = cycleTagOfArgs(JSON.parse(await readFile(path.join(dir, name.replace(/\.json$/, '.source.json')), 'utf8'))?.sourceArgs); } catch { cycleTag = null; } }
+    rows.push({ journal: name, ...(cycleTag ? { cycleTag } : {}), ...(resumeExactPlan ? { resumeExactPlan } : {}), createdTemplates: sessions.filter(row => row.templateCode), pendingSessions: sessions.filter(row => row.state === 'pending').map(row => row.sessionId),
+      missingSessions: sessions.filter(row => !row.templateCode).map(row => row.sessionId), reservationsVerified: occurrences.filter(entry => entry?.state === 'verified').length, reservationsTotal: occurrences.length,
+      howToAbandon: 'Gdy użytkownik zastąpił ten cykl innym (szablony usunięte): za jego zgodą gm_coach_reconcile_pending_program_write z confirm=true i abandon_cycle_journal="' + name + '" (archiwizacja, bez zmian na koncie).',
+      howToResume: 'Ten sam plan: nowy podgląd cyklu, review i speediance_execute_training_cycle przejmują ten dziennik — szablony z kodem zostaną sprawdzone odczytem (bez ponownego POST), powstaną tylko brakujące, potem kalendarz. Nie twórz ich ręcznie i nie usuwaj bez decyzji użytkownika.' });
+  }
+  return rows;
+}
+// 725: exact plan of a partially written cycle. The sidecar keeps the preview args that produced the journal's payload digests;
+// resuming re-runs the normal preview → review → execute on exactly those args (fresh validation, new user approval), and the
+// executor adopts the journal only when every payload digest matches (created templates are verified, never re-POSTed).
+function cycleResumeSourcePath(journalPath) { return journalPath.replace(/\.json$/, '.source.json'); }
+async function writeCycleResumeSource(journalPath, { profile, sessions, sourceArgs }) {
+  const text = JSON.stringify({ version: 1, profile, writtenAt: new Date().toISOString(), sessions, sourceArgs });
+  if (Buffer.byteLength(text, 'utf8') > 8_000_000) return false;
+  try { await writeFile(cycleResumeSourcePath(journalPath), text, { encoding: 'utf8', mode: 0o600, flag: 'wx' }); return true; }
+  catch (error) { if (error?.code === 'EEXIST') return false; throw error; }
+}
+async function readCycleResumeSource(journalPath, profile) {
+  let source; try { source = JSON.parse(await readFile(cycleResumeSourcePath(journalPath), 'utf8')); } catch { return null; }
+  if (source?.version !== 1 || source.profile !== profile || !source.sourceArgs || typeof source.sourceArgs !== 'object') return null;
+  let journal; try { journal = JSON.parse(await readFile(journalPath, 'utf8')); } catch { return null; }
+  const digestsMatch = Array.isArray(source.sessions) && source.sessions.length === Object.keys(journal?.sessions ?? {}).length && source.sessions.every(row => journal.sessions[row.sessionId]?.executionDigest === row.executionDigest);
+  if (!digestsMatch) return null;
+  const { cycleDraftRef: _ref, ...args } = source.sourceArgs;
+  let cycleDraftRef = null;
+  try { if (typeof cycleDraftRefStore === 'object' && typeof cycleDraftRefBinding === 'function') cycleDraftRef = cycleDraftRefStore.save({ ...args, profile }, await cycleDraftRefBinding(profile))?.cycleDraftRef ?? null; } catch { cycleDraftRef = null; }
+  return { available: true, writtenAt: source.writtenAt, ...(cycleDraftRef ? { cycleDraftRef } : {}),
+    instruction: cycleDraftRef ? `Dokończ dokładnie plan z dziennika: po zgodzie użytkownika wywołaj speediance_preview_training_cycle z {"profile":"${profile}","cycleDraftRef":"${cycleDraftRef}"} (ten sam plan co w dzienniku), potem gm_coach_review_training_cycle i speediance_execute_training_cycle — istniejące szablony zostaną sprawdzone odczytem, powstaną tylko brakujące.` : 'Dziennik ma zapisany dokładny plan, ale nie udało się utworzyć odwołania; ponów gm_coach_get_local_diagnostics.' };
+}
+// 725: template codes of cycles being written now (journal started, not complete): never a "previous plan".
+async function inProgressCycleTemplateCodes(profile) {
+  const codes = new Set();
+  for (const row of await cycleJournalSummaries(profile, null, { withResume: false })) for (const created of row.createdTemplates ?? []) if (typeof created.templateCode === 'string') codes.add(created.templateCode);
+  return codes;
+}
+function describeCycleContextDrift(previous, current) {
+  const out = [];
+  const byId = new Map((previous?.sessions ?? []).map(row => [row.sessionId, row]));
+  const labels = { intakeFingerprint: 'profil/wywiad lub potwierdzone akcesoria', displayUnit: 'jednostka konta (kg/lb)', staticContextDigest: 'protokół obciążenia statycznego', recoveryContextDigest: 'kontekst regeneracji/zdrowia' };
+  for (const row of current?.sessions ?? []) {
+    const old = byId.get(row.sessionId); if (!old) { out.push('sesja ' + row.sessionId + ': nowa'); continue; }
+    for (const field of Object.keys(labels)) {
+      const a = field === 'recoveryContextDigest' ? old.plan?.resolvedRecoveryContext?.contextDigest : old[field], b = field === 'recoveryContextDigest' ? row.plan?.resolvedRecoveryContext?.contextDigest : row[field];
+      if (a !== b && !out.includes(labels[field])) out.push(labels[field]);
+    }
+    if (old.executionDigest !== undefined && old.executionDigest !== row.executionDigest) out.push('payload sesji ' + row.sessionId);
+  }
+  if (previous?.facts?.prescriptionDigest !== current?.facts?.prescriptionDigest) {
+    // 735 (live 1.0.734: only "preskrypcja cyklu" was named, so the cause stayed hidden): name the exact component.
+    const parts = typeof cyclePrescriptionDriftParts === 'function' ? cyclePrescriptionDriftParts(previous?.facts && { ...previous.facts, styleBindingDigests: previous.styleBindingDigests }, current?.facts && { ...current.facts, styleBindingDigests: current.styleBindingDigests }) : [];
+    out.push('preskrypcja cyklu (' + (parts.length ? parts.join(', ') : 'daty, organizacja, budżet czasu lub akcesoria') + ')');
+  }
+  return out.length ? out : ['nie ustalono składnika (np. konto/profil)'];
+}
+function cyclePrescriptionDriftParts(a, b) {
+  const h = value => { try { return cycleHash(value ?? null); } catch { return String(value); } };
+  const parts = [];
+  if (h(a?.occurrences?.map(row => [row.date, row.sessionId, row.week])) !== h(b?.occurrences?.map(row => [row.date, row.sessionId, row.week]))) parts.push('daty sesji');
+  for (const key of [...new Set([...Object.keys(a?.organization ?? {}), ...Object.keys(b?.organization ?? {})])]) if (h(a?.organization?.[key]) !== h(b?.organization?.[key])) parts.push('organizacja.' + key);
+  if (h(a?.timeBudget) !== h(b?.timeBudget)) parts.push('budżet czasu');
+  if (a?.accessoryRotation?.scopeDigest !== b?.accessoryRotation?.scopeDigest) parts.push('akcesoria (odczyt sprzętu: ' + [a, b].map(f => [...new Set((f?.accessoryRotation?.occurrences ?? []).map(row => (row.requirements?.inventorySource ?? '?') + '/' + (row.requirements?.inventoryStatus ?? '?')))].join('|') || '?').join(' → ') + ')');
+  if (a?.styleCompatibility?.scopeDigest !== b?.styleCompatibility?.scopeDigest) {
+    const sub = typeof cycleStyleDriftSubparts !== 'function' ? [] : cycleStyleDriftSubparts(a?.styleBindingDigests, b?.styleBindingDigests);
+    parts.push('styl/profil treningowy' + (sub.length ? ': ' + sub.join(', ') : ''));
+  }
+  return parts;
+}
+/**
+ * 736 (live 1.0.735: execute wrote 9 of 16 templates, then "preskrypcja cyklu (styl/profil treningowy)"; a NEW preview of
+ * the same plan failed its review the same way once the cycle's own templates existed on the account). The style scope
+ * digest hashes full derived session projections, scientific decision values and the chained prescription digest, so any
+ * environment-derived detail that does not change the payload, dates, profile or organization moved it. The review and
+ * every execute step now compare a frozen context key built only from what the user approved: account, stored training
+ * profile, intake, style answer, exact payload digests, occurrence identities, organization, weekly time budget,
+ * accessory scope and the identity of sources/decisions. When that key is unchanged the preview's own facts (style scope,
+ * prescription digest, binding values) are kept for the whole write (also on resume from the journal). A real profile,
+ * intake, payload, date or organization change still changes the key and invalidates the preview.
+ */
+function cycleStyleBindingDigests(inputs, facts, rows = []) {
+  const evidenceIdentity = (Array.isArray(rows) ? rows : []).map(row => ({ sessionId: row?.sessionId ?? null,
+    evidence: (row?.plan?.evidence ?? []).map(source => ({ id: source?.id ?? null, researchSourceId: source?.researchSourceId ?? null, researchBatchIds: source?.researchBatchIds ?? null, coveredCategories: source?.coveredCategories ?? null, pubmed: source?.pubmed?.sourceId ?? null })),
+    decisions: Array.isArray(row?.plan?.decisionEvidence) ? row.plan.decisionEvidence.map(decision => ({ category: decision?.category ?? null, target: decision?.target ?? null, status: decision?.status ?? null, relationship: decision?.relationship ?? null, evidenceIds: decision?.evidenceIds ?? null })) : (row?.decisionEvidenceDigest ?? null) }));
+  return { intakeDigest: inputs?.intakeDigest ?? null, evidenceDigest: inputs?.evidenceDigest ?? null, executionDigest: inputs?.executionDigest ?? null,
+    occurrencesDigest: cycleHash(facts?.occurrences ?? null), prescriptionBeforeStyle: facts?.prescriptionDigest ?? null, evidenceIdentityDigest: cycleHash(evidenceIdentity) };
+}
+function cycleStyleDriftSubparts(a, b) {
+  if (!a || !b) return [];
+  const labels = { intakeDigest: 'profil/wywiad', evidenceIdentityDigest: 'źródła/decyzje', evidenceDigest: 'wartości decyzji naukowych', executionDigest: 'payloady sesji', occurrencesDigest: 'projekcja sesji (bez zmiany payloadu)', prescriptionBeforeStyle: 'preskrypcja bazowa' };
+  return Object.keys(labels).filter(key => a[key] !== b[key]).map(key => labels[key]);
+}
+function cycleFrozenContextKey({ profileFingerprint, trainingProfileDigest, contextDigest, facts, styleBindingDigests }) {
+  return cycleHash({ version: 1, profileFingerprint, trainingProfileDigest, contextDigest,
+    style: facts?.styleCompatibility?.style ?? null, intakeDigest: styleBindingDigests?.intakeDigest ?? null, executionDigest: styleBindingDigests?.executionDigest ?? null,
+    evidenceIdentityDigest: styleBindingDigests?.evidenceIdentityDigest ?? null,
+    occurrences: (facts?.occurrences ?? []).map(row => [row.occurrenceId ?? null, row.date, row.sessionId, row.week, row.executionDigest ?? null]),
+    organization: facts?.organization ?? null, timeBudget: facts?.timeBudget ?? null, accessoryScopeDigest: facts?.accessoryRotation?.scopeDigest ?? null });
+}
+/** Keeps the preview's facts when only environment-derived details moved; otherwise returns the fresh preparation unchanged. */
+function adoptFrozenCycleContext(frozen, current) {
+  if (!frozen || !current || typeof frozen.frozenContextKey !== 'string' || frozen.frozenContextKey !== current.frozenContextKey) return current;
+  if (current.contextDigest !== frozen.contextDigest || current.trainingProfileDigest !== frozen.trainingProfileDigest) return current;
+  if (current.facts?.prescriptionDigest === frozen.facts?.prescriptionDigest) return current;
+  const drifted = cycleStyleDriftSubparts(frozen.styleBindingDigests, current.styleBindingDigests);
+  return { ...current, facts: frozen.facts, styleFactsDigest: frozen.styleFactsDigest, styleBindingDigests: frozen.styleBindingDigests,
+    contextFrozen: { frozenFromPreview: true, ignoredDerivedChanges: drifted.length ? drifted : ['preskrypcja pochodna'], note: 'Kontekst cyklu zamrożony z podglądu: zatwierdzone payloady, daty, profil i organizacja bez zmian.' } };
+}
+/**
+ * 735 (live 1.0.734: equipment read 16 items/complete, after refresh 13/partial; every review then failed on the cycle
+ * prescription): a partial or unavailable account equipment read never replaces a complete one read earlier in this
+ * process for the same profile/account (12 h). A complete read always wins and updates the snapshot.
+ */
+const stablePlanInventorySnapshots = new Map();
+function stablePlanInventory(profile, fingerprint, inventory, now = Date.now()) {
+  const key = String(profile) + ':' + String(fingerprint);
+  const complete = inventory?.source === 'speediance-account' && inventory.ownershipKnown === true && inventory.ownershipStatus === 'complete';
+  if (complete) { stablePlanInventorySnapshots.set(key, { inventory, at: now }); return inventory; }
+  const snap = stablePlanInventorySnapshots.get(key);
+  if (snap && now - snap.at <= 12 * 3600_000) return { ...snap.inventory, stabilizedFrom: { source: inventory?.source ?? null, ownershipStatus: inventory?.ownershipStatus ?? inventory?.status ?? null } };
+  return inventory;
+}
 async function cycleTemplateSlotsWithProposal(profile, deviceType, required, dates = []) {
-  const templates = await getSavedCustomTemplates(profile, deviceType);
+  let templates;
+  try { templates = await getSavedCustomTemplates(profile, deviceType); }
+  catch (error) {
+    // Speediance caps the template list at 50 rows (total=0). Accounts may legitimately hold more templates. Cycle writes
+    // then use the exact code returned by each POST, the durable cycle journal and exact-code readback (no full list).
+    if (!isCappedTemplateListError(error)) throw error;
+    const observed = await readSavedCustomTemplatesForRead(profile, deviceType, speedianceApiRequest);
+    return { used: null, observedCount: observed.templates.length, limit: null, left: null, shortage: 0, limitSource: 'unknown', accountLimitVerified: false, requiredNewTemplates: required,
+      quotaStatus: 'unknown-limit', templateListStatus: 'partial-api-list-cap', moreTemplatesMayExist: true, identityMode: 'create-response-code-plus-exact-readback', automaticDeletion: false,
+      note: 'Speediance pokazuje najwyżej 50 szablonów (total=0), a konto może mieć ich więcej; to nie jest błąd. Zapis cyklu nie korzysta z pełnej listy: każda sesja używa kodu zwróconego przez zapis, trwałego dziennika (bez ponawiania niepewnego POST) i dokładnego odczytu zwrotnego. Nic nie trzeba usuwać; propozycja usunięcia pojawi się tylko, gdy API faktycznie odrzuci zapis z powodu braku miejsca.' };
+  }
   const base = summarizeTemplateDemand(templates.length, required);
   const limit = detectedTemplateLimits.get(profile);
   const quick = planTemplateCapacity({ templates, requiredNewTemplates: required, limit, getCode: getTemplateCode });
@@ -171,10 +410,10 @@ async function cycleTemplateSlotsWithProposal(profile, deviceType, required, dat
   if (quick.fits) return slots;
   let calendarCodes;
   try {
-    const codes = new Set(), now = new Date(), last = [...dates].sort().at(-1) ?? now.toISOString().slice(0, 10);
-    const cursor = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 2, 1));
-    for (let i = 0; i < 24 && cursor.toISOString().slice(0, 7) <= last.slice(0, 7); i++, cursor.setUTCMonth(cursor.getUTCMonth() + 1)) {
-      const data = (await speedianceApiRequest(profile, '/app/v5/trainingCalendar/monthNew?date=' + encodeURIComponent(cursor.toISOString().slice(0, 7)) + '&selectedDeviceType=' + deviceType)).data;
+    const codes = new Set(), now = new Date(), last = [...dates].sort().at(-1) ?? localDateString(now);
+    let month = addMonthKey(localDateString(now).slice(0, 7), -2);
+    for (let i = 0; i < 24 && month <= last.slice(0, 7); i++, month = addMonthKey(month, 1)) {
+      const data = (await speedianceApiRequest(profile, '/app/v5/trainingCalendar/monthNew?date=' + encodeURIComponent(month) + '&selectedDeviceType=' + deviceType)).data;
       if (!Array.isArray(data)) throw new Error('calendar unavailable');
       for (const day of data) for (const plan of day?.trainingPlanList ?? []) { const code = classifyCalendarTemplateEntry(plan)?.code; if (code) codes.add(String(code)); }
     }
@@ -191,7 +430,7 @@ import { exerciseStatisticsDateStatus, extractExplicitOneRepMaxCandidates, summa
 import { buildCoachAthleteContext, buildNonStrengthLoadSuggestion, buildLabattReferenceSuggestion, estimateStaticLoadsWithCoverage, findProfileStrengthAnchor, getGoalRepRange, inspectExerciseStatisticsPage, isSupportedCustomizeAnchorSource, matchExerciseQuery, selectBestOneRepMaxCandidate, trimSanitizedStatisticsRecords } from './athlete-context.mjs';
 import { createSmartRmReadinessRegistry, savedSmartRmRequiresAccountObservation } from './smart-rm-readiness.mjs';
 import { readCompletedSession } from './completed-session-reader.mjs';
-import { scanCompletedExerciseHistory } from './completed-exercise-history.mjs';
+import { scanCompletedExerciseHistory, rankCompletedExerciseGroups } from './completed-exercise-history.mjs';
 import {calculateSketchTime,sketchTimeInputSchema} from './sketch-time.mjs';
 import {calculateCompactSketch,compactSketchInputSchema} from './compact-sketch.mjs';
 import {readCompletedHistoryComparison,validateComparisonSelection} from './completed-history-comparison-reader.mjs';
@@ -236,14 +475,52 @@ function resolveImportedRmPolicy(args,profile,accountFingerprint){if(args.import
 
 // Scientific cycle drafts are never write approvals or calendar permissions.
 const cyclePreviews = new Map();
+const programPreviewSessionPlans = new Map();
 const profileMutationLocks = new Map();
 const exerciseLibraryCache = new Map();
 const exerciseLibraryInFlight = new Map();
 const accessoryCatalogCache = new Map();
 const weightUnitCache = new Map();
 const smartRmReadiness = createSmartRmReadinessRegistry();
+// 734: account 1RM values (kg) already read in this session by gm_coach_get_strength_profile / speediance_get_exercise_statistics,
+// per profile and account fingerprint, 30 min. Read-only memory for the build_cycle ramp; never written to the profile.
+const observedAccountOneRepMaxes = new Map();
+function noteObservedAccountOneRepMax(profile, fingerprint, groupId, candidate) {
+  if (!Number.isSafeInteger(groupId) || !candidate || candidate.unit !== 'kg' || !(candidate.value > 0 && candidate.value <= 1000)) return;
+  const key = profile + '|' + fingerprint;
+  const rows = (observedAccountOneRepMaxes.get(key) ?? []).filter(row => row.groupId !== groupId && row.expiresAt > Date.now());
+  rows.push({ groupId, ...(Number.isSafeInteger(candidate.actionLibraryId) ? { actionLibraryId: candidate.actionLibraryId } : {}), oneRepMax: candidate.value, unit: 'kg', source: 'speediance-' + (candidate.kind ?? 'statistics'), expiresAt: Date.now() + 30 * 60_000 });
+  observedAccountOneRepMaxes.set(key, rows.slice(-200));
+  while (observedAccountOneRepMaxes.size > 16) observedAccountOneRepMaxes.delete(observedAccountOneRepMaxes.keys().next().value);
+}
+function observedAccountOneRepMaxList(profile, fingerprint) {
+  return (observedAccountOneRepMaxes.get(profile + '|' + fingerprint) ?? []).filter(row => row.expiresAt > Date.now()).map(({ expiresAt: _e, ...row }) => row);
+}
 const recoveryContexts = createRecoveryContextRegistry();
-const trainingResearch = createTrainingResearchRegistry({ persistFile: path.join(PLUGIN_DATA, 'research-batches.json'), batchTtlMs: 24 * 60 * 60 * 1000, searchCacheTtlMs: 24 * 60 * 60 * 1000 });
+// 725: draft refs survive an MCP restart (local files, same TTL and profile/account binding, owner-only mode).
+function cycleDraftPersistence(name) {
+  const dir = () => path.join(PLUGIN_DATA, 'cycle-drafts', name);
+  return {
+    write(id, entry) {
+      mkdirSync(dir(), { recursive: true, mode: 0o700 });
+      const now = Date.now();
+      for (const file of readdirSync(dir())) { if (!/^[a-f0-9]{32}\.json$/.test(file)) continue; try { if (lstatSync(path.join(dir(), file)).mtimeMs + 48 * 3600_000 <= now) unlinkSync(path.join(dir(), file)); } catch { /* skip */ } }
+      writeFileSync(path.join(dir(), id + '.json'), JSON.stringify(entry), { encoding: 'utf8', mode: 0o600 });
+    },
+    read(id) { return /^[a-f0-9]{32}$/.test(id) ? JSON.parse(readFileSync(path.join(dir(), id + '.json'), 'utf8')) : null; }
+  };
+}
+const cycleDraftRefStore = createCycleDraftRefStore({ persist: cycleDraftPersistence('preview') });
+const buildCycleDraftStore = createCycleDraftRefStore({ persist: cycleDraftPersistence('build') });
+const buildCyclePreferredVariants = new Map();
+const buildCycleDraftAliases = new Map();
+// 708: previous programs (full saved baseline view) per profile|startDate for build_cycle warm-up/stretching (30 min).
+const buildCyclePreviousPrograms = new Map();
+// 710: batch ids of the latest research searches (not account data) — build_cycle pre-fills sharedEvidence from them.
+const recentResearchBatchIds = [];
+const noteBuildCycleVariants = (profile, value) => { if (typeof collectActionLibraryIds !== 'function' || typeof profile !== 'string') return; const old = buildCyclePreferredVariants.get(profile); const ids = new Set(old && Date.now() - old.at < 6 * 3600_000 ? old.ids : []); for (const id of collectActionLibraryIds(value)) ids.add(id); buildCyclePreferredVariants.set(profile, { ids, at: Date.now() }); };
+const scienceAssessmentCache = createScienceAssessmentCache({ file: path.join(PLUGIN_DATA, 'science-assessments.json') });
+const trainingResearch = createTrainingResearchRegistry({ persistFile: path.join(PLUGIN_DATA, 'research-batches.json'), batchTtlMs: 24 * 60 * 60 * 1000, searchCacheTtlMs: 30 * 24 * 60 * 60 * 1000 });
 const gmApiThrottle = createSpeedianceThrottle({ cacheDir: path.join(PLUGIN_DATA, 'api-cache') });
 const serverLog = createServerLog({ directory: path.join(PLUGIN_DATA, 'logs') });
 // Per-tool API timing (calls, total ms, slowest paths) for the server log; no payloads or credentials.
@@ -278,6 +555,11 @@ function learnEquipmentFromEnvelope(apiPath, envelope) {
     if (changed) { mkdirSync(PLUGIN_DATA, { recursive: true }); writeFileSync(EQUIPMENT_FILE, JSON.stringify(equipmentPositions)); }
   } catch { /* best effort */ }
 }
+// 726: superset pairs the user confirmed once (accepted superset:<...>), per profile, by catalog variant ids.
+const SUPERSET_PAIRS_FILE = path.join(PLUGIN_DATA, 'superset-pairs.json');
+function readSupersetPairsFile() { try { return JSON.parse(readFileSync(SUPERSET_PAIRS_FILE, 'utf8')); } catch { return {}; } }
+function readSupersetPairs(profile) { const rows = readSupersetPairsFile()[profile]; return new Set(Array.isArray(rows) ? rows : []); }
+function storeSupersetPairs(profile, pairs) { const all = readSupersetPairsFile(); const set = new Set(Array.isArray(all[profile]) ? all[profile] : []); for (const [a, b] of pairs) set.add(pairKey(a, b)); all[profile] = [...set].slice(-500); mkdirSync(PLUGIN_DATA, { recursive: true }); writeFileSync(SUPERSET_PAIRS_FILE, JSON.stringify(all)); }
 function equipmentLookup(exercise) {
   equipmentPositions ??= (() => { try { return JSON.parse(readFileSync(EQUIPMENT_FILE, 'utf8')); } catch { return {}; } })();
   return equipmentPositions[Number(exercise?.actionLibraryId)] ?? null;
@@ -304,7 +586,7 @@ function recordTimeCalibration(profile, batch) {
   } catch { return null; }
 }
 const readTrainingResearchBatchProjection = createResearchBatchProjectionReader({getBatch:trainingResearch.getBatch,now:Date.now});
-const credentialStore = createCredentialStore({ loadKeyring: createKeyringLoader() });
+const credentialStore = createCredentialStore({ loadKeyring: createKeyringLoader({ fallbackDirectory: PLUGIN_DATA }) });
 const EXERCISE_LIBRARY_CACHE_TTL_MS = 6 * 60 * 60_000;
 let setupServerPromise = null;
 const verifiedReadBatchExpiryErrors = new WeakSet();
@@ -428,9 +710,19 @@ const tools = [
     inputSchema: trainingCyclePrescriptionSchema
   },
   {
+    name: 'gm_coach_build_cycle',
+    description: 'DOMYŚLNA ścieżka planu wielotygodniowego (704). Podaj tylko decyzje trenerskie w zwartej postaci: startDate, totalWeeks, goal, deload {week, setsFactor, rir}, templates [{templateId, dayOffset, title, exercises:[{exercise: nazwa lub actionLibraryId, section, sets+reps|durationSec albo rows, rir, restSec, mode, preset?, percent1RM?, technique:"dropSet" w rows, superset:{group,setupKey}, unilateral}]}], blocks [{blockId, weeks, changes, progression, rotation}]. Serwer sam: rozwiązuje warianty z katalogu (albo zwraca kandydatów), dobiera preset do zakresu powtórzeń, najbliższy dozwolony %1RM, rozgrzewkę/rozciąganie, superserie, organization.blocks, blok deloadu i tydzień porównania, poprawia jednoznaczne błędy (autoFixes), sprawdza szkic i jakość trenerską (coachingQuality), a potem uruchamia pełny speediance_preview_training_cycle z niezmienioną bramką. Wynik: status preview (cyclePreviewId + tabele + reviewBindingValues: cztery wartości dla gm_coach_review_training_cycle, bez ręcznego speediance_preview_training_cycle) albo needs_fixes/needs_science/preview_rejected z JEDNYM raportem wszystkich braków, scienceSkeleton (wszystkie kategorie, requiredStatus, wildcardy, źródła biblioteki) i cycleDraftRef. Poprawki: to samo narzędzie z cycleDraftRef + tylko zmienione pola. Badania: gm_coach_search_training_research wyślij razem z pierwszym wywołaniem (kategorie celu) albo zaraz po nim wg researchCalls; w sharedEvidence wystarczy researchSourceId, coveredCategories i ocena — tytuł/rok/url/batch uzupełnia serwer. Pełne tabele: cycleDraftRef + fullTables:true. Święto: needsAttention.holidays oferuje move:<sesja>:<data> albo skip:<sesja>:<data> (pominięcie sesji, widoczne jako skippedByUser). Krótki/niepełny tydzień na życzenie użytkownika: organization.scheduleExceptions [{weeks, dimensions:["frequency"|"weekdays"], reason, userAuthorized:true}] zamiast userOverride dla cycle_intake_conflict. Nie zatwierdza nauki ani zapisu.',
+    inputSchema: buildCycleInputSchema
+  },
+  {
+    name: 'gm_coach_check_plan_draft',
+    description: 'Szybka lokalna kontrola szkicu (702) bez nauki i bez konta: plan albo startDate/totalWeeks/sessionTemplates+blocks(+occurrences). Zwraca naraz wszystkie problemy z kodami: action_library_id_missing, percent1RM_off_curve, technique_not_serializable, cycle_occurrence_invalid, cycle_template_invalid, cycle_block_change_invalid, cycle_organization_invalid, cycle_block_invalid, time_budget; issueGroups grupuje je po przyczynie (count + przykłady), warnings ostrzega m.in. o pustym evidence: [] w szablonach. Nie zastępuje podglądu ani bramki naukowej.',
+    inputSchema: { type: 'object', additionalProperties: false, properties: { plan: { type: 'object' }, startDate: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' }, totalWeeks: { type: 'integer', minimum: 1, maximum: 52 }, sessionTemplates: sessionTemplatesSchema, blocks: templateBlocksSchema, occurrences: { type: 'array', maxItems: 364, items: { type: 'object' } }, organization: { type: 'object', description: '703: sprawdza organization.blocks (domyślnie bloki dwutygodniowe, przy nieparzystej liczbie tygodni ostatni jednotygodniowy).' }, sharedEvidence: { type: 'array' }, sharedDecisionEvidence: { type: 'array' }, maxSessionMinutes: { type: 'integer', minimum: 5, maximum: 240 } } }
+  },
+  {
     name: 'speediance_preview_training_cycle',
     description: 'Przygotuj cały cykl z surowych planów sesji i dat. Serwer powtarza rzeczywistą normalizację, naukową ocenę każdej sesji, katalog, wyposażenie i serializację; wylicza własne digests i wartości czterech decyzji cyklu. Odczyty konta wymagają zgody jak dla zwykłego preview. Nie tworzy programów ani kalendarza. Wynik wymaga osobnego gm_coach_review_training_cycle; nie daje zgody na zapis.',
-    inputSchema: cyclePreviewSchema()
+    inputSchema: (() => { const schema = cyclePreviewSchema(); schema.properties = { ...schema.properties, cycleDraftRef: { type: 'string', pattern: '^[a-f0-9]{32}$', description: '703: odwołanie do poprzedniego pełnego wejścia tego narzędzia (z wyniku lub błędu, 48 h, ten sam profil i konto). Podaj je + startDate/totalWeeks/organization + TYLKO zmienione pola (sharedDecisionEvidence, sharedEvidence, cyclePreferenceReviews/preferenceReviews, sessionTemplates/blocks/sessions scalane po id; null usuwa pole). Serwer scala i waliduje całość od nowa.' } }; return schema; })()
   },
   {
     name: 'gm_coach_preflight_selected_accessories',
@@ -444,7 +736,7 @@ const tools = [
   },
   {
     name: 'speediance_execute_training_cycle',
-    description: 'Zapisz dokładnie cały oceniony cykl po pokazaniu użytkownikowi wszystkich nazw, dat, wykonywalnych sekcji i dawek oraz jego wyraźnej zgodzie. Wymaga świeżego cyclePreviewId z kompletną oceną cyklu, profile zgodnego i confirm=true. Tworzy każdą sesję raz i rezerwuje daty sekwencyjnie z trwałymi checkpointami i readback. Nie ponawia niepewnych POST ani nie zastępuje istniejących wpisów. Limit 50 jest roboczy (zastępuje go limit wykryty z błędu API); niepotwierdzony limit nie jest powodem do zostawienia planu w szkicu. Podgląd cyklu zwraca templateSlots.deletionProposal (kody, nazwy, daty najstarszych szablonów spoza kalendarza) i nextStep. Gdy brakuje miejsca, sam zaproponuj tę listę, zapytaj jednym pytaniem o zgodę na usunięcie i po zgodzie wywołaj to narzędzie z approve_template_deletions — usunięcie i zapis planu w jednym kroku. Bez listy zwraca GM_COACH_TEMPLATE_CAPACITY_SHORTAGE z tą samą propozycją.',
+    description: 'Zapisz dokładnie cały oceniony cykl po pokazaniu użytkownikowi wszystkich nazw, dat, wykonywalnych sekcji i dawek oraz jego wyraźnej zgodzie. Wymaga świeżego cyclePreviewId z kompletną oceną cyklu, profile zgodnego i confirm=true. Tworzy każdą sesję raz i rezerwuje daty sekwencyjnie z trwałymi checkpointami i readback. Nie ponawia niepewnych POST ani nie zastępuje istniejących wpisów. Konto może mieć więcej niż 50 szablonów (lista API pokazuje najwyżej 50): cykl działa wtedy normalnie dzięki kodowi zwróconemu przez każdy zapis, trwałemu dziennikowi i dokładnemu odczytowi; nie proś o usuwanie szablonów z tego powodu. Limit konta jest nieznany; tylko gdy API faktycznie odrzuci zapis z braku miejsca, wynik (nie błąd) ma code=GM_COACH_TEMPLATE_CAPACITY_SHORTAGE i deletionProposal (najstarsze szablony spoza kalendarza i spoza tego cyklu). Pokaż listę i zapytaj jednym pytaniem o zgodę na nieodwracalne usunięcie; tylko po zgodzie wywołaj ponownie to narzędzie z approve_template_deletions — usunięcie, odczyt potwierdzający i wznowienie cyklu w jednym kroku.',
     inputSchema: { type: 'object', additionalProperties: false, required: ['profile', 'cyclePreviewId', 'confirm'], properties: { profile: profileProperty(), cyclePreviewId: { type: 'string', pattern: '^[a-f0-9]{48}$' }, confirm: { type: 'boolean', const: true }, approve_template_deletions: { type: 'array', maxItems: 100, uniqueItems: true, items: { type: 'string', pattern: '^[A-Za-z0-9._-]{1,128}$' }, description: 'Kody z templateCapacity.deletionProposal, podane wyłącznie po wyraźnej zgodzie użytkownika na ich nieodwracalne usunięcie. GM Coach usunie tylko tyle najstarszych zatwierdzonych, ile brakuje, i zapisze cykl w tym samym kroku.' } } }
   },
   {
@@ -513,18 +805,18 @@ const tools = [
       } } },
       warmup: { type: 'object' }, postWorkoutStretching: { type: 'object' },
       supersetBlocks: { type: 'array', maxItems: 32, items: { type: 'object' } },
-      recoveryContext: { type: 'object' },
+      recoveryContext: { type: 'object', description: 'Wystarczy {status, contextDigest} z gm_coach_resolve_recovery_context; przetwarzane lokalnie.' },
       nutritionContextKnown: { type: 'boolean', default: false, description: 'true wyłącznie gdy bieżący wywiad potwierdził znany kontekst; dodaje nutrition_context do zakresu badań.' },
       groupByExactValue: { type: 'boolean', default: false },
       detail: { type: 'string', enum: ['summary', 'full'], default: 'summary', description: 'summary: kategorie z liczbą celów i przykładową wartością. full: pełna lista powiązań stronami (zwykle zbędna).' },
       offset: { type: 'integer', minimum: 0, default: 0 }, limit: { type: 'integer', minimum: 1, maximum: 100, default: 50 },
-      prepareEvidencePack: { type: 'boolean', default: false, description: 'true: zwróć wynik gm_coach_prepare_evidence_pack (zbiorcze wyszukiwanie PubMed i szkic dowodów do oceny REVIEW) zamiast samych powiązań.' },
-      context: { type: 'string', maxLength: 120, description: 'Tylko z prepareEvidencePack=true: krótki kontekst PubMed, np. hypertrophy trained adults.' }
+      prepareEvidencePack: { type: 'boolean', default: false, description: 'true: zwróć wynik gm_coach_prepare_evidence_pack (zbiorcze wyszukiwanie PubMed i szkic dowodów do oceny REVIEW) zamiast samych powiązań. Plan i regeneracja zostają lokalnie; do PubMed idą tylko kategorie i ogólne terminy.' },
+      context: { type: 'string', maxLength: 120, description: 'Tylko z prepareEvidencePack=true: ogólny kontekst PubMed z listy dozwolonych terminów, np. hypertrophy trained adults; inne słowa są odrzucane lokalnie.' }
     } }
   },
   {
     name: 'gm_coach_prepare_evidence_pack',
-    description: 'Odczytowy przyspieszacz etapu naukowego zwykłego planu jednej sesji. Jednym wywołaniem: wylicza powiązania i kategorie (jak gm_coach_derive_evidence_bindings), wykonuje jedno zbiorcze wyszukiwanie PubMed dla wszystkich zastosowanych kategorii (do 16 kategorii w jednej paczce), dobiera ze źródeł dosłowne fragmenty abstraktów w limicie 25 słów na źródło z osobnym fragmentem dla każdej kategorii i zwraca evidence oraz decisionEvidenceDraft. Pola ocen (populationMatch, interventionMatch, outcomeMatch, direction, relationship, limitations, rationale, reasoning, finding, population) mają wartość REVIEW: model musi je ocenić sam na podstawie abstraktów; narzędzie nie ocenia źródeł, nie zatwierdza planu i nic nie zapisuje. Decyzje not_used/not_applicable są kompletne. Kategorie z needsModelAttention wymagają węższego wyszukiwania. Abstrakty potrzebne do oceny są już w sourceHints — nie wywołuj read_training_research_batch, find_research_in_batches ani read_selected_research_abstracts dla tych źródeł; oceń pola REVIEW i od razu wyślij speediance_preview_program z evidence, researchBatchIds i decisionEvidence z paczki.',
+    description: 'Odczytowy przyspieszacz etapu naukowego zwykłego planu jednej sesji. Jednym wywołaniem: wylicza powiązania i kategorie (jak gm_coach_derive_evidence_bindings), wykonuje jedno zbiorcze wyszukiwanie PubMed dla wszystkich zastosowanych kategorii (do 16 kategorii w jednej paczce), dobiera ze źródeł dosłowne fragmenty abstraktów w limicie 25 słów na źródło z osobnym fragmentem dla każdej kategorii i zwraca evidence oraz decisionEvidenceDraft. Pola ocen (populationMatch, interventionMatch, outcomeMatch, direction, relationship, limitations, rationale, reasoning, finding, population) mają wartość REVIEW: model musi je ocenić sam na podstawie abstraktów; narzędzie nie ocenia źródeł, nie zatwierdza planu i nic nie zapisuje. Decyzje not_used/not_applicable są kompletne. Kategorie z needsModelAttention wymagają węższego wyszukiwania. Abstrakty potrzebne do oceny są już w sourceHints — nie wywołuj read_training_research_batch, find_research_in_batches ani read_selected_research_abstracts dla tych źródeł; oceń pola REVIEW i od razu wyślij speediance_preview_program z evidence, researchBatchIds i decisionEvidence z paczki. Prywatność: plan, dawki i regeneracja są przetwarzane lokalnie; do PubMed/NCBI idą tylko stałe zapytania kategorii i ogólne słowa kontekstu z listy dozwolonych terminów (bez zdrowia, dat, profilu i rozpiski).',
     inputSchema: { type: 'object', additionalProperties: false, required: ['exercises', 'warmup', 'postWorkoutStretching'], properties: {
       primaryGoal: { type: 'string', description: 'Cel z aktualnego profilu lub potwierdzony w rozmowie; używany tylko do lokalnego wyboru nazwanego presetu Smart RM.' },
       exercises: { type: 'array', minItems: 1, maxItems: 64, items: { type: 'object', required: ['id', 'title', 'loadType', 'sets'], properties: {
@@ -539,9 +831,10 @@ const tools = [
       } } },
       warmup: { type: 'object' }, postWorkoutStretching: { type: 'object' },
       supersetBlocks: { type: 'array', maxItems: 32, items: { type: 'object' } },
-      recoveryContext: { type: 'object' },
+      recoveryContext: { type: 'object', description: 'Wystarczy {status, contextDigest} z gm_coach_resolve_recovery_context; używane tylko lokalnie do powiązania, nigdy nie trafia do PubMed.' },
       nutritionContextKnown: { type: 'boolean', default: false, description: 'true wyłącznie gdy bieżący wywiad potwierdził znany kontekst; dodaje nutrition_context do zakresu badań.' },
-      context: { type: 'string', maxLength: 200, description: 'Krótki kontekst do zapytań PubMed: cel, poziom, populacja (np. hypertrophy trained adults). Do 6 prostych słów; operatory są usuwane.' }
+      profile: profileProperty(), previousProgramCodes: { type: 'array', maxItems: 8, uniqueItems: true, items: { type: 'string', pattern: '^[A-Za-z0-9._-]{1,128}$' }, description: '703: kody poprzednich planów GM Coach (kontynuacja). Gdy zachowały się ich oceny naukowe, wynik reusableAssessments proponuje je dla tych samych kategorii i ćwiczeń; nową ocenę przygotuj tylko dla zmian. Odczyt lokalny, bez API.' },
+      context: { type: 'string', maxLength: 200, description: 'Ogólny kontekst do zapytań PubMed: cel, poziom, populacja (np. hypertrophy trained adults). Tylko angielskie terminy z listy dozwolonych (inne słowa, liczby, daty i dane zdrowotne są odrzucane lokalnie); do 6 słów.' }
     } }
   },
   {
@@ -739,7 +1032,7 @@ const tools = [
   {
     name: 'gm_coach_prepare_plan_inputs',
     description: 'Jednym wywołaniem odczytaj profil, kalendarz, 0–4 dokładne szablony i ograniczoną historię. Opcjonalne include_recent_session_details=true dołącza szczegóły najwyżej czterech najnowszych ukończonych sesji mobile; sprawdź partial i klucze przed użyciem. Puste program_codes odkłada odczyt baz do czasu ustalenia kodów. Wymaga jawnej zgody na historię; bez zdrowia, importów, nauki i zapisu.',
-    inputSchema:{type:'object',additionalProperties:false,required:['profile','month','program_codes','days','consent_to_read_history'],properties:{profile:profileProperty(),month:{type:'string',pattern:'^\\d{4}-(0[1-9]|1[0-2])$'},program_codes:{type:'array',minItems:0,maxItems:4,uniqueItems:true,items:{type:'string',pattern:'^[A-Za-z0-9._-]{1,128}$'}},days:{type:'integer',minimum:1,maximum:90},consent_to_read_history:{type:'boolean',const:true},include_recent_session_details:{type:'boolean',description:'Po zgodzie na historię pobierz szczegóły maksymalnie czterech najnowszych ukończonych sesji mobile w tej samej paczce.'}}}
+    inputSchema:{type:'object',additionalProperties:false,required:['profile','month','program_codes','days','consent_to_read_history'],properties:{profile:profileProperty(),month:{type:'string',pattern:'^\\d{4}-(0[1-9]|1[0-2])$'},program_codes:{type:'array',minItems:0,maxItems:4,uniqueItems:true,items:{type:'string',pattern:'^[A-Za-z0-9._-]{1,128}$'}},days:{type:'integer',minimum:1,maximum:90},consent_to_read_history:{type:'boolean',const:true},include_recent_session_details:{type:'boolean',description:'Po zgodzie na historię pobierz szczegóły maksymalnie czterech najnowszych ukończonych sesji mobile w tej samej paczce.'},planned_exercises:{type:'array',maxItems:20,uniqueItems:true,items:{type:'string',minLength:1,maxLength:120},description:'702: nazwy/frazy planowanych ćwiczeń; wynik zawiera variantCandidates (actionLibraryId, dostępność) i allowedPercent1RM presetów, bez osobnego search_exercises/get_exercise_presets.'}}}
   },
   {
     name: 'gm_coach_get_completed_session_details',
@@ -886,7 +1179,7 @@ const tools = [
   },
   {
     name: 'speediance_delete_saved_program',
-    description: 'Usuń dokładnie jeden zapisany szablon Speediance. Operacja jest nieodwracalna; część klientów API zgłasza, że usunięcie szablonu może także usunąć historię jego wykonań. Zanim poprosisz o zgodę, pobierz szablon narzędziem speediance_get_saved_program i pokaż nazwę, code oraz możliwe skutki. Wymagane są exact program_name, base_digest i confirm=true. GM Coach ponownie sprawdzi tożsamość, usuwa po numerycznym ID i sprawdza listę po usunięciu. Nie usuwa osobno wpisów kalendarza; przypisanie rezerwacji po skasowaniu jest nieznane.',
+    description: 'Usuń dokładnie jeden zapisany szablon Speediance. Operacja jest nieodwracalna; część klientów API zgłasza, że usunięcie szablonu może także usunąć historię jego wykonań. Zanim poprosisz o zgodę, pobierz szablon narzędziem speediance_get_saved_program i pokaż nazwę, code oraz możliwe skutki. Wymagane są exact program_name, base_digest i confirm=true. GM Coach ponownie sprawdzi tożsamość, usuwa po numerycznym ID i sprawdza listę po usunięciu. Usunięcie szablonu kasuje też jego rezerwacje w kalendarzu (odczyt 1.0.726): pokaż daty, które znikną. verify_calendar_dates = daty do sprawdzenia odczytem kalendarza po usunięciu (calendarAfterDelete).',
     inputSchema: {
       type: 'object', required: ['program_code', 'program_name', 'base_digest', 'confirm'],
       properties: {
@@ -894,7 +1187,8 @@ const tools = [
         program_code: { type: 'string', minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._-]+$' },
         program_name: { type: 'string', minLength: 1, maxLength: 80 },
         base_digest: { type: 'string', pattern: '^[a-f0-9]{64}$' },
-        confirm: { type: 'boolean', const: true, description: 'Ustaw true wyłącznie po wyraźnej zgodzie użytkownika na skasowanie dokładnie tego szablonu po pokazaniu możliwego wpływu na historię.' }
+        confirm: { type: 'boolean', const: true, description: 'Ustaw true wyłącznie po wyraźnej zgodzie użytkownika na skasowanie dokładnie tego szablonu po pokazaniu możliwego wpływu na historię.' },
+        verify_calendar_dates: { type: 'array', maxItems: 62, items: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' }, description: 'Opcjonalnie: daty rezerwacji tego szablonu (np. z calendarConflict.options delete_conflicting_templates.templates[].dates); po usunięciu GM Coach odczyta kalendarz i potwierdzi, czy zniknęły.' }
       },
       additionalProperties: false
     }
@@ -920,10 +1214,13 @@ const tools = [
   },
   {
     name: 'gm_coach_reconcile_pending_program_write',
-    description: 'Uzgodnij lokalny znacznik niepewnego tworzenia programu. Dwie ścieżki: (1) QuickTest (nazwa Test … [GM-…]) — podaj schedule_preview_id świeżego podglądu QuickTest; wymaga pełnego planu zgodnego z digestem dla pierwotnej daty, dokładnego odczytu szablonu i konta; gdy brak notatki, odtwarza lokalną tożsamość dopiero po pełnej weryfikacji. (2) Zwykły program — pomiń schedule_preview_id, podaj program_name i program_code: znacznik jest rozstrzygany tylko, gdy dokładny odczyt po kodzie ma dokładnie tę nazwę i jest jedynym szablonem o tej nazwie na kompletnej liście; znacznik trafia do resolved-pending-writes-<data> z kodem. Nie tworzy szablonu, rezerwacji ani nic nie zapisuje na koncie.',
-    inputSchema: { type: 'object', required: ['program_code', 'confirm'], additionalProperties: false, properties: {
+    description: 'Uzgodnij lokalny znacznik niepewnego tworzenia programu (markerId, nazwa i data są w gm_coach_get_local_diagnostics i w komunikacie blokady). Zwykły program: podaj marker_id (albo program_name); program_code jest opcjonalny. Narzędzie samo szuka nazwy na wszystkich stronach listy i sprawdza dokładny odczyt po kodzie: znaleziony → oznacza zapis jako wykonany; pełna lista bez tej nazwy → oznacza jako niewykonany; niepewne → zwraca decisionRequired z opcjami dla użytkownika (bez błędu). Porzucenie znacznika tylko po wyraźnym poleceniu użytkownika: userOverride z kodem pending_write_unknown i jego słowami w confirmPendingWriteDidNotHappen. Nic nie zapisuje na koncie. Wcześniejszy opis ścieżek: (1) QuickTest (nazwa Test … [GM-…]) — podaj schedule_preview_id świeżego podglądu QuickTest; wymaga pełnego planu zgodnego z digestem dla pierwotnej daty, dokładnego odczytu szablonu i konta; gdy brak notatki, odtwarza lokalną tożsamość dopiero po pełnej weryfikacji. (2) Zwykły program — pomiń schedule_preview_id, podaj program_name i program_code: znacznik jest rozstrzygany tylko, gdy dokładny odczyt po kodzie ma dokładnie tę nazwę i jest jedynym szablonem o tej nazwie na kompletnej liście; znacznik trafia do resolved-pending-writes-<data> z kodem. Nie tworzy szablonu, rezerwacji ani nic nie zapisuje na koncie.',
+    inputSchema: { type: 'object', required: ['confirm'], additionalProperties: false, properties: {
       profile: profileProperty(),
-      program_code: { type: 'string', pattern: '^[A-Za-z0-9._-]{1,128}$' },
+      marker_id: { type: 'string', pattern: '^(legacy|[a-f0-9]{16}|[a-f0-9]{64})$', description: 'markerId znacznika z gm_coach_get_local_diagnostics albo z komunikatu blokady.' },
+      abandon_cycle_journal: { type: 'string', pattern: '^cycle-[a-f0-9]{64}\\.json$', description: '726: porzuć nieukończony dziennik zapisu cyklu (nazwa journal z cycleWritesInProgress) tylko po wyraźnej zgodzie użytkownika (confirm=true). Serwer sprawdza odczytem, czy jego szablony są jeszcze na koncie (wtedy odmawia); dziennik jest archiwizowany, nie kasowany. Nic nie zapisuje na koncie.' },
+      replace_journal_templates: { type: 'boolean', const: true, description: '727: razem z abandon_cycle_journal i confirm=true, tylko gdy użytkownik wyraźnie zgodził się zastąpić niedokończony zapis poprawionym planem: usuwa wyłącznie szablony tego dziennika (kody z dziennika albo nazwa z tagiem jego cyklu, każdy po świeżym odczycie), archiwizuje dziennik i znaczniki; potem zapisz nowy plan zwykłym podglądem i wykonaniem.' },
+      program_code: { type: 'string', pattern: '^[A-Za-z0-9._-]{1,128}$', description: 'Opcjonalny dla zwykłego programu; wymagany dla ścieżki QuickTest.' },
       program_name: { type: 'string', minLength: 1, maxLength: 80, description: 'Tylko ścieżka zwykłego programu (bez schedule_preview_id): dokładna nazwa ze znacznika i z odczytu szablonu.' },
       schedule_preview_id: { type: 'string', minLength: 48, maxLength: 48, description: 'Tylko ścieżka QuickTest.' },
       confirm: { type: 'boolean', const: true }
@@ -969,8 +1266,8 @@ const tools = [
   },
   {
     name: 'gm_coach_find_exercise_candidates',
-    description: 'Jeden skompresowany odczyt kandydatów do części głównej, rozgrzewki i rozciągania. Łączy do 16 celów ruchu na jednej migawce katalogu i wyposażenia; grupuje wyniki według kategorii API. To nawigacja po nazwie/etykiecie API, nie potwierdzenie funkcji anatomicznej, dokładnego wariantu ani akcesoriów. Po wyborze uruchom zwykły preflight i podgląd.',
-    inputSchema:{type:'object',additionalProperties:false,required:['requests'],properties:{profile:profileProperty(),perRequestLimit:{type:'integer',minimum:1,maximum:20,default:8},requests:{type:'array',minItems:1,maxItems:32,items:{type:'object',additionalProperties:false,anyOf:[{required:['terms']},{required:['groupId']}],properties:{section:{enum:['main','warmup','stretching']},terms:{type:'string',minLength:2,maxLength:120},groupId:{type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER},actionLibraryId:{type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER},muscleLabel:{type:'string',minLength:1,maxLength:120}}}}}}
+    description: 'Jeden skompresowany odczyt kandydatów do części głównej, rozgrzewki i rozciągania. Łączy do 16 celów ruchu na jednej migawce katalogu i wyposażenia; grupuje wyniki według kategorii API. To nawigacja po nazwie/etykiecie API, nie potwierdzenie funkcji anatomicznej, dokładnego wariantu ani akcesoriów. Po wyborze uruchom zwykły preflight i podgląd. Przykład poprawnego wejścia: {"requests":[{"section":"main","terms":"bench press"},{"section":"warmup","terms":"band pull apart"}]} — szukane frazy idą w requests[].terms (nie w goals ani innych polach).',
+    inputSchema:{type:'object',additionalProperties:false,required:['requests'],properties:{profile:profileProperty(),perRequestLimit:{type:'integer',minimum:1,maximum:20,default:5},requests:{type:'array',minItems:1,maxItems:32,items:{type:'object',additionalProperties:false,anyOf:[{required:['terms']},{required:['groupId']}],properties:{section:{enum:['main','warmup','stretching']},terms:{type:'string',minLength:2,maxLength:120},groupId:{type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER},actionLibraryId:{type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER},muscleLabel:{type:'string',minLength:1,maxLength:120}}}}}}
   },
   {
     name: 'speediance_search_exercises',
@@ -1026,6 +1323,42 @@ const tools = [
       },
       additionalProperties: false
     }
+  },
+  {
+    name: 'gm_coach_save_body_measurements',
+    description: 'Zapisz lokalnie pomiary ciała wybranego profilu (723): data, waga, obwody talia/biodra/klatka/ramię/udo, opcjonalnie % tłuszczu i źródło. Tylko na prośbę użytkownika; zapis wymaga consent_confirmed=true, ustawianego dopiero po zgodzie użytkownika. Jednostki są obowiązkowe (kg/lb, cm/in) i walidowane; nie zgaduj ich. Jeden wpis na dzień i źródło: ponowny zapis tej pary zastępuje wartości. source inne niż manual (speediance/apple_health/google_fit) tylko dla danych podanych lub zaimportowanych przez użytkownika i wymaga import_consent_confirmed=true. import_bundle przyjmuje eksport z gm_coach_get_body_measurements (przeniesienie na inny komputer/profil). remove_dates usuwa wszystkie wpisy z tych dni. Dane zostają na tym komputerze, osobno dla każdego profilu. Gdy wybrany profil jeszcze nie istnieje lokalnie (np. profil bez konta), zapis tworzy jego lokalny katalog; konto Speediance nie jest potrzebne.',
+    inputSchema: {
+      type: 'object', required: ['consent_confirmed'], additionalProperties: false,
+      properties: {
+        profile: profileProperty(),
+        measurements: { type: 'array', minItems: 1, maxItems: 100, items: bodyMeasurementEntrySchema, description: 'Nowe lub poprawione pomiary.' },
+        import_bundle: { type: 'object', description: 'Paczka portableBundle z gm_coach_get_body_measurements (kind gm-coach-body-measurements). Nie łącz z measurements.' },
+        remove_dates: { type: 'array', minItems: 1, maxItems: 100, uniqueItems: true, items: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' }, description: 'Dni, których wszystkie wpisy użytkownik chce usunąć.' },
+        import_consent_confirmed: { type: 'boolean', const: true, description: 'Wymagane, gdy którykolwiek wpis ma source inne niż manual albo podano import_bundle: użytkownik podał/zgodził się na import tych danych.' },
+        consent_confirmed: { type: 'boolean', const: true, description: 'true wyłącznie po prośbie i zgodzie użytkownika na zapis pomiarów.' }
+      }
+    }
+  },
+  {
+    name: 'gm_coach_get_body_measurements',
+    description: 'Odczytaj lokalne pomiary ciała wybranego profilu z trendem (723): dla każdej miary pierwszy/ostatni wpis, zmiana od pierwszego i od poprzedniego, tempo na tydzień i średnie tygodniowe (kg/cm); trendReliability=indicative/trendIndicative przy <3 pomiarach lub <14 dniach (trend orientacyjny). Bez konta i sieci. include_portable_bundle=true zwraca portableBundle do przeniesienia przez gm_coach_save_body_measurements.import_bundle. Nie ocenia zdrowia ani składu ciała.',
+    inputSchema: { type: 'object', additionalProperties: false, properties: {
+      profile: profileProperty(),
+      start_date: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Opcjonalny początek zakresu wpisów.' },
+      include_portable_bundle: { type: 'boolean', default: false }
+    } }
+  },
+  {
+    name: 'gm_coach_get_progress_report',
+    description: 'Raport postępów (723) po zgodzie na odczyt historii: trend siły dla 1–6 ćwiczeń głównych — bez exercise_ids sam wybiera najczęściej trenowane z ostatnich sesji i zwraca exerciseSelection.suggestions (e1RM Epley z serii 1–12 powt., najwyższe obciążenie albo powtórzenia w czasie), wykrywanie stagnacji (brak rekordu >=3 tygodnie przy podobnej liczbie serii) z pytaniami o sen/dietę/objętość (tylko pytania, bez diagnozy), wzorce (treningi na tydzień, dni tygodnia, serie tygodni, przerwy, szacunek opuszczonych sesji względem sessionsPerWeek z profilu), kamienie milowe i powiązanie z lokalnymi pomiarami ciała. Profil bez konta: raport tylko z lokalnych pomiarów (accountConnected=false, trainingHistory.status=requires-account). Używa tych samych ograniczonych odczytów co gm_coach_get_exercise_history; częściowość pozostaje jawna. Pokaż summaryTable jako tabelę Markdown, komentarz pod nią. Niczego nie zapisuje.',
+    inputSchema: { type: 'object', required: ['consent_to_read_history'], additionalProperties: false, properties: {
+      profile: profileProperty(),
+      exercise_ids: { type: 'array', minItems: 1, maxItems: 6, uniqueItems: true, items: { type: 'integer', minimum: 1 }, description: 'ID grup ćwiczeń głównych z katalogu. Pomiń, aby narzędzie samo wybrało najczęściej trenowane ćwiczenia główne (nie zgaduj ID z katalogu).' },
+      days: { type: 'integer', minimum: 28, maximum: 365, default: 90 },
+      session_limit: { type: 'integer', minimum: 1, maximum: 30, default: 20, description: 'Maks. sesji skanowanych na ćwiczenie.' },
+      include_measurements: { type: 'boolean', default: true, description: 'Dołącz lokalne pomiary ciała tego profilu (bez konta).' },
+      consent_to_read_history: { type: 'boolean', const: true, description: 'true tylko po wyraźnej zgodzie użytkownika na odczyt historii treningów.' }
+    } }
   },
   {
     name: 'gm_coach_get_strength_profile',
@@ -1202,7 +1535,8 @@ const tools = [
       properties: {
         ...programSchema({ allowQuickTest: true }).properties,
         previewId: { type: 'string', minLength: 48, maxLength: 48, description: 'previewId zwrócony przez speediance_preview_program; zapis wykonuj dopiero po wyraźnej zgodzie użytkownika w rozmowie na pokazany plan oraz, jeśli podano, termin.' },
-        confirm: { type: 'boolean', const: true, description: 'Musi być true po wyraźnej zgodzie użytkownika w tej rozmowie na dokładny plan oraz, jeśli ustawiono, datę kalendarza. Nie wymaga klikania lokalnego linku.' }
+        confirm: { type: 'boolean', const: true, description: 'Musi być true po wyraźnej zgodzie użytkownika w tej rozmowie na dokładny plan oraz, jeśli ustawiono, datę kalendarza. Nie wymaga klikania lokalnego linku.' },
+        approve_template_deletions: { type: 'array', maxItems: 100, uniqueItems: true, items: { type: 'string', pattern: '^[A-Za-z0-9._-]{1,128}$' }, description: 'Tylko po odrzuceniu zapisu przez API z powodu braku miejsca (wynik GM_COACH_TEMPLATE_CAPACITY_SHORTAGE z deletionProposal) i po wyraźnej zgodzie użytkownika na nieodwracalne usunięcie tych kodów. Gdy API znów odmówi z braku miejsca, GM Coach usunie najstarszy zatwierdzony szablon, potwierdzi usunięcie odczytem i zapisze plan w tym samym kroku. Nigdy nie usuwa niczego bez odmowy API.' }
       },
       required: ['name', 'exercises', 'rationale', 'evidence', 'decisionEvidence', 'warmup', 'postWorkoutStretching', 'previewId', 'confirm']
     }
@@ -1217,6 +1551,12 @@ const tools = [
     }
   }
 ];
+{
+  const suggestLoadTool = tools.find(tool => tool.name === 'gm_coach_suggest_load');
+  const { profile: _ignoredProfile, ...itemProperties } = suggestLoadTool.inputSchema.properties;
+  suggestLoadTool.inputSchema.properties.exercises = { type: 'array', minItems: 1, maxItems: 40, description: 'Tryb zbiorczy: do 40 ćwiczeń w jednym wywołaniu, każde z tymi samymi polami co pojedyncze wywołanie (bez profile). Na górze podaj wtedy tylko profile i exercises. Wynik: results[] w tej samej kolejności (index), błąd jednej pozycji nie przerywa reszty; allowedPercent1RMByPreset raz dla całości.', items: { type: 'object', required: ['exercise_id'], additionalProperties: false, properties: itemProperties, allOf: JSON.parse(JSON.stringify(suggestLoadTool.inputSchema.allOf, (key, value) => key === 'required' && Array.isArray(value) ? value.filter(name => name !== 'profile') : value)) } };
+  delete suggestLoadTool.inputSchema.required;
+}
 
 const singleEvidenceScopeSchema = tools.find(tool => tool.name === 'gm_coach_derive_evidence_bindings').inputSchema;
 const {offset: _scopeOffset, limit: _scopeLimit, groupByExactValue: _scopeGrouping, prepareEvidencePack: _scopePack, context: _scopeContext, ...multiSessionScopeProperties} = singleEvidenceScopeSchema.properties;
@@ -1456,12 +1796,12 @@ function programSchema({ allowQuickTest = false } = {}) {
           status: { type: 'string', enum: ['included', 'omitted_user_preference'] },
           omissionReason: { type: 'string', minLength: 1, maxLength: 240 },
           items: {
-            type: 'array', maxItems: 30, description: 'Każdy element ma kind, activity, dosage i executionRef; użyj dosage, nie dose.',
+            type: 'array', maxItems: 30, description: 'Każdy element ma kind (general | dynamic_mobility | ramp_up_set | skill_rehearsal), activity, dosage i executionRef; użyj dosage, nie dose.',
             items: {
               type: 'object', required: ['kind', 'activity', 'dosage', 'executionRef'], additionalProperties: false,
               properties: {
                 executionRef: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: 'entryId istniejącej pozycji section=warmup w exercises; jej serie są rzeczywistą dawką wysyłaną do maszyny.' },
-                kind: { type: 'string', enum: ['general', 'dynamic_mobility', 'ramp_up_set', 'skill_rehearsal'] },
+                kind: { type: 'string', enum: ['general', 'dynamic_mobility', 'ramp_up_set', 'skill_rehearsal'], description: 'Dokładnie jedna z: general (ogólne rozgrzanie), dynamic_mobility (mobilność dynamiczna), ramp_up_set (seria wstępna z lekkim ciężarem), skill_rehearsal (próba techniki). Inne wartości (np. mobility, cardio, activation) są odrzucane kodem plan_input_invalid/warmup_kind_invalid.' },
                 activity: { type: 'string', minLength: 1, maxLength: 100 },
                 dosage: { type: 'string', minLength: 1, maxLength: 100 },
                 targetExerciseIds: { type: 'array', maxItems: 30, uniqueItems: true, items: { type: 'integer', minimum: 1 } }
@@ -1523,6 +1863,7 @@ function profilePaths(profile = 'default') {
     pendingWrite: path.join(dir, 'pending-program-write.json'),
     coachingProfile: path.join(dir, 'training-profile.json'),
     coachingMemory: path.join(dir, 'coaching-memory.json'),
+    bodyMeasurements: path.join(dir, 'body-measurements.json'),
     accessoryConfirmations: path.join(dir, 'accessory-requirement-confirmations.json'),
     programCoachNotes: path.join(dir, 'program-coach-notes.json'),
     savedTemplateUnitMemory: path.join(dir, 'saved-template-unit-memory.json')
@@ -1538,6 +1879,58 @@ function scopedProgramPendingPath(paths, programName) {
 async function pendingProgramWriteFiles(paths) {
   const names = await readdir(paths.dir).catch(error => { if (error?.code === 'ENOENT') return []; throw error; });
   return names.filter(name => name === 'pending-program-write.json' || /^pending-program-write-[a-f0-9]{64}\.json$/.test(name)).map(name => path.join(paths.dir, name));
+}
+
+async function describePendingProgramWrites(paths, config) {
+  const rows = [];
+  for (const file of await pendingProgramWriteFiles(paths)) {
+    const base = path.basename(file, '.json');
+    const markerDigest = base === 'pending-program-write' ? 'legacy' : base.slice('pending-program-write-'.length);
+    const row = { markerId: markerDigest === 'legacy' ? 'legacy' : markerDigest.slice(0, 16), markerDigest, file, readable: false, programName: null, scheduleDate: null, startedAt: null };
+    try {
+      const stat = await optionalLstat(file);
+      if (stat?.isFile() && !stat.isSymbolicLink() && stat.size <= 16 * 1024) {
+        const marker = JSON.parse(await readFile(file, 'utf8'));
+        const name = typeof marker?.programName === 'string' && marker.programName.trim() ? marker.programName.slice(0, 80) : null;
+        let accountMatches = null;
+        try { if (config && typeof marker?.accountFingerprint === 'string') accountMatches = marker.accountFingerprint === savedIdentityAccountFingerprint(config); } catch { accountMatches = null; }
+        Object.assign(row, { readable: Boolean(name), programName: name,
+          scheduleDate: typeof marker?.scheduleDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(marker.scheduleDate) ? marker.scheduleDate : null,
+          startedAt: typeof marker?.startedAt === 'string' && marker.startedAt.length <= 40 ? marker.startedAt : null,
+          quickTest: Boolean(name) && /^Test\b.*\[GM-[a-f0-9]{24}\]$/i.test(name), uniqueGmTag: Boolean(name) && /\s\[GM-[a-f0-9]{24}\]$/i.test(name),
+          planDigestPrefix: typeof marker?.digest === 'string' && /^[a-f0-9]{64}$/.test(marker.digest) ? marker.digest.slice(0, 12) : null, accountMatches,
+          blocks: 'Tylko ponowne utworzenie tego samego programu (ta sama nazwa szablonu); nie blokuje cyklu o innych nazwach.' });
+      }
+    } catch { row.readable = false; }
+    rows.push(row);
+  }
+  return rows.sort((a, b) => String(a.startedAt ?? '').localeCompare(String(b.startedAt ?? '')));
+}
+
+function publicPendingProgramWrite(row) {
+  const { file, markerDigest, ...visible } = row;
+  return visible;
+}
+
+function formatPendingProgramWrite(row) {
+  if (!row.readable) return `nieczytelny znacznik ${row.markerId}`;
+  return `„${row.programName}” (markerId ${row.markerId}${row.scheduleDate ? ', data treningu ' + row.scheduleDate : ''}${row.startedAt ? ', zapis rozpoczęty ' + row.startedAt.replace('T', ' ').slice(0, 16) + ' UTC' : ''}${row.accountMatches === false ? ', INNE KONTO' : ''})`;
+}
+
+async function pendingProgramWriteDiagnostics() {
+  const result = [];
+  const entries = await readdir(ACCOUNTS_DIR, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(entry.name)) continue;
+    const paths = profilePaths(entry.name);
+    let config = null;
+    try { config = JSON.parse(await readFile(paths.config, 'utf8')); } catch { config = null; }
+    let rows;
+    try { rows = await describePendingProgramWrites(paths, config); } catch { rows = [{ markerId: 'unknown', readable: false }]; }
+    if (rows.length) result.push({ profile: entry.name, pendingProgramWrites: rows.map(publicPendingProgramWrite),
+      howToResolve: 'gm_coach_reconcile_pending_program_write z profile i marker_id (confirm=true): sprawdza konto bez zapisu; gdy wynik jest niepewny, zwraca opcje dla użytkownika.' });
+  }
+  return result;
 }
 
 async function optionalLstat(filePath) {
@@ -2498,6 +2891,7 @@ function cliCandidates() {
     path.join(PLUGIN_ROOT, 'bin', bundledName),
     path.join(codexHome, 'plugins', 'gm-coach', 'bin', bundledName),
     runtimeCliPath(),
+    path.join(fallbackRuntimeDirectory(PLUGIN_DATA), 'bin', bundledName),
     'speediance-cli',
     ...(process.platform === 'win32' ? ['speediance-cli.exe'] : [])
   ].filter(Boolean);
@@ -2511,6 +2905,7 @@ function runtimeCliPath() {
 const cliRuntimeBase = createCliRuntime({
   candidates: cliCandidates,
   probe: async (candidate) => {
+    await mkdir(PLUGIN_DATA, { recursive: true });
     await execFile(candidate, ['version'], {
       cwd: PLUGIN_DATA,
       env: baseEnvironment(),
@@ -2525,7 +2920,7 @@ const cliRuntimeBase = createCliRuntime({
 
 // Plugins installed straight from a marketplace (for example GitHub) have no
 // bundled speediance-cli. Download, verify and cache it once, then retry.
-const cliBootstrap = createCliBootstrap();
+const cliBootstrap = createCliBootstrap({ install: () => installSpeedianceCli({ fallbackDirectory: PLUGIN_DATA }) });
 const cliRuntime = {
   async resolve() {
     const found = await cliRuntimeBase.resolve();
@@ -2537,6 +2932,9 @@ const cliRuntime = {
       return null;
     }
     return cliRuntimeBase.resolve();
+  },
+  lastFailure() {
+    return cliBootstrap.failure();
   },
   invalidate(candidate = null) {
     cliRuntimeBase.invalidate(candidate);
@@ -2696,6 +3094,24 @@ async function currentExerciseCatalog(profile, expectedFingerprint = null, { for
     diagnosticRecordsById: new Map((catalog.diagnosticExercises || []).map(exercise => [exercise.id, exercise])),
     exerciseRecordsById: new Map(catalog.exercises.map((exercise) => [exercise.id, exercise]))
   };
+}
+
+// 723: body file checked separately so existing storage fixtures keep their exact path set.
+async function assertSafeBodyMeasurementStorage(paths) {
+  await assertSafeProfileStorage(paths);
+  const stats = await optionalLstat(paths.bodyMeasurements);
+  if (stats && (!stats.isFile() || stats.isSymbolicLink())) throw new Error(`Plik pomiarów ciała profilu „${paths.profile}” nie jest zwykłym plikiem. Dla bezpieczeństwa niczego nie odczytano.`);
+}
+
+async function readBodyMeasurementRecord(profile) {
+  const paths = profilePaths(profile);
+  await assertSafeBodyMeasurementStorage(paths);
+  try { return parseBodyMeasurementRecord(JSON.parse(await readFile(paths.bodyMeasurements, 'utf8'))); }
+  catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    if (error instanceof SyntaxError) throw new Error('Zapisane pomiary ciała mają nieprawidłowy JSON; niczego nie nadpisano.');
+    throw error;
+  }
 }
 
 async function readTrainingProfileRecord(profile) {
@@ -2876,6 +3292,7 @@ async function getReferenceClientStyleStrengthProfile(profile, { refreshSpeedian
     const accountOneRepMaxCandidates = extractExplicitOneRepMaxCandidates(response, exerciseId, effectiveUnitDetails.unit, { allowUnknownUnit: true });
     smartRmReadiness.observe(profile, profileConfigFingerprint(config, password), exerciseId, accountOneRepMaxCandidates);
     const selected = selectBestOneRepMaxCandidate(candidates, effectiveUnitDetails.unit);
+    if (selected.candidate && typeof noteObservedAccountOneRepMax === 'function') noteObservedAccountOneRepMax(profile, profileConfigFingerprint(config, password), exerciseId, selected.candidate);
     result.exerciseStatistics.push({
       exerciseId,
       exerciseName,
@@ -3201,7 +3618,7 @@ async function validatePlanForProfile(plan, profile, expectedFingerprint = null,
   resolvedPlan.confirmedSessionMinutesStatus = interview.profileData?.sessionMinutesStatus;
   resolvedPlan.preferenceCompliance = assessPreferenceCompliance(resolvedPlan, interview.profileData, catalog.exerciseRecordsById);
   if (!preparePreferenceReviews || resolvedPlan.preferenceCompliance.status !== 'unresolved-review-required') assertPreferenceCompliance(resolvedPlan.preferenceCompliance);
-  const accountInventory = await readOwnedEquipment(profile);
+  const accountInventory = typeof stablePlanInventory === 'function' ? stablePlanInventory(profile, recoveryFingerprint, await readOwnedEquipment(profile)) : await readOwnedEquipment(profile);
   const inventory = resolvePlanEquipmentInventory(accountInventory, interview.profileData);
   const accessoryConfirmations = await observeAccessoryConfirmations(profile);
   const verifiedVariantScopes = [], verifiedVariantKeys = new Set(), confirmedVariants = [];
@@ -3330,6 +3747,9 @@ function assertRampUpNotSmartRm(plan) {
   }
 }
 function normalizePlan(args, storedProfileData = {}, exerciseCatalog = null, importedPolicy=null, { allowQuickTest = false } = {}) {
+  // Fail fast with every independent structural input error at once (codes in plan-input-issues.mjs).
+  // typeof guard keeps isolated VM extractions of normalizePlan (tests) working; production always has the import.
+  if (typeof assertPlanInputIssues === 'function') assertPlanInputIssues(args);
   if (args?.isDeload !== undefined && typeof args.isDeload !== 'boolean') throw new Error('isDeload musi być wartością boolean; nie wnioskuj go z nazwy planu.');
   if (args?.cycleContext !== undefined && (!args.cycleContext || typeof args.cycleContext !== 'object' || Array.isArray(args.cycleContext) || !Number.isSafeInteger(args.cycleContext.week) || args.cycleContext.week < 1 || args.cycleContext.week > 104 || !Number.isSafeInteger(args.cycleContext.deloadWeek) || args.cycleContext.deloadWeek < 1 || args.cycleContext.deloadWeek > 104 || Object.keys(args.cycleContext).some(key => !['week', 'deloadWeek'].includes(key)))) throw new Error('cycleContext wymaga wyłącznie zweryfikowanych week i deloadWeek z zakresu 1–104.');
   const cycleWeek = args?.cycleContext?.week;
@@ -3370,7 +3790,10 @@ function normalizePlan(args, storedProfileData = {}, exerciseCatalog = null, imp
   if (typeof enforceWarmupLoads === 'function' && Array.isArray(args?.exercises) && args.exercises.some(e => e?.section === 'warmup' && ['smart-rm', 'customize-manual', 'fixed-kg', 'profile-auto'].includes(e.loadType))) {
     const history = new Map((Array.isArray(storedProfileData?.strengthAnchors) ? storedProfileData.strengthAnchors : []).filter(a => a?.workingWeight > 0).map(a => [a.groupId, { workingWeight: a.workingWeight, unit: a.unit }]));
     const warmed = enforceWarmupLoads({ exercises: args.exercises }, { history });
-    if (warmed.unresolved.length) throw Object.assign(new Error('Rozgrzewka z ciężarem wymaga Customize. Brak zgodnego źródła ciężaru: podaj lekki ciężar i jednostkę dla wskazanych ćwiczeń.\n' + JSON.stringify({ code: 'GM_COACH_WARMUP_WEIGHT_REQUIRED', requiredConversions: warmed.unresolved })), { code: 'GM_COACH_WARMUP_WEIGHT_REQUIRED', requiredConversions: warmed.unresolved });
+    // 708: one rule with the load-type validator — a warm-up move whose catalog kind is not strength (recovery, bodyweight,
+    // mat) never takes a weight: it is reported as loadType bodyweight (+ rirTarget for reps), not as a missing weight.
+    if (warmed.unresolved.length) warmed.unresolved = warmed.unresolved.map(row => { const exercise = args.exercises.find(e => e?.section === 'warmup' && (e.entryId ?? e.id) === row.entryId); const kind = exercise ? exerciseCatalog?.exerciseRecordsById.get(exercise.id)?.kind : undefined; return kind && kind !== 'strength' ? { code: 'warmup_bodyweight_required', entryId: row.entryId, kind, requiredFields: ['loadType'], fix: { loadType: 'bodyweight', rirTarget: 4 }, reason: 'Rodzaj ruchu z katalogu: ' + kind + ' — bez oporu. Ustaw loadType bodyweight (seria na powtórzenia: rirTarget, np. 4; albo seria czasowa), bez weight.' } : row; });
+    if (warmed.unresolved.length) throw Object.assign(new Error((warmed.unresolved.every(row => row.code === 'warmup_bodyweight_required') ? 'Rozgrzewka: według katalogu to ruch bez oporu. Ustaw loadType bodyweight (bez weight; na powtórzenia z rirTarget) dla wskazanych ćwiczeń.\n' : 'Rozgrzewka z ciężarem wymaga Customize. Brak zgodnego źródła ciężaru: podaj lekki ciężar i jednostkę dla wskazanych ćwiczeń (ruch bez oporu według katalogu: loadType bodyweight).\n') + JSON.stringify({ code: 'GM_COACH_WARMUP_WEIGHT_REQUIRED', requiredConversions: warmed.unresolved })), { code: 'GM_COACH_WARMUP_WEIGHT_REQUIRED', requiredConversions: warmed.unresolved });
     args = { ...args, exercises: warmed.plan.exercises };
   }
  if(args.importedRmPolicyId!==undefined&&!importedPolicy)throw Error('Imported selector migration is unsupported for this workflow.');
@@ -3704,9 +4127,9 @@ function normalizePlan(args, storedProfileData = {}, exerciseCatalog = null, imp
     }
     const unilateralPrescription = exercise.unilateralPrescription ?? 'paired-symmetric';
     const suppliedSideTransition = Object.hasOwn(exercise, 'sideTransitionSeconds');
-    if (suppliedSideTransition && (unilateralPrescription !== 'paired-symmetric' || !Number.isSafeInteger(exercise.sideTransitionSeconds) || exercise.sideTransitionSeconds < 1 || exercise.sideTransitionSeconds > 30 || typeof exercise.sideTransitionRationale !== 'string' || !exercise.sideTransitionRationale.trim() || exercise.sideTransitionRationale.length > 500)) throw new Error('Zmiana strony wymaga paired-symmetric, 1–30 sekund i konkretnego uzasadnienia operacyjnego.');
-    if (!suppliedSideTransition && Object.hasOwn(exercise, 'sideTransitionRationale')) throw new Error('Uzasadnienie zmiany strony wymaga sideTransitionSeconds.');
-    if (!['paired-symmetric', 'explicit-sides'].includes(unilateralPrescription) || (unilateralPrescription === 'paired-symmetric' && sets.some(set => set.side !== undefined)) || (unilateralPrescription === 'explicit-sides' && (sets.length % 2 !== 0 || sets.some((set, index) => set.side !== (index % 2 === 0 ? 1 : 2))))) throw new Error('Jawne serie jednostronne wymagają pełnych par lewa/prawa i explicit-sides.');
+    if (suppliedSideTransition && (unilateralPrescription !== 'paired-symmetric' || !Number.isSafeInteger(exercise.sideTransitionSeconds) || exercise.sideTransitionSeconds < 1 || exercise.sideTransitionSeconds > 30 || typeof exercise.sideTransitionRationale !== 'string' || !exercise.sideTransitionRationale.trim() || exercise.sideTransitionRationale.length > 500)) throw (typeof planInputIssuesError === 'function' ? planInputIssuesError([planInputIssue('side_transition_invalid', `exercise ${exercise.id}`)]) : new Error('Zmiana strony wymaga paired-symmetric, 1–30 sekund i konkretnego uzasadnienia operacyjnego.'));
+    if (!suppliedSideTransition && Object.hasOwn(exercise, 'sideTransitionRationale')) throw (typeof planInputIssuesError === 'function' ? planInputIssuesError([planInputIssue('side_transition_rationale_without_seconds', `exercise ${exercise.id}`)]) : new Error('Uzasadnienie zmiany strony wymaga sideTransitionSeconds.'));
+    if (!['paired-symmetric', 'explicit-sides'].includes(unilateralPrescription) || (unilateralPrescription === 'paired-symmetric' && sets.some(set => set.side !== undefined)) || (unilateralPrescription === 'explicit-sides' && (sets.length % 2 !== 0 || sets.some((set, index) => set.side !== (index % 2 === 0 ? 1 : 2))))) throw (typeof planInputIssuesError === 'function' ? planInputIssuesError([planInputIssue('unilateral_sides_incomplete', `exercise ${exercise.id}`)]) : new Error('Jawne serie jednostronne wymagają pełnych par lewa/prawa i explicit-sides.'));
     const normalizedExercise = { ...normalizeExerciseEntry(exercise), ...(trainingGoal===undefined?{}:{trainingGoal}), ...(suppliedSideTransition ? { sideTransitionSeconds: exercise.sideTransitionSeconds, sideTransitionRationale: exercise.sideTransitionRationale.trim() } : {}), ...(unilateralPrescription === 'explicit-sides' ? { unilateralPrescription } : {}), id: exercise.id, title: exercise.title.trim(), loadType, ...(loadType === 'vita' ? { dataStatType: 6 } : {}), ...(movementKind ? { movementKind } : {}), ...(exercise.actionLibraryId !== undefined ? { actionLibraryId: exercise.actionLibraryId } : {}), ...(strengthAnchor ? { strengthAnchor } : {}), ...(exercise.resolvedStrengthProfile ? { resolvedStrengthProfile: exercise.resolvedStrengthProfile } : {}), ...(percentLoad ? { percentLoad } : {}), ...(loadType === 'smart-rm' ? { smartRmPresetName, ...(smartRmPresetId !== undefined ? { smartRmPresetId } : {}) } : {}), sets };
     Object.defineProperty(normalizedExercise, 'fixedKgAuthorized', { value: fixedKgWasRequested });
     if (loadType === 'customize-manual') {
@@ -3719,10 +4142,15 @@ function normalizePlan(args, storedProfileData = {}, exerciseCatalog = null, imp
   const supersetBlocks = normalizeSupersetBlocks(args.supersetBlocks, exercises);
   if (supersetBlocks.some(block => block.members.some(member => exercises.some(exercise => exercise.entryId === member.exerciseId && exercise.unilateralPrescription === 'explicit-sides')))) throw new Error('Serie explicit-sides nie są jeszcze obsługiwane w superseriach.');
   const planItems = normalizeEvidencePlanItems(args.warmup, args.postWorkoutStretching);
+  // 703: wildcard targets (exercise:*, set:*, warmup:*, stretch:*) expand to every binding with server values; each target is still checked.
+  const wildcardDecisions = typeof hasWildcardDecisionTargets === 'function' && hasWildcardDecisionTargets(args.decisionEvidence);
+  const expandedDecisions = wildcardDecisions ? expandWildcardDecisionTargets(args.decisionEvidence, deriveExpectedEvidenceBindings(exercises, planItems.warmup, planItems.postWorkoutStretching, supersetBlocks)) : args.decisionEvidence;
+  // 704: absent value/reviewedValue of plan and per-target decisions come from the server binding; supplied values stay strict.
+  const suppliedDecisions = typeof fillMissingDecisionValues === 'function' && Array.isArray(expandedDecisions) ? fillMissingDecisionValues(expandedDecisions, deriveExpectedEvidenceBindings(exercises, planItems.warmup, planItems.postWorkoutStretching, supersetBlocks)) : expandedDecisions;
   const rawDecisions = args.decisionEvidenceGroups?.length
-    ? expandExplicitDecisionGroups(args.decisionEvidence, args.decisionEvidenceGroups,
+    ? expandExplicitDecisionGroups(suppliedDecisions, args.decisionEvidenceGroups,
       deriveExpectedEvidenceBindings(exercises, planItems.warmup, planItems.postWorkoutStretching, supersetBlocks))
-    : args.decisionEvidence;
+    : suppliedDecisions;
   const decisionEvidence = quickTestSession || scienceDeclined ? [] : normalizeEvidenceCoverage(evidence, rawDecisions, exercises, planItems.warmup, planItems.postWorkoutStretching, supersetBlocks);
   assertNoUnserializedTechniqueInstructions({
     planName: args.name,
@@ -3999,8 +4427,12 @@ async function speedianceApiRequest(profile, apiPath, { method = 'GET', body, be
         versionError.code = rejection.code;
         throw versionError;
       }
-      const error = new Error(`API Speediance odrzuciło żądanie (kod ${apiCode}).${safeMessage ? ` Komunikat API: ${safeMessage}.` : ' Kod nie wskazuje jednoznacznie przyczyny.'}`);
+      const diagnostics = describeApiRejection({ apiCode, envelope, apiPath });
+      const error = new Error('API Speediance odrzuciło żądanie (kod ' + apiCode + ').' + (diagnostics.apiMessage ? ' Komunikat API: ' + diagnostics.apiMessage + '.' : ' Kod nie wskazuje jednoznacznie przyczyny.') + ' Endpoint: ' + diagnostics.apiEndpoint + '.');
+      Object.assign(error, { apiCode: diagnostics.apiCode, apiMessage: diagnostics.apiMessage, apiEndpoint: diagnostics.apiEndpoint });
       error.code = `SPEEDIANCE_API_${apiCode}`;
+      // Isolated transport fixtures may omit this provenance map; production always defines it at module scope.
+      if (typeof apiEnvelopeRejections !== 'undefined') apiEnvelopeRejections.set(error, { profile, apiPath, method: typeof method === 'string' ? method.toUpperCase() : null, apiCode });
       throw error;
     }
     // Only an accepted API response (code 0) confirms the declared client version.
@@ -4216,6 +4648,16 @@ function enrichExercisesWithEquipment(exercises, accessoryCatalog) {
   });
 }
 
+// 730: when several profiles exist and none was passed, catalog reads say explicitly which profile was used (information only).
+async function profileSelectionNoteFor(requestedProfile, usedProfile) {
+  if (requestedProfile !== undefined && requestedProfile !== null && requestedProfile !== '') return null;
+  try {
+    const names = (await listAccounts()).accounts.map((account) => account.profile);
+    if (names.length < 2) return null;
+    return `Nie podano profilu: użyto profilu "${usedProfile}" (dostępne: ${names.join(', ')}). Aby użyć innego, podaj argument profile.`;
+  } catch { return null; }
+}
+// 732: kept inside the catalog-helper range (before parseNonNegativePresetId), outside resolveProfile…cycleContinuations.
 function parseNonNegativePresetId(value) {
   const parsed = Number.isSafeInteger(value)
     ? value
@@ -4573,7 +5015,7 @@ async function getSavedTemplateByCode(profile, deviceType, programCode, readOpti
   // from a partial or capped list is read exactly through detailByCode, whose code identity is verified below.
   if (!directCodeLookup && readOptions?.readOnly !== true && !Array.isArray(readOptions?.preloadedTemplates)) {
     try { const strict = await getSavedCustomTemplates(profile, deviceType); if (!strict.some(template => getTemplateCode(template) === programCode)) directCodeLookup = true; else readOptions = { ...(readOptions ?? {}), preloadedTemplates: strict }; }
-    catch (error) { if (/niekompletn|częściow|Metadane|partial|limit 50/i.test(String(error?.message ?? ''))) directCodeLookup = true; else throw error; }
+    catch (error) { if (error?.guardCode === 'saved_template_list_incomplete' || /niekompletn|częściow|Metadane|partial|limit 50/i.test(String(error?.message ?? ''))) directCodeLookup = true; else throw error; }
   }
   if (createResponseCodeBound && readOptions.createResponseCode !== programCode) throw new Error('Kod odczytu zwrotnego nie zgadza się z kodem z odpowiedzi create.');
   const observed = readOptions?.readOnly === true ? readOptions?.observedSnapshot ?? await readSavedCustomTemplatesForRead(profile, deviceType, speedianceApiRequest) : null;
@@ -5484,6 +5926,7 @@ const dispatchScalableCycle = createScalableCycleDispatch({
   prepare: (snapshot, profile, fingerprint) => withProfileMutationLock(profile, () => prepareNativeStreamingCycle(snapshot, profile, fingerprint)),
   review: scalableReview,
   executionProgress: (profile, sessionIds) => cycleExecutionProgress(profile, sessionIds),
+  calendarCheck: (profile, occurrences) => typeof cyclePreviewCalendarCheck === 'function' ? cyclePreviewCalendarCheck(profile, occurrences) : null,
   log: (event, details) => serverLog.info(event, details),
   execute: async (snapshot, profile, reviewInput, proof, assertAuthorization, accountFingerprint, executeOptions = {}) => {
     const prepared = await prepareNativeStreamingCycle(snapshot, profile, accountFingerprint);
@@ -5503,14 +5946,61 @@ const dispatchScalableCycle = createScalableCycleDispatch({
   }
 });
 
+/**
+ * 734 (live 1.0.733: the conflict with existing reservations surfaced only at write): the cycle preview reads the calendar
+ * months of the cycle (read-only) and returns the same conflict plan as the write (planCalendarConflicts: dates,
+ * reservations, first free start, options shift_start / delete_conflicting_templates / replace_reservations / cancel). Reservations of this profile's
+ * in-progress cycle are not conflicts. Unreadable calendar → status unavailable (the write still checks it again).
+ */
+async function cyclePreviewCalendarCheck(profile, occurrences) {
+  const rows = (Array.isArray(occurrences) ? occurrences : []).filter(row => typeof row?.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(row.date)).map(row => ({ sessionId: row.sessionId ?? null, date: row.date }));
+  if (!rows.length) return null;
+  try {
+    const { config } = await readProfileConfig(profile);
+    const sorted = rows.map(row => row.date).sort();
+    const nextMonth = key => { const [y, m] = key.split('-').map(Number), t = y * 12 + m; return Math.floor(t / 12) + '-' + String(t % 12 + 1).padStart(2, '0'); };
+    const months = new Map();
+    for (let month = sorted[0].slice(0, 7), i = 0; i < 8 && month <= sorted.at(-1).slice(0, 7); i++, month = nextMonth(month)) months.set(month, (await speedianceApiRequest(profile, `/app/v5/trainingCalendar/monthNew?date=${encodeURIComponent(month)}&selectedDeviceType=${config.deviceType}`))?.data);
+    if ([...months.values()].some(data => !Array.isArray(data))) return { status: 'unavailable', note: 'Kalendarz nieczytelny; zapis sprawdzi go ponownie.' };
+    // the free-start search looks up to 3 months past the cycle (missing month = no proposal, never a guess)
+    for (let month = nextMonth(sorted.at(-1).slice(0, 7)), i = 0; i < 3; i++, month = nextMonth(month)) { try { const data = (await speedianceApiRequest(profile, `/app/v5/trainingCalendar/monthNew?date=${encodeURIComponent(month)}&selectedDeviceType=${config.deviceType}`))?.data; if (Array.isArray(data)) months.set(month, data); } catch { break; } }
+    const own = typeof inProgressCycleTemplateCodes === 'function' ? [...await inProgressCycleTemplateCodes(profile).catch(() => new Set())] : [];
+    const ownSet = new Set(own);
+    const dayList = date => { const data = months.get(date.slice(0, 7)); if (!Array.isArray(data)) return undefined; return (data.find(day => day.date === date)?.trainingPlanList ?? []).filter(plan => !ownSet.has(classifyCalendarTemplateEntry(plan)?.code)); };
+    const plan = planCalendarConflicts(rows, dayList, () => null, { ownCodes: own });
+    if (!plan.conflicts.length) return { status: 'clear', checkedDates: rows.length };
+    return { status: 'conflict', ...plan, note: 'Konflikt widoczny już w podglądzie: zapytaj użytkownika klikanymi opcjami (options, w tym delete_conflicting_templates za wyraźną zgodą) przed oceną i zapisem. GM Coach nie usuwa niczego automatycznie.' };
+  } catch (error) { return { status: 'unavailable', note: 'Kalendarz nieczytelny (' + String(error?.message ?? error).slice(0, 120) + '); zapis sprawdzi go ponownie.' }; }
+}
+
 function cycleSessionPlanSchema() {
   const schema = JSON.parse(JSON.stringify(programSchema()));
   for (const key of ['profile', 'intakeAnswers', 'scheduleDate']) delete schema.properties[key];
   return { ...schema, additionalProperties: false };
 }
 const cycleSessionPlanPropertyKeys = Object.freeze(Object.keys(cycleSessionPlanSchema().properties));
+// Fields that belong to the cycle call itself, not to sessions[].plan (verified against cycleSessionPlanSchema/cyclePreviewSchema).
+const CYCLE_TOP_LEVEL_PLAN_FIELDS = Object.freeze({ profile: 'top-level profile', intakeAnswers: 'top-level intakeAnswers', scheduleDate: 'occurrences[].date' });
+// Checks every raw session plan before any account/catalog/research work and reports all unknown fields at once.
+function assertCycleSessionPlanKeys(sessions) {
+  const rows = [];
+  for (const session of Array.isArray(sessions) ? sessions : []) {
+    const plan = session?.plan;
+    if (!plan || typeof plan !== 'object' || Array.isArray(plan)) continue;
+    const unknown = Object.keys(plan).filter(key => !cycleSessionPlanPropertyKeys.includes(key));
+    if (unknown.length) rows.push({ sessionId: typeof session.sessionId === 'string' ? session.sessionId : null, unknownFields: unknown.slice(0, 20) });
+  }
+  if (!rows.length) return;
+  const fields = [...new Set(rows.flatMap(row => row.unknownFields))];
+  const moves = fields.filter(key => Object.hasOwn(CYCLE_TOP_LEVEL_PLAN_FIELDS, key)).map(key => `${key} → ${CYCLE_TOP_LEVEL_PLAN_FIELDS[key]}`);
+  throw Object.assign(new Error(`[plan_input_invalid] Unexpected raw session plan fields in ${rows.length} session(s). Remove these fields from every sessions[].plan: ${fields.join(', ')}.${moves.length ? ` Move instead (once, not per session): ${moves.join('; ')}.` : ''} Sessions: ${rows.slice(0, 20).map(row => `${row.sessionId ?? '?'}=[${row.unknownFields.join(', ')}]`).join('; ')}. Allowed plan fields: ${cycleSessionPlanPropertyKeys.join(', ')}. Checked before any account, catalog or research work.`),
+    { guardCode: 'plan_input_invalid', inputIssueCode: 'cycle_session_plan_unknown_fields', guardDetails: { inputIssues: rows.map(row => ({ code: 'cycle_session_plan_unknown_fields', sessionId: row.sessionId, unknownFields: row.unknownFields })), removeFields: fields, topLevelPlacement: Object.fromEntries(fields.filter(key => Object.hasOwn(CYCLE_TOP_LEVEL_PLAN_FIELDS, key)).map(key => [key, CYCLE_TOP_LEVEL_PLAN_FIELDS[key]])) } });
+}
 function cyclePreviewSchema() {
-  return { type: 'object', additionalProperties: false, required: ['startDate', 'totalWeeks', 'sessions', 'occurrences', 'organization'], properties: {
+  return { type: 'object', additionalProperties: false, required: ['startDate', 'totalWeeks', 'organization'], description: 'Podaj sessions+occurrences albo (702) sessionTemplates+blocks (occurrences opcjonalne przy dayOffset).', properties: {
+    ...(typeof sessionTemplatesSchema === 'object' ? { sessionTemplates: sessionTemplatesSchema, blocks: templateBlocksSchema } : {}),
+    preferenceReviews: { type: 'array', maxItems: 7, description: 'Alias cyclePreferenceReviews (702): oceny preferencji raz dla całego cyklu. Bez nich (i bez cyclePreferenceReviews) podgląd zwraca requiredPreferenceReviews dla całego cyklu jednym wywołaniem.' },
+    sharedEvidence: { type: 'array', maxItems: 12, description: 'Wspólne źródła (702) jak plan.evidence, wstawiane do każdej sesji bez własnego evidence. Każda sesja nadal przechodzi pełną bramkę: dopasowanie badania do ćwiczenia/dawki/populacji i limity cytatów.' },
     organization: { type: 'object', additionalProperties: false, required: ['blocks', 'deloadPolicy'], properties: {
       blocks: { type: 'array', minItems: 1, maxItems: 52, items: { type: 'object', additionalProperties: false, required: ['id', 'startWeek', 'endWeek', 'progression', 'rotation'], properties: { id: { type: 'string', minLength: 1, maxLength: 60 }, startWeek: { type: 'integer', minimum: 1, maximum: 52 }, endWeek: { type: 'integer', minimum: 1, maximum: 52 }, progression: { type: 'string', minLength: 1, maxLength: 1500 }, rotation: { type: 'string', minLength: 1, maxLength: 1500 }, unchangedDoseReason: { type: 'string', minLength: 1, maxLength: 1500 }, progressionOverrideUserAuthorized: { type: 'boolean' }, progressionLevers: { type: 'array', minItems: 1, maxItems: 10, uniqueItems: true, items: { type: 'string', enum: ['reps', 'sets', 'rir', 'mode', 'rest', 'exercise-variant', 'set-scheme', 'density', 'load-customize', 'duration'] } }, setSchemes: { type: 'array', minItems: 1, maxItems: 9, uniqueItems: true, items: { type: 'string', enum: ['straight', 'ascending-reps', 'descending-reps', 'pyramid', 'top-set-backoff', 'drop-set', 'reverse-drop-set', 'rest-pause-cluster', 'varied-set-count'] } }, exerciseRotation: { type: 'object', additionalProperties: false, required: ['anchors', 'accessories', 'reason'], properties: { anchors: { type: 'string', enum: ['kept', 'rotated'] }, accessories: { type: 'string', enum: ['kept', 'rotated'] }, reason: { type: 'string', minLength: 1, maxLength: 1000 } } }, sectionRotation: { type: 'object', additionalProperties: false, required: ['warmup', 'stretching', 'reason'], properties: { warmup: { type: 'string', enum: ['rotated', 'kept'] }, stretching: { type: 'string', enum: ['rotated', 'kept'] }, reason: { type: 'string', minLength: 1, maxLength: 1000 } } } } } },
       userCustomAuthorized: { type: 'boolean' }, customStructureReason: { type: 'string', minLength: 1, maxLength: 1500 },
@@ -5524,8 +6014,8 @@ function cyclePreviewSchema() {
     totalWeeks: trainingCyclePrescriptionSchema.properties.totalWeeks,
     claimedWeeklySessionCounts: trainingCyclePrescriptionSchema.properties.claimedWeeklySessionCounts,
     deload: trainingCyclePrescriptionSchema.properties.deload,
-    sessions: { type: 'array', minItems: 1, maxItems: 364, items: { type: 'object', additionalProperties: false, required: ['sessionId', 'plan'], properties: { sessionId: { type: 'string', pattern: '^[A-Za-z0-9._-]{1,128}$' }, plan: cycleSessionPlanSchema() } } },
-    sharedDecisionEvidence: { type: 'array', maxItems: 1575, description: 'Identyczne decyzje naukowe dla jawnych par sessionId+target; każda para jest rozwijana do własnej sesji przed walidacją naukową. Nie obejmuje domyślnie żadnego dnia ani sesji.', items: { ...(() => { const item = structuredClone(programSchema().properties.decisionEvidence.items); item.required = item.required.map(key => key === 'target' ? 'targets' : key); delete item.properties.target; item.properties.targets = { type: 'array', minItems: 2, maxItems: 364, uniqueItems: true, items: { type: 'object', additionalProperties: false, required: ['sessionId', 'target'], properties: { sessionId: { type: 'string', pattern: '^[A-Za-z0-9._-]{1,128}$' }, target: { type: 'string', pattern: '^(plan|exercise:[1-9][0-9]*|set:[1-9][0-9]*:[1-9][0-9]*|warmup:[1-9][0-9]*|stretch:[1-9][0-9]*)$' } } } }; item.additionalProperties = false; return item; })() } },
+    sessions: { type: 'array', minItems: 1, maxItems: 364, items: { type: 'object', additionalProperties: false, required: ['sessionId'], properties: { programPreviewId: { type: 'string', pattern: '^[a-f0-9]{48}$', description: 'Zamiast plan: previewId udanego speediance_preview_program tego samego profilu (48 h, ta sama sesja). Serwer wstawia zapisany plan i sprawdza go od nowa jak pełny plan. Podaj plan albo programPreviewId, nie oba.' }, sessionId: { type: 'string', pattern: '^[A-Za-z0-9._-]{1,128}$' }, plan: cycleSessionPlanSchema() } } },
+    sharedDecisionEvidence: { type: 'array', maxItems: 1575, description: 'Decyzje naukowe wspólne dla wielu sesji (703). targets: pary sessionId+target; sessionId = "<templateId>.<blockId>", "*.<blockId>" (wszystkie sesje bloku) albo "*" (wszystkie sesje); target = plan, dokładny cel albo wildcard exercise:* / set:* / warmup:* / stretch:* — serwer rozwija wildcard do każdego celu tej kategorii w każdej rozwiniętej sesji i sam wylicza value/reviewedValue (przy wildcardzie pomiń value i reviewedValue). Jedna ocena źródła na kategorię+blok; bramka sprawdza każdy rozwinięty cel osobno (źródło, cytaty, limity słów, dopasowanie). Wildcard obejmuje cele, których requiredStatus = status decyzji (np. osobny wildcard not_applicable dla serii cardio).', items: { ...(() => { const item = structuredClone(programSchema().properties.decisionEvidence.items); item.required = item.required.map(key => key === 'target' ? 'targets' : key).filter(key => key !== 'value'); delete item.properties.target; if (item.properties.sourceAssessments?.items?.required) item.properties.sourceAssessments.items.required = item.properties.sourceAssessments.items.required.filter(key => key !== 'reviewedValue'); item.properties.targets = { type: 'array', minItems: 1, maxItems: 364, uniqueItems: true, items: { type: 'object', additionalProperties: false, required: ['sessionId', 'target'], properties: { sessionId: { type: 'string', pattern: '^(\\*|(\\*\\.)?[A-Za-z0-9._-]{1,128})$' }, target: { type: 'string', pattern: '^(plan|exercise:[1-9][0-9]*|set:[1-9][0-9]*:[1-9][0-9]*|warmup:[1-9][0-9]*|stretch:[1-9][0-9]*|exercise:\\*|set:\\*|warmup:\\*|stretch:\\*)$' } } } }; item.additionalProperties = false; return item; })() } },
     occurrences: { type: 'array', minItems: 1, maxItems: 364, items: { type: 'object', additionalProperties: false, required: ['occurrenceId', 'date', 'sessionId'], properties: {
       occurrenceId: { type: 'string', pattern: '^[A-Za-z0-9._-]{1,128}$' }, sessionId: { type: 'string', pattern: '^[A-Za-z0-9._-]{1,128}$' }, date: trainingCyclePrescriptionSchema.properties.startDate
     } } }
@@ -5546,7 +6036,76 @@ function cycleJsonClone(value, maxBytes = 8_000_000) {
 function cycleExactKeys(value, allowed, label) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`Unexpected ${label} fields. Expected an object.`);
   const unknown = Object.keys(value).filter(key => !allowed.includes(key));
-  if (unknown.length) throw new Error(`Unexpected ${label} fields. Unknown: ${unknown.slice(0, 10).join(', ')}. Allowed: ${allowed.join(', ')}. Remove or rename the unknown fields and resend the same batch with a new batchId.`);
+  if (unknown.length) {
+    const placement = Object.fromEntries(unknown.slice(0, 10).map(key => [key, typeof cycleFieldPlacementHint === 'function' ? cycleFieldPlacementHint(label, key) : null]).filter(([, hint]) => hint));
+    const hints = Object.entries(placement).map(([key, hint]) => `${key} → ${hint}`);
+    throw Object.assign(new Error(`Unexpected ${label} fields. Unknown: ${unknown.slice(0, 10).join(', ')}. Allowed: ${allowed.join(', ')}.${hints.length ? ` Where it belongs: ${hints.join('; ')}.` : ''} Remove or rename the unknown fields and resend the same batch with a new batchId.`),
+      { guardCode: 'plan_input_invalid', inputIssueCode: 'cycle_unknown_field', guardDetails: { inputIssues: [{ code: 'cycle_unknown_field', label, unknownFields: unknown.slice(0, 10), allowed: [...allowed], placement }], inputIssueCount: 1 } });
+  }
+}
+function cycleFieldPlacementHint(label, key) {
+  // Plain-language placement for fields commonly put in the wrong cycle object; advisory only, never rewrites input.
+  const k = String(key).toLowerCase();
+  if (['goal', 'goals', 'traininggoal', 'maingoal'].includes(k)) return label === 'cycle block' ? 'cel treningowy należy do top-level intakeAnswers (nie do bloku); w bloku opisz go w progression lub rotation' : 'cel treningowy należy do top-level intakeAnswers';
+  if (label !== 'cycle block') return null;
+  if (['name', 'title', 'label'].includes(k)) return 'id (krótki unikalny identyfikator bloku)';
+  if (['weeks', 'week', 'start', 'end'].includes(k)) return 'startWeek i endWeek (liczby całkowite)';
+  if (['deload', 'deloadweek'].includes(k)) return 'organization.deloadPolicy';
+  if (['sessions', 'exercises', 'plan', 'days', 'occurrences'].includes(k)) return 'top-level sessions[] / occurrences[]; blok opisuje tylko progresję i rotację';
+  return null;
+}
+const CYCLE_PREVIEW_BASE_TIMEOUT_MS = 120_000, CYCLE_PREVIEW_PER_SESSION_TIMEOUT_MS = 45_000, CYCLE_PREVIEW_MAX_TIMEOUT_MS = 48 * 60 * 60_000; // Overall bound for the read-only cycle preview only; never used around write/execute paths.
+function cyclePreviewTimeoutMs(sessionCount) {
+  const override = Number(process.env.GM_COACH_CYCLE_PREVIEW_TIMEOUT_MS);
+  if (Number.isSafeInteger(override) && override >= 1_000 && override <= CYCLE_PREVIEW_MAX_TIMEOUT_MS) return override;
+  return CYCLE_PREVIEW_MAX_TIMEOUT_MS; // Effective limit is the 48 h maximum (base and per-session terms are retained only for the fixture-compatible constants line).
+}
+// Read-only preview resumability: completed per-session preparation (science/research validation, catalog/metadata reads,
+// payload preparation) keyed by the exact session plan plus account/profile/intake context. Bounded TTL and size; used
+// only by the read-only preview. Write-time revalidation never reads it, so every fresh write-time check still runs.
+const CYCLE_PREVIEW_SESSION_CACHE_TTL_MS = 48 * 60 * 60_000, CYCLE_PREVIEW_SESSION_CACHE_MAX = 400;
+const cyclePreviewSessionCache = new Map();
+function cyclePreviewSessionCacheGet(key, now = Date.now()) {
+  for (const [old, entry] of cyclePreviewSessionCache) if (entry.expiresAt <= now) cyclePreviewSessionCache.delete(old);
+  const entry = cyclePreviewSessionCache.get(key);
+  return entry && entry.expiresAt > now ? entry.value : null;
+}
+function cyclePreviewSessionCacheSet(key, value, now = Date.now()) {
+  cyclePreviewSessionCache.delete(key);
+  cyclePreviewSessionCache.set(key, { value, expiresAt: now + CYCLE_PREVIEW_SESSION_CACHE_TTL_MS });
+  while (cyclePreviewSessionCache.size > CYCLE_PREVIEW_SESSION_CACHE_MAX) cyclePreviewSessionCache.delete(cyclePreviewSessionCache.keys().next().value);
+}
+function boundCyclePreviewPreparation(promise, sessionCount, timeoutMs = cyclePreviewTimeoutMs(sessionCount), progress = null) {
+  let timer;
+  const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error(`[cycle_preview_timeout] Przygotowanie podglądu cyklu przekroczyło ${Math.round(timeoutMs / 1000)} s i zostało przerwane bez zapisu i bez previewId.${progress ? ` Gotowe sesje: ${progress.ready}/${sessionCount}; przygotowanie trwa dalej w tle, a ponowienie tego samego wywołania z tym samym planem wykorzysta gotowe sesje i dokończy resztę (pamięć podręczna 30 min, tylko dla identycznego planu, konta i profilu).` : ''} Nic nie wysłano do konta. Napraw: popraw wcześniejsze błędy danych, zmniejsz liczbę różnych sesji (powtarzaj sessionId w occurrences) albo użyj ścieżki szkicu (speediance_begin_training_cycle_draft → upload → finalize → prepare), potem powtórz.`), { guardCode: 'cycle_preview_timeout', code: 'cycle_preview_timeout', guardDetails: { timeoutMs, sessionCount } })), timeoutMs); timer.unref?.(); });
+  promise.catch(() => {});
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+function rememberProgramPreviewSessionPlan(previewId, profile, fingerprint, args) {
+  const now = Date.now();
+  for (const [key, entry] of programPreviewSessionPlans) if (entry.expiresAt <= now) programPreviewSessionPlans.delete(key);
+  while (programPreviewSessionPlans.size >= CYCLE_PREVIEW_SESSION_CACHE_MAX) programPreviewSessionPlans.delete(programPreviewSessionPlans.keys().next().value);
+  const plan = {};
+  for (const key of cycleSessionPlanPropertyKeys) if (Object.hasOwn(args, key)) plan[key] = args[key];
+  programPreviewSessionPlans.set(previewId, { profile, fingerprint, plan: JSON.parse(JSON.stringify(plan)), expiresAt: now + CYCLE_PREVIEW_SESSION_CACHE_TTL_MS });
+}
+async function resolveCycleSessionPreviewRefs(args) {
+  if (!Array.isArray(args?.sessions) || !args.sessions.some(session => session && typeof session === 'object' && Object.hasOwn(session, 'programPreviewId'))) return args;
+  const profile = await resolveProfile(args.profile);
+  const { config, password } = await readProfileConfig(profile);
+  const fingerprint = profileConfigFingerprint(config, password);
+  const issues = [], now = Date.now();
+  const sessions = args.sessions.map((session, index) => {
+    if (!session || typeof session !== 'object' || !Object.hasOwn(session, 'programPreviewId')) return session;
+    const { programPreviewId, ...rest } = session;
+    const entry = programPreviewSessionPlans.get(programPreviewId);
+    const problem = Object.hasOwn(rest, 'plan') ? 'plan_and_programPreviewId' : !entry || entry.expiresAt <= now ? 'unknown_or_expired' : entry.profile !== profile || entry.fingerprint !== fingerprint ? 'other_profile_or_account' : null;
+    if (problem) { issues.push({ code: 'cycle_session_preview_ref_invalid', index, sessionId: session.sessionId ?? null, programPreviewId: programPreviewId ?? null, problem }); return session; }
+    return { ...rest, plan: JSON.parse(JSON.stringify(entry.plan)) };
+  });
+  if (issues.length) throw Object.assign(new Error(`Niepoprawne odwołania programPreviewId w sessions: ${issues.map(issue => `${issue.sessionId}=${issue.problem}`).join(', ')}. Odwołanie działa tylko do previewId udanego speediance_preview_program tego samego profilu i konta w tym procesie serwera przez 48 h (po restarcie pluginu wygasa); podaj plan albo programPreviewId, nie oba. Dla pozostałych sesji wyślij pełny plan.`),
+    { guardCode: 'plan_input_invalid', inputIssueCode: 'cycle_session_preview_ref_invalid', guardDetails: { inputIssues: issues.slice(0, 52), inputIssueCount: issues.length } });
+  return { ...args, sessions };
 }
 function cycleHash(value) { return createHash('sha256').update(JSON.stringify(value)).digest('hex'); }
 function validateCyclePreviewInput(args) {
@@ -5556,21 +6115,34 @@ function validateCyclePreviewInput(args) {
     if (!Array.isArray(input.cyclePreferenceReviews)) throw new Error('Invalid cycle preference reviews.');
     input.cyclePreferenceReviews = normalizeCyclePreferenceReviews(input.cyclePreferenceReviews);
   }
-  if (!Array.isArray(input.sessions) || !input.sessions.length || input.sessions.length > 364 || !Array.isArray(input.occurrences) || !input.occurrences.length || input.occurrences.length > 364) throw new Error('Cycle session/occurrence limit exceeded.');
-  if (input.sessions.length > input.occurrences.length) throw new Error('Cycle definitions exceed dated occurrences.');
+  if (!Array.isArray(input.sessions) || !input.sessions.length || input.sessions.length > 364 || !Array.isArray(input.occurrences) || !input.occurrences.length || input.occurrences.length > 364) throw Object.assign(new Error(`Cycle session/occurrence limit exceeded. sessions=${Array.isArray(input.sessions) ? input.sessions.length : 'brak listy'}, occurrences=${Array.isArray(input.occurrences) ? input.occurrences.length : 'brak listy'}; obie listy muszą mieć 1–364 pozycji.`), { guardCode: 'plan_input_invalid', inputIssueCode: 'cycle_limits_invalid', guardDetails: { inputIssues: [{ code: 'cycle_limits_invalid' }], inputIssueCount: 1 } });
+  if (input.sessions.length > input.occurrences.length) throw Object.assign(new Error(`Cycle definitions exceed dated occurrences. sessions=${input.sessions.length} > occurrences=${input.occurrences.length}; każda sesja musi wystąpić co najmniej raz w occurrences.`), { guardCode: 'plan_input_invalid', inputIssueCode: 'cycle_limits_invalid', guardDetails: { inputIssues: [{ code: 'cycle_limits_invalid' }], inputIssueCount: 1 } });
+  assertCycleSessionPlanKeys(input.sessions);
   const ids = new Set(), referenced = new Set();
   for (const session of input.sessions) {
     cycleExactKeys(session, ['sessionId', 'plan'], 'session');
-    if (!/^[A-Za-z0-9._-]{1,128}$/.test(session.sessionId ?? '') || ids.has(session.sessionId)) throw new Error('Invalid or duplicate cycle sessionId.');
+    if (!/^[A-Za-z0-9._-]{1,128}$/.test(session.sessionId ?? '') || ids.has(session.sessionId)) throw Object.assign(new Error(`Invalid or duplicate cycle sessionId: ${JSON.stringify(session.sessionId ?? null)} (${ids.has(session.sessionId) ? 'powtórzony w sessions' : 'dozwolone 1–128 znaków A-Z a-z 0-9 . _ -'}).`), { guardCode: 'plan_input_invalid', inputIssueCode: 'cycle_session_id_invalid', guardDetails: { inputIssues: [{ code: 'cycle_session_id_invalid', sessionId: session.sessionId ?? null }], inputIssueCount: 1 } });
     ids.add(session.sessionId);
     cycleExactKeys(session.plan, cycleSessionPlanPropertyKeys, 'raw session plan');
   }
-  for (const row of input.occurrences) {
+  const occurrenceIssues = [];
+  for (const [index, row] of input.occurrences.entries()) {
     cycleExactKeys(row, ['occurrenceId', 'date', 'sessionId'], 'occurrence');
-    if (!/^[A-Za-z0-9._-]{1,128}$/.test(row.occurrenceId ?? '') || !ids.has(row.sessionId)) throw new Error('Invalid occurrence or unreferenced session.');
-    referenced.add(row.sessionId);
+    const idValid = /^[A-Za-z0-9._-]{1,128}$/.test(row.occurrenceId ?? ''), sessionKnown = ids.has(row.sessionId);
+    if (!idValid || !sessionKnown) occurrenceIssues.push({ code: 'cycle_occurrence_invalid', index, occurrenceId: row.occurrenceId ?? null, sessionId: row.sessionId ?? null, problem: !idValid ? 'occurrenceId_format' : 'sessionId_not_in_sessions' });
+    else referenced.add(row.sessionId);
   }
-  if (referenced.size !== ids.size) throw new Error('Every cycle session must occur in the dated prescription.');
+  if (occurrenceIssues.length) {
+    const missingSessionIds = [...new Set(occurrenceIssues.filter(issue => issue.problem === 'sessionId_not_in_sessions').map(issue => issue.sessionId))];
+    const badIds = occurrenceIssues.filter(issue => issue.problem === 'occurrenceId_format').map(issue => issue.occurrenceId);
+    throw Object.assign(new Error(`Invalid occurrence or unreferenced session. ${missingSessionIds.length ? `occurrences wskazują sessionId bez definicji w sessions: ${missingSessionIds.slice(0, 40).join(', ')}; zdefiniowane w sessions: ${[...ids].slice(0, 40).join(', ')}. Każdy sessionId użyty w occurrences musi mieć pełny plan w sessions tego samego wywołania (podgląd cyklu nie korzysta z sesji z wcześniejszych wywołań). ` : ''}${badIds.length ? `Niepoprawne occurrenceId (dozwolone 1–128 znaków A-Z a-z 0-9 . _ -): ${badIds.slice(0, 20).map(id => JSON.stringify(id)).join(', ')}. ` : ''}Popraw wszystkie pozycje naraz i powtórz.`),
+      { guardCode: 'plan_input_invalid', inputIssueCode: 'cycle_occurrence_invalid', guardDetails: { inputIssues: occurrenceIssues.slice(0, 52), inputIssueCount: occurrenceIssues.length, missingSessionIds, definedSessionIds: [...ids], nextAction: missingSessionIds.length ? `Brakujące sesje: ${missingSessionIds.slice(0, 40).join(', ')}. Podaj plan, programPreviewId albo sessionTemplates dla wszystkich sesji w jednym wywołaniu.` : 'Popraw occurrenceId wszystkich pozycji naraz.' } });
+  }
+  if (referenced.size !== ids.size) {
+    const unreferencedSessionIds = [...ids].filter(id => !referenced.has(id));
+    throw Object.assign(new Error(`Every cycle session must occur in the dated prescription. Sesje bez żadnego wystąpienia w occurrences: ${unreferencedSessionIds.slice(0, 40).join(', ')}. Dodaj je do occurrences albo usuń z sessions.`),
+      { guardCode: 'plan_input_invalid', inputIssueCode: 'cycle_session_unreferenced', guardDetails: { inputIssues: unreferencedSessionIds.slice(0, 52).map(sessionId => ({ code: 'cycle_session_unreferenced', sessionId })), inputIssueCount: unreferencedSessionIds.length } });
+  }
   if (input.sharedDecisionEvidence !== undefined) {
     input.sessions = expandSharedCycleDecisionEvidence(input.sessions, input.sharedDecisionEvidence);
     delete input.sharedDecisionEvidence;
@@ -5578,7 +6150,7 @@ function validateCyclePreviewInput(args) {
   }
   if (input.deload !== undefined) {
     cycleExactKeys(input.deload, ['week', 'baselineWeek'], 'deload');
-    if (!Number.isSafeInteger(input.deload.week) || !Number.isSafeInteger(input.deload.baselineWeek) || input.deload.baselineWeek < 1 || input.deload.week <= input.deload.baselineWeek || input.deload.week > input.totalWeeks) throw new Error('Invalid cycle deload weeks.');
+    if (!Number.isSafeInteger(input.deload.week) || !Number.isSafeInteger(input.deload.baselineWeek) || input.deload.baselineWeek < 1 || input.deload.week <= input.deload.baselineWeek || input.deload.week > input.totalWeeks) throw Object.assign(new Error(`Invalid cycle deload weeks. deload=${JSON.stringify(input.deload)}, totalWeeks=${input.totalWeeks}; wymagane liczby całkowite 1 ≤ baselineWeek < week ≤ totalWeeks.`), { guardCode: 'plan_input_invalid', inputIssueCode: 'cycle_deload_invalid', guardDetails: { inputIssues: [{ code: 'cycle_deload_invalid' }], inputIssueCount: 1 } });
   }
   // Validate calendar boundaries, duplicates and claimed counts before any account read.
   const calendarOnlyPlan = { name: 'calendar-validation', exercises: [{ id: 1, loadType: 'bodyweight', sets: [{ unit: 'reps', reps: 1, mode: 1, rest: 0 }] }] };
@@ -5618,10 +6190,29 @@ function validateCycleOrganization(input, facts, deloadAssessmentContext) {
   if (!Array.isArray(organization.blocks) || !organization.blocks.length || organization.blocks.length > 52) throw new Error('Cycle organization requires bounded blocks.');
   const text = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 1500;
   const covered = new Map(), ids = new Set();
+  const blockIssues = [];
+  let firstBlockError = null;
+  organization.blocks.forEach((block, blockIndex) => {
+    try { cycleExactKeys(block, ['id', 'startWeek', 'endWeek', 'progression', 'rotation', 'unchangedDoseReason', 'progressionOverrideUserAuthorized', 'progressionLevers', 'setSchemes', 'exerciseRotation', 'sectionRotation'], 'cycle block'); }
+    catch (error) { firstBlockError ??= error; for (const issue of error?.guardDetails?.inputIssues ?? [{ code: 'cycle_unknown_field', label: 'cycle block', message: String(error?.message ?? error) }]) blockIssues.push({ ...issue, blockIndex, blockId: typeof block?.id === 'string' ? block.id : null }); if (!block || typeof block !== 'object' || Array.isArray(block)) return; }
+    if ((Object.hasOwn(block, 'unchangedDoseReason') || Object.hasOwn(block, 'progressionOverrideUserAuthorized')) && (block.progressionOverrideUserAuthorized !== true || !text(block.unchangedDoseReason))) { const error = new Error('Progression override requires progressionOverrideUserAuthorized=true paired with a valid unchangedDoseReason.'); firstBlockError ??= error; blockIssues.push({ code: 'cycle_block_invalid', blockIndex, blockId: typeof block.id === 'string' ? block.id : null, fields: ['progressionOverrideUserAuthorized', 'unchangedDoseReason'], fix: 'progressionOverrideUserAuthorized=true razem z niepustym unchangedDoseReason albo usuń oba pola' }); }
+    const fields = [];
+    if (!text(block.id) || block.id.length > 60) fields.push({ field: 'id', fix: 'niepusty tekst do 60 znaków' });
+    else if (ids.has(block.id) || organization.blocks.slice(0, blockIndex).some(other => other?.id === block.id)) fields.push({ field: 'id', fix: 'unikalny id bloku' });
+    if (!text(block.progression)) fields.push({ field: 'progression', fix: 'opis progresji bloku (tekst do 1500 znaków)' });
+    if (!text(block.rotation)) fields.push({ field: 'rotation', fix: 'opis rotacji ćwiczeń bloku (tekst do 1500 znaków)' });
+    if (!Number.isSafeInteger(block.startWeek) || block.startWeek < 1) fields.push({ field: 'startWeek', fix: 'liczba całkowita ≥ 1 (zamiast weeks:[a,b] podaj startWeek=a)' });
+    if (!Number.isSafeInteger(block.endWeek) || block.endWeek > input.totalWeeks || (Number.isSafeInteger(block.startWeek) && block.endWeek < block.startWeek)) fields.push({ field: 'endWeek', fix: `liczba całkowita od startWeek do totalWeeks=${input.totalWeeks} (zamiast weeks:[a,b] podaj endWeek=b)` });
+    if (fields.length) { firstBlockError ??= new Error('Invalid cycle block or missing progression/rotation criteria.'); blockIssues.push({ code: 'cycle_block_invalid', blockIndex, blockId: typeof block.id === 'string' ? block.id : null, fields: fields.map(item => item.field), fixes: fields }); }
+    if (text(block.id)) ids.add(block.id);
+  });
+  if (blockIssues.length) {
+    const summary = blockIssues.slice(0, 20).map(issue => `blok ${issue.blockIndex + 1}${issue.blockId ? ` (${issue.blockId})` : ''}: ${issue.code === 'cycle_block_invalid' ? 'pola ' + issue.fields.join(', ') : 'nieznane pola ' + (issue.unknownFields ?? []).join(', ')}`).join('; ');
+    throw Object.assign(new Error(`${firstBlockError?.message ?? 'Invalid cycle block or missing progression/rotation criteria.'} Wszystkie problemy bloków (${blockIssues.length}): ${summary}. Popraw wszystkie naraz i powtórz to samo wywołanie.`),
+      { guardCode: 'plan_input_invalid', inputIssueCode: blockIssues[0].code, guardDetails: { inputIssues: blockIssues.slice(0, 52), inputIssueCount: blockIssues.length } });
+  }
+  ids.clear();
   for (const block of organization.blocks) {
-    cycleExactKeys(block, ['id', 'startWeek', 'endWeek', 'progression', 'rotation', 'unchangedDoseReason', 'progressionOverrideUserAuthorized', 'progressionLevers', 'setSchemes', 'exerciseRotation', 'sectionRotation'], 'cycle block');
-    if ((Object.hasOwn(block, 'unchangedDoseReason') || Object.hasOwn(block, 'progressionOverrideUserAuthorized')) && (block.progressionOverrideUserAuthorized !== true || !text(block.unchangedDoseReason))) throw new Error('Progression override requires progressionOverrideUserAuthorized=true paired with a valid unchangedDoseReason.');
-    if (!text(block.id) || block.id.length > 60 || ids.has(block.id) || !text(block.progression) || !text(block.rotation) || !Number.isSafeInteger(block.startWeek) || !Number.isSafeInteger(block.endWeek) || block.startWeek < 1 || block.endWeek < block.startWeek || block.endWeek > input.totalWeeks) throw new Error('Invalid cycle block or missing progression/rotation criteria.');
     ids.add(block.id);
     for (let week = block.startWeek; week <= block.endWeek; week++) { if (covered.has(week)) throw new Error('Overlapping cycle blocks.'); covered.set(week, block.id); }
   }
@@ -5629,7 +6220,7 @@ function validateCycleOrganization(input, facts, deloadAssessmentContext) {
   if (organization.userCustomAuthorized !== undefined && typeof organization.userCustomAuthorized !== 'boolean') throw new Error('Invalid custom structure authorization.');
   if (organization.userCustomAuthorized === true && !text(organization.customStructureReason)) throw new Error('User-authorized custom structure requires a reason.');
   const expectedBlocks = Array.from({ length: Math.ceil(input.totalWeeks / 2) }, (_, index) => [index * 2 + 1, Math.min(index * 2 + 2, input.totalWeeks)]);
-  if (organization.userCustomAuthorized !== true && JSON.stringify(organization.blocks.map(block => [block.startWeek, block.endWeek]).sort((a,b) => a[0]-b[0])) !== JSON.stringify(expectedBlocks)) throw new Error('Default cycle requires two-week blocks with an explicit final one-week residual when odd.');
+  if (organization.userCustomAuthorized !== true && JSON.stringify(organization.blocks.map(block => [block.startWeek, block.endWeek]).sort((a,b) => a[0]-b[0])) !== JSON.stringify(expectedBlocks)) throw Object.assign(new Error(`Default cycle requires two-week blocks with an explicit final one-week residual when odd. Oczekiwane organization.blocks (startWeek–endWeek): ${expectedBlocks.map(([a, b]) => a + '–' + b).join(', ')}; deload mieści się w ostatnim bloku. Inna struktura tylko za jawną zgodą użytkownika (userCustomAuthorized=true + customStructureReason).`), { guardCode: 'plan_input_invalid', inputIssueCode: 'cycle_organization_invalid', guardDetails: { inputIssues: [{ code: 'cycle_organization_invalid', problem: 'default_two_week_blocks_required', expectedBlocks: expectedBlocks.map(([startWeek, endWeek]) => ({ startWeek, endWeek })) }] } });
   const rests = new Map();
   if (organization.restWeeks !== undefined && (!Array.isArray(organization.restWeeks) || organization.restWeeks.length > 52)) throw new Error('Invalid rest weeks.');
   for (const rest of organization.restWeeks ?? []) {
@@ -5679,6 +6270,10 @@ function validateCycleScheduleAlignment(input, facts, profileData) {
     }
   }
   if (!Number.isSafeInteger(profileData.sessionsPerWeek)) throw new Error('Cycle schedule requires the validated intake session frequency.');
+  // 734 (live 1.0.733: a 2-session pre-holiday bridge blocked by cycle_intake_conflict): a whole cycle of ≤1 week is a short
+  // bridge block whose dates the user chose explicitly; a different session count there is a warning, not a block.
+  const shortBridge = Number.isSafeInteger(input.totalWeeks) && input.totalWeeks <= 1;
+  const bridgeWarnings = [];
   const names = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
   const preferred = profileData.preferredWeekdaysStatus === 'specific' || !profileData.preferredWeekdaysStatus ? profileData.preferredWeekdays : undefined;
   const weeks = facts.weeks.map(week => {
@@ -5688,11 +6283,13 @@ function validateCycleScheduleAlignment(input, facts, profileData) {
     if (week.sessionCount !== profileData.sessionsPerWeek) mismatches.push('frequency');
     const restReason = week.sessionCount === 0 ? input.organization.restWeeks?.find(rest => rest.week === week.week)?.reason : undefined;
     if (restReason && !authorized.has(`${week.week}:frequency`)) authorized.set(`${week.week}:frequency`, restReason);
+    const bridged = shortBridge && mismatches.includes('frequency') && !authorized.has(`${week.week}:frequency`);
+    if (bridged) { authorized.set(`${week.week}:frequency`, `krótki blok pomostowy (≤1 tydzień): ${week.sessionCount} sesji zamiast ${profileData.sessionsPerWeek} z wywiadu`); bridgeWarnings.push({ code: 'short_bridge_frequency', week: week.week, sessionCount: week.sessionCount, expectedSessionsPerWeek: profileData.sessionsPerWeek, note: 'Ostrzeżenie, nie blokada: potwierdź z użytkownikiem liczbę sesji pomostu w podglądzie.' }); }
     if (preferred?.length && weekdays.some(day => !preferred.includes(day))) mismatches.push('weekdays');
-    for (const dimension of mismatches) if (!authorized.has(`${week.week}:${dimension}`)) (typeof guardBlock === 'function' ? guardBlock : (code, message) => { throw Object.assign(new Error(message), { guardCode: code }); })('cycle_intake_conflict', `Cycle week ${week.week} conflicts with intake ${dimension}; explicit schedule exception required, including rest/deload shifts.`);
-    return { week: week.week, sessionCount: week.sessionCount, dates, weekdays, mismatches, exceptions: mismatches.map(dimension => ({ dimension, reason: authorized.get(`${week.week}:${dimension}`), ...(dimension === 'frequency' && restReason && !exceptions.some(exception => exception.weeks.includes(week.week) && exception.dimensions.includes(dimension)) ? { source: 'declared-rest-week', authorization: 'requires-exact-cycle-user-approval' } : { source: 'explicit-schedule-exception', userAuthorized: true }) })) };
+    for (const dimension of mismatches) if (!authorized.has(`${week.week}:${dimension}`)) (typeof guardBlock === 'function' ? guardBlock : (code, message) => { throw Object.assign(new Error(message), { guardCode: code }); })('cycle_intake_conflict', `Cycle week ${week.week} conflicts with intake ${dimension}; explicit schedule exception required, including rest/deload shifts. Jeśli użytkownik wyraźnie chce mniej dni lub inne dni w tym tygodniu, dodaj organization.scheduleExceptions: [{weeks:[${week.week}], dimensions:["${dimension}"], reason:"<słowa użytkownika>", userAuthorized:true}] (bez userOverride); sesję w święto można pominąć wariantem skip:<sesja>:<data> w acceptSuggestions.`);
+    return { week: week.week, sessionCount: week.sessionCount, dates, weekdays, mismatches, exceptions: mismatches.map(dimension => ({ dimension, reason: authorized.get(`${week.week}:${dimension}`), ...(dimension === 'frequency' && bridged ? { source: 'short-bridge-block', warning: true } : dimension === 'frequency' && restReason && !exceptions.some(exception => exception.weeks.includes(week.week) && exception.dimensions.includes(dimension)) ? { source: 'declared-rest-week', authorization: 'requires-exact-cycle-user-approval' } : { source: 'explicit-schedule-exception', userAuthorized: true }) })) };
   });
-  return { expectedSessionsPerWeek: profileData.sessionsPerWeek, weekdayStatus: profileData.preferredWeekdaysStatus ?? (preferred?.length ? 'specific' : 'unknown'), ...(preferred?.length ? { preferredWeekdays: preferred } : {}), weeks, declaredExceptions: cycleJsonClone(exceptions), scientificApproval: false };
+  return { expectedSessionsPerWeek: profileData.sessionsPerWeek, weekdayStatus: profileData.preferredWeekdaysStatus ?? (preferred?.length ? 'specific' : 'unknown'), ...(preferred?.length ? { preferredWeekdays: preferred } : {}), weeks, declaredExceptions: cycleJsonClone(exceptions), ...(bridgeWarnings.length ? { warnings: bridgeWarnings } : {}), scientificApproval: false };
 }
 function validateCycleExecutableChanges(input, facts, chargeComparison) {
   const blocks = [...input.organization.blocks].sort((a,b) => a.startWeek-b.startWeek);
@@ -5734,19 +6331,8 @@ function validateCycleExecutableChanges(input, facts, chargeComparison) {
           continue;
         }
         if (exercise.status !== 'local-prescription-comparison') continue;
-        const found = new Set();
-        if (exercise.deltaLocalPrescribedSets > 0) found.add('sets');
-        const deltas = [];
-        for (const set of exercise.sets) {
-          if (set.status !== 'comparable-local-prescription') continue;
-          deltas.push(set.deltaAmount);
-          if (set.deltaAmount > 0) found.add(set.unit === 'reps' ? 'reps' : 'duration');
-          if (set.rir?.status === 'known' && set.rir.delta < 0) found.add('rir');
-          if (set.mode && set.mode.from !== set.mode.to) found.add('mode');
-          if (set.deltaRestSeconds < 0) found.add('density');
-          if (set.load?.delta > 0 || set.level && set.level.to > set.level.from || set.targetIntensity && set.targetIntensity.to > set.targetIntensity.from) found.add('load');
-        }
-        if (new Set(deltas).size > 1 || exercise.deltaLocalPrescribedSets !== 0 && exercise.sets.some(set => set.status === 'unmatched')) found.add('set-scheme');
+        // 713: one shared lever definition (training-cycle-prescription.mjs) for this gate and the build_cycle precheck.
+        const found = prescriptionProgressionLevers(exercise);
         for (const lever of found) levers.add(lever);
         compared.push(exercise.catalogId + (found.size ? ':' + [...found].join('+') : ':no-change'));
       }
@@ -5848,7 +6434,29 @@ function validateCycleExecutableChanges(input, facts, chargeComparison) {
       doseInterpretation: 'Mechanical guard verifies main-work reduction only. Separate section counts expose increased warmup/stretching for individual recovery_deload science assessment; they neither authorize whole-session unloading claims nor establish physiological stress. No fixed percentage or optimal dose is inferred.',
       physiologicalDeloadConfirmed: false, comparison };
   }
-  return { transitions, deloadComparison, physiologicalProgressionConfirmed: false };
+  // 699: a cycle of at least three weeks must not repeat an identical working dose week to week outside the deload.
+  const progressionDeloadWeek = input.organization.deloadPolicy.strategy === 'scheduled' ? input.deload?.week : null;
+  const progressionWorkingWeeks = facts.weeks.filter(week => week.sessionCount > 0 && week.week !== progressionDeloadWeek).map(week => week.week);
+  let cycleProgressionCheck = null;
+  if (facts.weeks.length >= 3 && progressionWorkingWeeks.length >= 3) {
+    const doseChanged = exercise => exercise.status !== 'local-prescription-comparison' || exercise.deltaLocalPrescribedSets !== 0 || exercise.sets.some(set => set.status !== 'comparable-local-prescription' ||
+      set.deltaAmount !== 0 || set.load?.delta !== undefined && set.load.delta !== 0 || set.mode && set.mode.from !== set.mode.to || set.deltaRestSeconds !== 0 || set.rir?.status === 'presence-changed' || set.rir?.status === 'known' && set.rir.delta !== 0 ||
+      set.machinePreset && set.machinePreset.from !== set.machinePreset.to || set.machineRmLevel && set.machineRmLevel.from !== set.machineRmLevel.to || set.level && set.level.from !== set.level.to || set.targetIntensity && set.targetIntensity.from !== set.targetIntensity.to);
+    const changedIds = new Set(), seenIds = new Set();
+    for (let index = 1; index < progressionWorkingWeeks.length; index++) {
+      const result = compareWeeklyPrescriptions(comparableRows(facts.occurrences.filter(row => row.week === progressionWorkingWeeks[index - 1])), comparableRows(facts.occurrences.filter(row => row.week === progressionWorkingWeeks[index])), chargeComparison);
+      for (const exercise of result.exercises) {
+        if (exercise.section !== 'main') continue;
+        seenIds.add(exercise.catalogId);
+        if (doseChanged(exercise)) changedIds.add(exercise.catalogId);
+      }
+    }
+    const exercisesWithoutProgression = [...seenIds].filter(id => !changedIds.has(id));
+    const userAuthorizedFlat = blocks.length > 1 ? blocks.slice(1).every(block => block.progressionOverrideUserAuthorized === true) : blocks[0]?.progressionOverrideUserAuthorized === true;
+    if (exercisesWithoutProgression.length) cycleProgressionCheck = { code: 'cycle_progression_missing', workingWeeks: progressionWorkingWeeks, exercisesWithoutProgression, allMainWorkUnchanged: changedIds.size === 0, userAuthorizedFlat, severity: changedIds.size === 0 && !userAuthorizedFlat ? 'block' : 'warning' };
+    if (seenIds.size && changedIds.size === 0 && !userAuthorizedFlat) (typeof guardBlock === 'function' ? guardBlock : (code, message) => { throw Object.assign(new Error(message), { guardCode: code }); })('cycle_progression_missing', 'Cykl ' + facts.weeks.length + '-tygodniowy powtarza identyczną dawkę roboczą (serie, powtórzenia/czas, obciążenie/%RM, RIR, tryb oporu, przerwy) w tygodniach ' + progressionWorkingWeeks.join(', ') + ' poza deloadem. Ćwiczenia bez progresji (catalogId): ' + exercisesWithoutProgression.slice(0, 40).join(', ') + '. nextAction: rozpisz progresję między blokami (np. +powtórzenia/czas, +seria, niższy RIR, wyższy %RM/obciążenie, tryb Łańcuch/ekscentryczny, krótsza przerwa) i powtórz podgląd; utrzymanie dawki tylko na wyraźne życzenie użytkownika (progressionOverrideUserAuthorized z unchangedDoseReason albo userOverride z kodem cycle_progression_missing).', { exercisesWithoutProgression, workingWeeks: progressionWorkingWeeks, nextAction: 'rozpisz progresję między blokami' });
+  }
+  return { transitions, deloadComparison, ...(cycleProgressionCheck ? { cycleProgressionCheck } : {}), physiologicalProgressionConfirmed: false };
 }
 // Stable coaching/execution facts exclude research batches, timestamps and readiness
 // provenance. Exact payload digest separately binds every serialized row.
@@ -5908,7 +6516,7 @@ function deloadPercentCaps(input, sessionId, percentBySession) {
   }
   return Object.keys(caps).length ? caps : undefined;
 }
-async function prepareTrainingCycle(input, profile) {
+async function prepareTrainingCycle(input, profile, { previewCache = false, progress = null } = {}) {
   const { config, password } = await readProfileConfig(profile);
   const profileFingerprint = profileConfigFingerprint(config, password);
   const stored = await readTrainingProfileRecord(profile);
@@ -5923,13 +6531,22 @@ async function prepareTrainingCycle(input, profile) {
       const deloadCaps = deloadPercentCaps(input, session.sessionId, percentBySession);
       normalized = { ...normalizePlan({ ...session.plan, intakeAnswers: input.intakeAnswers, ...(deloadCaps ? { deloadPercentCaps: deloadCaps } : {}) }, stored?.profileData, catalog,importedPolicy), ...(input.cyclePreferenceReviews?.length ? { cyclePreferenceReviews: input.cyclePreferenceReviews } : {}) };
       recordSessionPercents(percentBySession, session.sessionId, normalized);
+      // Science gate, live account/equipment/accessory/recovery checks always run fresh, also on a resumed preview.
       validated = await validatePlanForProfile(normalized, profile, profileFingerprint, input.intakeAnswers, catalog);
     } catch (error) {
       if (error?.scienceDiagnostics) error.scienceDiagnostics = { ...error.scienceDiagnostics, sessionId: session.sessionId };
       throw error;
     }
-    const adapterPlan = cloneCycleAdapterPlan(validated.plan);
-    const prepared = await prepareProgramPayload(adapterPlan, profile, profileFingerprint);
+    // Resumable preview: reuse only the completed payload preparation (catalog/metadata/serialization) for the exact
+    // freshly validated session plan and the same account/profile context. Write-time paths never pass previewCache.
+    const cacheKey = previewCache ? cycleHash({ version: 1, profile, profileFingerprint, storedDigest: cycleHash(stored ?? null), sessionId: session.sessionId, validatedPlan: validated.plan,
+      fixedKgAuthorized: (validated.plan.exercises ?? []).map(exercise => exercise?.fixedKgAuthorized === true), intakeFingerprint: validated.intakeFingerprint ?? null }) : null;
+    const cached = cacheKey ? cyclePreviewSessionCacheGet(cacheKey) : null;
+    // Preparation enriches the adapter plan in place; a cache hit reuses that exact enriched plan.
+    const adapterPlan = cached?.adapterPlan ?? cloneCycleAdapterPlan(validated.plan);
+    const prepared = cached?.prepared ?? await prepareProgramPayload(adapterPlan, profile, profileFingerprint);
+    if (cacheKey && !cached) cyclePreviewSessionCacheSet(cacheKey, { prepared, adapterPlan });
+    if (progress) progress.ready++;
     const payload = cycleJsonClone(prepared.payload);
     payloadBytes += Buffer.byteLength(JSON.stringify(payload), 'utf8');
     if (payloadBytes > 8_000_000) throw new Error('Cycle prepared payloads exceed byte limit.');
@@ -5958,6 +6575,7 @@ async function prepareTrainingCycle(input, profile) {
   facts.accessoryRotation = deriveCycleAccessoryRotation(facts, sessions);
   facts.prescriptionDigest = cycleHash({ prescriptionDigest: facts.prescriptionDigest, accessoryScopeDigest: facts.accessoryRotation.scopeDigest });
   facts.bindingValues = Object.fromEntries(Object.keys(facts.bindingValues).map(category => [category, `cyclePrescription=${facts.prescriptionDigest};category=${category}`]));
+  const styleBindingDigests = typeof cycleStyleBindingDigests !== 'function' ? null : cycleStyleBindingDigests({ intakeDigest: cycleHash(scheduleProfile), evidenceDigest: cycleHash(sessions.map(row => ({sessionId: row.sessionId, evidence: row.plan.evidence, decisions: row.plan.decisionEvidence}))), executionDigest: cycleHash(sessions.map(row => ({sessionId: row.sessionId, executionDigest: row.executionDigest}))) }, facts, sessions);
   facts.styleCompatibility = deriveCycleStyleScope(scheduleProfile, facts, { intakeDigest: cycleHash(scheduleProfile), evidenceDigest: cycleHash(sessions.map(row => ({sessionId: row.sessionId, evidence: row.plan.evidence, decisions: row.plan.decisionEvidence}))), executionDigest: cycleHash(sessions.map(row => ({sessionId: row.sessionId, executionDigest: row.executionDigest}))) });
   facts.prescriptionDigest = cycleHash({ prescriptionDigest: facts.prescriptionDigest, styleScopeDigest: facts.styleCompatibility.scopeDigest });
   facts.bindingValues = Object.fromEntries(Object.keys(facts.bindingValues).map(category => [category, `cyclePrescription=${facts.prescriptionDigest};category=${category}`]));
@@ -5992,7 +6610,7 @@ async function prepareTrainingCycle(input, profile) {
   const contextDigest = cycleHash({ profileFingerprint, sessions: sessions.map(session => ({ sessionId: session.sessionId, intakeFingerprint: session.intakeFingerprint, displayUnit: session.displayUnit, staticContextDigest: session.staticContextDigest, recoveryContextDigest: session.plan.resolvedRecoveryContext.contextDigest })) });
   const alreadyCreated = typeof startedCycleTemplateCount === 'function' ? await startedCycleTemplateCount(profile, sessions.map(row => row.sessionId)) : 0;
   const templateSlots = await cycleTemplateSlotsWithProposal(profile, config.deviceType, Math.max(0, sessions.length - alreadyCreated), (facts.occurrences ?? []).map(row => row.date));
-  return { profile, profileFingerprint, trainingProfileDigest: cycleHash(stored), contextDigest, facts, styleFactsDigest: cycleHash(facts), sessions, serializedOccurrences, serializedWeeks, templateSlots };
+  return { profile, profileFingerprint, trainingProfileDigest: cycleHash(stored), contextDigest, facts, styleFactsDigest: cycleHash(facts), styleBindingDigests, frozenContextKey: typeof cycleFrozenContextKey !== 'function' ? null : cycleFrozenContextKey({ profileFingerprint, trainingProfileDigest: cycleHash(stored), contextDigest, facts, styleBindingDigests }), sessions, serializedOccurrences, serializedWeeks, templateSlots };
 }
 function validateStreamingCycleIndex(index) {
   cycleExactKeys(index, ['profile', 'intakeAnswers', 'cyclePreferenceReviews', 'startDate', 'totalWeeks', 'claimedWeeklySessionCounts', 'deload', 'organization', 'sharedDecisionEvidence', 'sessionIds', 'occurrences'], 'streamed cycle index');
@@ -6105,6 +6723,7 @@ async function finalizeStreamingCycle(index, context, definitions, projections, 
   facts.accessoryRotation = deriveCycleAccessoryRotation(facts, proofs);
   facts.prescriptionDigest = cycleHash({ prescriptionDigest: facts.prescriptionDigest, accessoryScopeDigest: facts.accessoryRotation.scopeDigest });
   facts.bindingValues = Object.fromEntries(Object.keys(facts.bindingValues).map(category => [category, `cyclePrescription=${facts.prescriptionDigest};category=${category}`]));
+  const styleBindingDigests = typeof cycleStyleBindingDigests !== 'function' ? null : cycleStyleBindingDigests({ intakeDigest: cycleHash(scheduleProfile), evidenceDigest: cycleHash(proofs.map(row => ({sessionId: row.sessionId, evidence: row.plan.evidence, decisionsDigest: row.decisionEvidenceDigest, fullEvidenceDigest: row.fullEvidenceDigest, verifiedScienceRecordDigest: row.plan.scienceRecordDigest}))), executionDigest: cycleHash(definitions.map(row => ({sessionId: row.sessionId, executionDigest: row.executionDigest}))) }, facts, proofs);
   facts.styleCompatibility = deriveCycleStyleScope(scheduleProfile, facts, { intakeDigest: cycleHash(scheduleProfile), evidenceDigest: cycleHash(proofs.map(row => ({sessionId: row.sessionId, evidence: row.plan.evidence, decisionsDigest: row.decisionEvidenceDigest, fullEvidenceDigest: row.fullEvidenceDigest, verifiedScienceRecordDigest: row.plan.scienceRecordDigest}))), executionDigest: cycleHash(definitions.map(row => ({sessionId: row.sessionId, executionDigest: row.executionDigest}))) });
   facts.prescriptionDigest = cycleHash({ prescriptionDigest: facts.prescriptionDigest, styleScopeDigest: facts.styleCompatibility.scopeDigest });
   facts.bindingValues = Object.fromEntries(Object.keys(facts.bindingValues).map(category => [category, `cyclePrescription=${facts.prescriptionDigest};category=${category}`]));
@@ -6134,7 +6753,7 @@ async function finalizeStreamingCycle(index, context, definitions, projections, 
   if (profileConfigFingerprint(finalAccount.config, finalAccount.password) !== profileFingerprint || cycleHash(finalStored) !== cycleHash(stored)) throw new Error('Cycle account/profile changed after final disk/template reads.');
   // No awaited work after the final freshness checks.
   for (const proof of proofs) { assertStreamingScienceCurrent(proof); assertRecoveryContextCurrent(profile, profileFingerprint, proof.plan); }
-  return { profile, profileFingerprint, trainingProfileDigest: cycleHash(stored), contextDigest, facts, styleFactsDigest: cycleHash(facts), templateSlots,
+  return { profile, profileFingerprint, trainingProfileDigest: cycleHash(stored), contextDigest, facts, styleFactsDigest: cycleHash(facts), styleBindingDigests, frozenContextKey: typeof cycleFrozenContextKey !== 'function' ? null : cycleFrozenContextKey({ profileFingerprint, trainingProfileDigest: cycleHash(stored), contextDigest, facts, styleBindingDigests }), templateSlots,
     serializedOccurrences: facts.occurrences.map(row => ({ date: row.date, occurrenceId: row.occurrenceId, sessionId: row.sessionId, serializedWorkRows: byId.get(row.sessionId).serializedWorkRows })),
     serializedWeeks: facts.weeks.map(week => ({ week: week.week, serializedWorkRows: facts.occurrences.filter(row => row.week === week.week).reduce((sum, row) => sum + byId.get(row.sessionId).serializedWorkRows, 0) })) };
 }
@@ -6176,12 +6795,13 @@ function validateScalableHeader(header) {
 }
 function validateScalablePart(kind, items) {
   if (!['sessions', 'occurrences'].includes(kind) || !Array.isArray(items) || !items.length || items.length > 364) throw new Error('Invalid cycle part.');
+  if (kind === 'sessions') assertCycleSessionPlanKeys(items);
   for (const [index, item] of items.entries()) {
     try {
     cycleExactKeys(item, kind === 'sessions' ? ['sessionId', 'plan'] : ['occurrenceId', 'sessionId', 'date'], 'cycle part row');
     if (!/^[A-Za-z0-9._-]{1,128}$/.test(item.sessionId ?? '')) throw new Error('Invalid session identity.');
-    if (kind === 'sessions') cycleExactKeys(item.plan, cycleSessionPlanPropertyKeys, 'raw session plan');
-    else { if (!/^[A-Za-z0-9._-]{1,128}$/.test(item.occurrenceId ?? '')) throw new Error('Invalid occurrence identity.'); normalizeScheduleDate(item.date); }
+    if (kind === 'sessions') { assertCycleSessionPlanKeys([item]); cycleExactKeys(item.plan, cycleSessionPlanPropertyKeys, 'raw session plan'); }
+    else { if (!/^[A-Za-z0-9._-]{1,128}$/.test(item.occurrenceId ?? '')) throw Object.assign(new Error(`Invalid occurrence identity: occurrenceId=${JSON.stringify(item.occurrenceId ?? null)}; dozwolone 1–128 znaków A-Z a-z 0-9 . _ -.`), { guardCode: 'plan_input_invalid', inputIssueCode: 'cycle_occurrence_invalid', guardDetails: { inputIssues: [{ code: 'cycle_occurrence_invalid', occurrenceId: item.occurrenceId ?? null, problem: 'occurrenceId_format' }], inputIssueCount: 1 } }); normalizeScheduleDate(item.date); }
     } catch (error) {
       const where = typeof item?.sessionId === 'string' && /^[A-Za-z0-9._-]{1,128}$/.test(item.sessionId) ? item.sessionId : 'item ' + index;
       throw new Error('Upload ' + kind + ' row ' + index + ' (' + where + '): ' + (error?.message ?? 'invalid row'));
@@ -6213,6 +6833,52 @@ function assertCycleStyleApprovalCurrent(current, review) {
   assertCycleStyleReview(current.facts.styleCompatibility, review.styleCompatibilityReview, cycleStyleScienceDigest(review.evidence, review.decisions));
   if (cycleStyleScienceDigest(review.evidence, review.decisions) !== review.styleScienceDigest) throw new Error('Cycle scientific review changed after style compatibility assessment.');
 }
+async function prepareCyclePreferenceReviews(input, profile) {
+  const { config, password } = await readProfileConfig(profile);
+  const fingerprint = profileConfigFingerprint(config, password);
+  const stored = await readTrainingProfileRecord(profile);
+  const ephemeral = input.intakeAnswers === undefined ? {} : normalizeTrainingProfileData(input.intakeAnswers);
+  const profileData = reconcileTrainingStyleAnswers(stored?.profileData || {}, ephemeral);
+  const catalog = await currentExerciseCatalog(profile, fingerprint);
+  const byField = new Map();
+  for (const session of input.sessions) {
+    let assessment;
+    try {
+      const plan = normalizePlan({ ...session.plan, intakeAnswers: input.intakeAnswers }, stored?.profileData, catalog, resolveImportedRmPolicy(session.plan, profile, fingerprint));
+      assessment = assessPreferenceCompliance(plan, profileData, catalog.exerciseRecordsById);
+    } catch { continue; }
+    for (const item of preferenceAssessmentItems(assessment).filter(row => row.status === 'unresolved-review-required')) {
+      const row = byField.get(item.field) ?? { field: item.field, sessionIds: [], scopeDigests: [], userAnswerRequired: false, limitations: [] };
+      if (!row.sessionIds.includes(session.sessionId)) row.sessionIds.push(session.sessionId);
+      row.scopeDigests.push(item.scopeDigest);
+      row.userAnswerRequired ||= item.requested === 'ask';
+      if (item.limitation && !row.limitations.includes(item.limitation) && row.limitations.length < 3) row.limitations.push(item.limitation);
+      byField.set(item.field, row);
+    }
+  }
+  if (!byField.size) return null;
+  const requiredPreferenceReviews = [...byField.values()].map(row => ({ field: row.field, sessionIds: row.sessionIds, scopeDigest: cycleHash({ field: row.field, scopeDigests: row.scopeDigests }), userAnswerRequired: row.userAnswerRequired, limitations: row.limitations }));
+  return { profile, operationStatus: 'cycle-preference-review-preparation', readOnly: true, mutationSent: false, writeReady: false, approvalIssued: false, scientificApproval: false,
+    scopeDigest: cycleHash(requiredPreferenceReviews), requiredPreferenceReviews,
+    preferenceReviewsSkeleton: requiredPreferenceReviews.map(row => ({ field: row.field, decision: 'reviewed-compatible', rationale: '', ...(row.userAnswerRequired ? { userConfirmed: true } : {}) })),
+    nextAction: 'Oceń każde pole raz dla całego cyklu (userConfirmed tylko po odpowiedzi użytkownika), potem powtórz to samo wywołanie z preferenceReviews na poziomie cyklu. Jedno wywołanie zamiast per sesja; bez previewId.' };
+}
+function collectCycleExpectedDecisions(input) {
+  const decisions = [];
+  for (const session of input.sessions) {
+    const plan = session.plan ?? {};
+    const exercises = preflightEvidenceExercises(plan);
+    const bindings = deriveExpectedEvidenceBindings(exercises, plan.warmup, plan.postWorkoutStretching, plan.supersetBlocks ?? [], null);
+    const supplied = new Map((Array.isArray(plan.decisionEvidence) ? plan.decisionEvidence : []).map(item => [`${item?.category}:${item?.target}`, item?.value]));
+    for (const binding of bindings) {
+      if (binding.value === undefined || binding.category === 'recovery_context') continue;
+      const given = supplied.get(`${binding.category}:${binding.target}`);
+      if (given !== binding.value) decisions.push({ sessionId: session.sessionId, category: binding.category, target: binding.target, value: binding.value, supplied: given ?? null });
+    }
+  }
+  return { sessionCount: input.sessions.length, mismatchCount: decisions.length, decisions: decisions.slice(0, 600), truncated: decisions.length > 600,
+    note: 'Pełna lista oczekiwanych wartości dla wszystkich rozwiniętych sesji. Ustaw value i reviewedValue dokładnie, ale oceń ponownie, czy źródła pasują do zmienionej dawki; serwer nie akceptuje ich automatycznie.' };
+}
 function publicTrainingCycle(prepared) {
   return cycleJsonClone({ profile: prepared.profile, templateSlots: prepared.templateSlots, facts: prepared.facts, serializedOccurrences: prepared.serializedOccurrences, serializedWeeks: prepared.serializedWeeks,
     executionDigestAuthority: 'server-built-template-payload', templateIdentity: 'draft-only-no-Speediance-code',
@@ -6221,6 +6887,12 @@ function publicTrainingCycle(prepared) {
       preferenceCompliance: session.plan.preferenceCompliance, recoveryContext: session.plan.recoveryContext, resolvedRecoveryContext: session.plan.resolvedRecoveryContext, warmup: session.plan.warmup, postWorkoutStretching: session.plan.postWorkoutStretching, exercisePrescriptions: prepared.facts.occurrences.find(row => row.sessionId === session.sessionId)?.exercisePrescriptions })) }, MAX_OUTPUT_BYTES);
 }
 const USER_OVERRIDE_SCIENCE_TOOLS = new Set(['speediance_preview_program', 'speediance_create_program']);
+function declineCycleScienceByUserOverride(cycleArgs) {
+  if (typeof overrideAuthorizes !== 'function' || !overrideAuthorizes('science_gate') || !cycleArgs || !Array.isArray(cycleArgs.sessions)) return cycleArgs;
+  recordOverride('science_gate', 'Użytkownik wyłączył bramkę naukową dla tego cyklu przez userOverride.');
+  const { sharedDecisionEvidence: _sde, sharedEvidence: _se, ...restArgs } = cycleArgs;
+  return { ...restArgs, sessions: restArgs.sessions.map(session => { if (!session?.plan || typeof session.plan !== 'object') return session; const { decisionEvidenceGroups: _g, ...plan } = session.plan; return { ...session, plan: { ...plan, scienceGate: 'user_declined', evidence: [], decisionEvidence: [] } }; }) };
+}
 function userOverrideScienceDeclinedArgs(args) {
   const declined = { ...args, scienceGate: 'user_declined', evidence: [], decisionEvidence: [] };
   delete declined.decisionEvidenceGroups;
@@ -6451,7 +7123,7 @@ async function dispatchWithCoachingMemory(name, args = {}) {
     case 'speediance_setup_info':
       return setupInfo(args);
     case 'gm_coach_get_local_diagnostics':
-      return { serverDiagnostics: await getServerDiagnostics(), planningInputContract: { version: 1, recoveryContextBinding: 'Dla recovery_context wywołaj gm_coach_resolve_recovery_context: do planu kopiuj recoveryContext, do powiązań resolvedRecoveryContext, do decyzji recoveryDecisionBinding.value i tę samą reviewedValue. Nie wymyślaj contextDigest ani nie używaj wartości z undefined; po zmianie deklaracji rozstrzygnij ją ponownie.', evidenceAndDecisionScope: 'Przy pełnej nauce evidence zawiera 1–12 rzeczywistych źródeł; decisionEvidence to osobne decyzje. Uwzględnij wszystkie categories z powiązań, także not_used/not_applicable; researchCategories obejmuje tylko potrzebne wyszukiwania. Dla requiredStatus=not_used albo requiredStatus=not_applicable użyj exampleTarget/exampleValue i skopiuj dokładnie requiredStatus do status; relationship=not_applicable, evidenceIds=[], supportingExcerpts=[], sourceAssessments=[] i reasoning; bez PubMed. Przy braku requiredStatus oceń faktyczne użycie; nie oznaczaj zastosowanej techniki jako nieużytej.', partialMatchRule: 'applied + any partial in interventionMatch/outcomeMatch/populationMatch requires assessment.direction=qualifies and decision.relationship=indirect or guideline', excerptRule: 'minimum5 words per literal excerpt; sum full word lengths of distinct normalized excerpts per source across plan <=25; identical excerpts once; overlapping different excerpts in full', categoryAnchorRule: 'each applied category needs at least one excerpt unused by another category', categoryMapping: 'exact categories and values come from gm_coach_derive_evidence_bindings; each coveredCategory needs its PMID retained under that same searched category in researchBatchIds; resisted set_load requires set_load, not only intensity_load; cardio set_load maps to cardio_intensity', preferenceReview: 'ordinary preview returns writeReady=false, approvalIssued=false and requiredPreferenceReviews when scoped reviews remain unresolved; unchanged reviewed plan may receive previewId; preparation flag omitted for ordinary final preview', hostMetadata: 'runtime contract may differ from cached host schema; unknown flags must not be injected', fastScienceRoute: 'Jeśli gm_coach_prepare_evidence_pack jest na liście narzędzi, użyj go zamiast ręcznego search/read; jeśli nie — wykonaj JEDNO wywołanie gm_coach_search_training_research ze wszystkimi kategoriami naraz (do 16 kategorii w queries, maxResultsPerQuery 3), potem jedno gm_coach_read_selected_research_abstracts dla ≤8 wybranych źródeł; nie wyszukuj kategorii pojedynczo.' } };
+      return { serverDiagnostics: await getServerDiagnostics(), ...(typeof pendingProgramWriteDiagnostics === 'function' ? { pendingProgramWrites: await pendingProgramWriteDiagnostics().catch(() => [{ error: 'Nie udało się odczytać znaczników zapisu.' }]) } : {}), ...(await (async () => { const out = []; for (const entry of await readdir(ACCOUNTS_DIR, { withFileTypes: true }).catch(() => [])) { if (!entry.isDirectory() || !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(entry.name)) continue; const rows = typeof cycleJournalSummaries === 'function' ? await cycleJournalSummaries(entry.name).catch(() => []) : []; if (rows.length) out.push({ profile: entry.name, cycles: rows }); } return out.length ? { cycleWritesInProgress: out } : {}; })()), planningInputContract: { version: 1, recoveryContextBinding: 'Dla recovery_context wywołaj gm_coach_resolve_recovery_context: do planu kopiuj recoveryContext, do powiązań resolvedRecoveryContext, do decyzji recoveryDecisionBinding.value i tę samą reviewedValue. Nie wymyślaj contextDigest ani nie używaj wartości z undefined; po zmianie deklaracji rozstrzygnij ją ponownie.', evidenceAndDecisionScope: 'Przy pełnej nauce evidence zawiera 1–12 rzeczywistych źródeł; decisionEvidence to osobne decyzje. Uwzględnij wszystkie categories z powiązań, także not_used/not_applicable; researchCategories obejmuje tylko potrzebne wyszukiwania. Dla requiredStatus=not_used albo requiredStatus=not_applicable użyj exampleTarget/exampleValue i skopiuj dokładnie requiredStatus do status; relationship=not_applicable, evidenceIds=[], supportingExcerpts=[], sourceAssessments=[] i reasoning; bez PubMed. Przy braku requiredStatus oceń faktyczne użycie; nie oznaczaj zastosowanej techniki jako nieużytej.', partialMatchRule: 'applied + any partial in interventionMatch/outcomeMatch/populationMatch requires assessment.direction=qualifies and decision.relationship=indirect or guideline', excerptRule: 'minimum5 words per literal excerpt; sum full word lengths of distinct normalized excerpts per source across plan <=25; identical excerpts once; overlapping different excerpts in full', categoryAnchorRule: 'each applied category needs at least one excerpt unused by another category', categoryMapping: 'exact categories and values come from gm_coach_derive_evidence_bindings; each coveredCategory needs its PMID retained under that same searched category in researchBatchIds; resisted set_load requires set_load, not only intensity_load; cardio set_load maps to cardio_intensity', preferenceReview: 'ordinary preview returns writeReady=false, approvalIssued=false and requiredPreferenceReviews when scoped reviews remain unresolved; unchanged reviewed plan may receive previewId; preparation flag omitted for ordinary final preview', hostMetadata: 'runtime contract may differ from cached host schema; unknown flags must not be injected', fastScienceRoute: 'Jeśli gm_coach_prepare_evidence_pack jest na liście narzędzi, użyj go zamiast ręcznego search/read; jeśli nie — wykonaj JEDNO wywołanie gm_coach_search_training_research ze wszystkimi kategoriami naraz (do 16 kategorii w queries, maxResultsPerQuery 3), potem jedno gm_coach_read_selected_research_abstracts dla ≤8 wybranych źródeł; nie wyszukuj kategorii pojedynczo.' } };
     case 'speediance_list_accounts':
       return listAccounts();
     case 'gm_coach_read_training_research_batch': {
@@ -6520,7 +7192,7 @@ async function dispatchWithCoachingMemory(name, args = {}) {
         if (Object.keys(session).some(key=>key!=='sessionId' && !Object.hasOwn(multiSessionScopeProperties,key) && key!=='prepareEvidencePack' && key!=='context')) throw new Error('Unexpected multi-session science scope field.');
         seenSessionIds.add(session.sessionId);
         const {sessionId,prepareEvidencePack:_ignoredPack,context:_ignoredContext,...scopeArgs} = session;
-        let offset = 0, count = 0;
+        let offset = 0, count = 0, pages = 0;
         const ownBindings = [];
         do {
           const page = await dispatchWithCoachingMemory('gm_coach_derive_evidence_bindings',{...scopeArgs,offset,limit:100,detail:'full'});
@@ -6536,7 +7208,7 @@ async function dispatchWithCoachingMemory(name, args = {}) {
             if (!exactGroups.has(key)) exactGroups.set(key,{...shared,targets:[]});
             exactGroups.get(key).targets.push({sessionId,target});
           }
-          offset = page.nextOffset;
+          try { offset = nextPageOffset(page, offset, ++pages); } catch (paginationError) { throw new Error('Evidence scope pagination for session ' + sessionId + ': ' + paginationError.message); }
         } while (offset !== null);
         summaries.push({sessionId,bindingCount:count});
         if (returnSessionBindings) {
@@ -6588,16 +7260,23 @@ async function dispatchWithCoachingMemory(name, args = {}) {
         bindings: bindings.slice(offset, offset + limit), readOnly: true, scientificApproval: false };
     }
     case 'gm_coach_prepare_evidence_pack': {
-      return prepareEvidencePack(args, { trainingResearch, exercises: preflightEvidenceExercises(args) });
+      const { previousProgramCodes, profile: reuseProfile, ...packArgs } = args ?? {};
+      const pack = await prepareEvidencePack(packArgs, { trainingResearch, exercises: preflightEvidenceExercises(packArgs) });
+      const reusedPack = typeof attachReusableAssessments === 'function' ? await attachReusableAssessments(pack, packArgs, { previousProgramCodes, profile: reuseProfile }) : pack;
+      // 704: built-in, digest-bound library of sources first (each is still verified by the gate like any PubMed source).
+      try { const library = loadScienceLibrary(); const categories = Array.isArray(pack?.researchCategories) ? pack.researchCategories : library.sources.flatMap(source => source.categories); return { ...reusedPack, libraryDigest: library.digest, librarySources: librarySourcesFor(categories, library) }; } catch { return reusedPack; }
     }
     case 'gm_coach_search_training_research': {
       if (args.output_view !== undefined && !['full', 'compact'].includes(args.output_view)) throw new Error('output_view must be full or compact.');
       if (!Array.isArray(args.queries) || args.queries.some((entry) => !TRAINING_EVIDENCE_CATEGORIES.includes(entry?.category))) {
         throw new Error('Każde zapytanie PubMed musi wskazywać obsługiwaną kategorię decyzji treningowej.');
       }
-      const batch = await trainingResearch.search({ queries: args.queries, maxResultsPerQuery: args.maxResultsPerQuery, broadenEmpty: true });
+      const rawBatch = await trainingResearch.search({ queries: args.queries, maxResultsPerQuery: args.maxResultsPerQuery, broadenEmpty: true });
+      const emptyNextActions = typeof emptySearchNextActions === 'function' ? emptySearchNextActions(rawBatch.queries) : undefined;
+      const batch = emptyNextActions ? { ...rawBatch, nextActions: emptyNextActions } : rawBatch;
+      if (typeof recentResearchBatchIds !== 'undefined' && typeof rawBatch?.batchId === 'string') { recentResearchBatchIds.push(rawBatch.batchId); while (recentResearchBatchIds.length > 8) recentResearchBatchIds.shift(); }
       return args.output_view === 'compact'
-        ? { ...batch, sources: batch.sources.map(({ abstract, ...source }) => source) }
+        ? { ...batch, sources: batch.sources.map(({ abstract, ...source }) => source), sharedEvidenceHint: 'sharedEvidence: researchSourceId=sources[].id, researchBatchIds=[batchId], title/url bez zmian, publicationDate=year, coveredCategories=matchedCategories; build_cycle podaje gotowe sourcePrefill.' }
         : batch;
     }
     case 'gm_coach_find_science_guidance':
@@ -6605,11 +7284,34 @@ async function dispatchWithCoachingMemory(name, args = {}) {
     case 'gm_coach_expand_training_schedule': {
       return expandTrainingSchedule(args);
     }
+    case 'gm_coach_check_plan_draft':
+      return checkPlanDraft(args ?? {});
     case 'speediance_preview_training_cycle': {
-      const input = validateCyclePreviewInput(args);
+      // 703: cycleDraftRef merges a partial correction into the previous complete input; the merged input is validated from scratch.
+      let draftRef = null; const draftBinding = typeof cycleDraftRefBinding === 'function' ? cycleDraftRefBinding : null;
+      if (draftBinding && args && typeof args === 'object' && Object.hasOwn(args, 'cycleDraftRef')) args = await cycleDraftRefStore.merge(args, draftBinding);
+      if (draftBinding && args && typeof args === 'object') try { draftRef = cycleDraftRefStore.save(args, await draftBinding(args.profile)); } catch { draftRef = null; }
+      const draftArgs = args;
+      try { return await (async () => { const result = await (async () => {
+      let cycleArgs = args, templateExpansion = null;
+      if (cycleArgs && Object.hasOwn(cycleArgs, 'preferenceReviews')) { const { preferenceReviews, ...restArgs } = cycleArgs; cycleArgs = { ...restArgs, cyclePreferenceReviews: [...(restArgs.cyclePreferenceReviews ?? []), ...(Array.isArray(preferenceReviews) ? preferenceReviews : [])] }; }
+      if (typeof expandCycleSessionTemplates === 'function') ({ args: cycleArgs, expansion: templateExpansion } = expandCycleSessionTemplates(cycleArgs));
+      if (cycleArgs && Object.hasOwn(cycleArgs, 'sharedEvidence')) { const { sharedEvidence, ...restArgs } = cycleArgs; cycleArgs = { ...restArgs, sessions: Array.isArray(restArgs.sessions) && Array.isArray(sharedEvidence) ? restArgs.sessions.map(session => session && session.plan && typeof session.plan === 'object' && (!Object.hasOwn(session.plan, 'evidence') || (typeof sharedEvidenceFillsEmpty === 'function' && sharedEvidenceFillsEmpty(session.plan))) ? { ...session, plan: { ...session.plan, evidence: JSON.parse(JSON.stringify(sharedEvidence)) } } : session) : restArgs.sessions }; }
+      const cycleScienceDeclined = typeof declineCycleScienceByUserOverride === 'function' && cycleArgs !== (cycleArgs = declineCycleScienceByUserOverride(cycleArgs));
+      args = cycleArgs;
+      const input = validateCyclePreviewInput(typeof resolveCycleSessionPreviewRefs === 'function' ? await resolveCycleSessionPreviewRefs(args) : args);
       const profile = await resolveProfile(input.profile);
       return withProfileMutationLock(profile, async () => {
-        const prepared = await prepareTrainingCycle(input, profile);
+        if (!input.cyclePreferenceReviews?.length && typeof prepareCyclePreferenceReviews === 'function') {
+          const preferencePreparation = await prepareCyclePreferenceReviews(input, profile);
+          if (preferencePreparation) return { ...preferencePreparation, ...(templateExpansion ? { templateExpansion } : {}) };
+        }
+        // Read-only preparation is bounded; a late result is discarded and never stored as a preview.
+        const previewProgress = { ready: 0 };
+        const prepared = await boundCyclePreviewPreparation(prepareTrainingCycle(input, profile, { previewCache: true, progress: previewProgress }), input.sessions.length, undefined, previewProgress)
+          // 698: science-gate failure lists every incomplete session/category and runs one bounded research search; the gate itself is unchanged.
+          .catch(async error => { if (typeof attachCycleScienceGaps === 'function') await attachCycleScienceGaps(error, input, { trainingResearch, preflight: plan => preflightEvidenceExercises(plan), isScienceError: e => classifyGuardError(e) === 'science_gate' }); throw error; })
+          .catch(error => { if (typeof collectCycleExpectedDecisions === 'function' && (error?.guardCode === 'science_decision_mismatch' || /wartość nie odpowiada znormalizowanej wartości/.test(String(error?.message ?? '')))) { try { error.guardDetails = { ...(error.guardDetails ?? {}), expectedDecisionsAllSessions: collectCycleExpectedDecisions(input) }; } catch { /* diagnostics only */ } } throw error; });
         const publicCycle = publicTrainingCycle(prepared);
         const draftBytes = Buffer.byteLength(JSON.stringify({ input, prepared }), 'utf8');
         cycleJsonClone({ input, prepared }, 16_000_000);
@@ -6622,10 +7324,22 @@ async function dispatchWithCoachingMemory(name, args = {}) {
         }
         const id = randomBytes(24).toString('hex');
         const expiresAt = now + 30 * 60_000;
-        cyclePreviews.set(id, { input, prepared, expiresAt, draftBytes });
-        return { ...publicCycle, cyclePreviewId: id, expiresAt: new Date(expiresAt).toISOString(), requiresFreshScientificReview: true, cycleResearchReviewComplete: false,
+        cyclePreviews.set(id, { input, prepared, expiresAt, draftBytes, sourceArgs: draftArgs, ...(cycleScienceDeclined ? { scienceDeclinedByUser: true } : {}) });
+        const calendarConflict = typeof cyclePreviewCalendarCheck === 'function' ? await cyclePreviewCalendarCheck(profile, input.occurrences) : null;
+        return { ...publicCycle, ...(calendarConflict ? { calendarCheck: calendarConflict } : {}), ...(cycleScienceDeclined ? { scienceGateSkippedByUser: true, researchReviewStatus: 'not_reviewed_user_requested', scienceSkipNote: 'Pominięte na polecenie użytkownika: bramka naukowa (science_gate). Cykl nie ma oceny naukowej; zapis nadal wymaga podglądu i zgody.' } : {}), ...(templateExpansion ? { templateExpansion } : {}), cyclePreviewId: id, expiresAt: new Date(expiresAt).toISOString(), requiresFreshScientificReview: true, cycleResearchReviewComplete: false,
           note: 'Serwer przygotował sesje i własne payload digests. Fakty lokalne nadal nie są fizycznym pomiarem. serializedWorkRows obejmuje wszystkie sekcje po rzeczywistej serializacji stron/superserii. Oceń osobno cztery bindingValues z facts; ten podgląd nie jest write preview i nie zapisuje kalendarza.' };
       });
+      })();
+      if (typeof recordCycleScienceAssessments === 'function' && result?.cyclePreviewId) recordCycleScienceAssessments(args);
+      return result && typeof result === 'object' && draftRef ? { ...result, cycleDraftRef: draftRef.cycleDraftRef, cycleDraftRefExpiresAt: draftRef.expiresAt } : result;
+      })(); } catch (error) {
+        if (typeof attachCycleDraftRefToError === 'function') {
+          const code = typeof classifyGuardError === 'function' ? classifyGuardError(error) : null;
+          const report = ['science_gate', 'science_decision_mismatch', 'plan_input_invalid', null].includes(code) && typeof buildCycleRepairReport === 'function' ? buildCycleRepairReport(draftArgs, { preflight: plan => preflightEvidenceExercises(plan) }) : null;
+          attachCycleDraftRefToError(error, draftRef, report);
+        }
+        throw error;
+      }
     }
     case 'gm_coach_review_training_cycle': {
       cycleExactKeys(args, ['cyclePreviewId', 'rationale', 'evidence', 'decisionEvidence', 'styleCompatibilityReview', 'prepareStyleReview'], 'cycle review');
@@ -6638,29 +7352,33 @@ async function dispatchWithCoachingMemory(name, args = {}) {
       const profile = draft.prepared.profile;
       return withProfileMutationLock(profile, async () => {
         if (cyclePreviews.get(reviewInput.cyclePreviewId) !== draft || draft.expiresAt <= Date.now()) throw new Error('Cycle preview expired during review.');
-        const current = await prepareTrainingCycle(draft.input, profile);
+        const current = (typeof adoptFrozenCycleContext === 'function' ? adoptFrozenCycleContext : (_frozen, fresh) => fresh)(draft.prepared, await prepareTrainingCycle(draft.input, profile));
         if (current.contextDigest !== draft.prepared.contextDigest || current.facts.prescriptionDigest !== draft.prepared.facts.prescriptionDigest) {
-          cyclePreviews.delete(reviewInput.cyclePreviewId);
-          throw new Error('Cycle prescription or profile/intake/static context changed. Prepare a new preview and reassess the exact derived values; assessments were not rewritten.');
+          // 724: a failed review keeps the preview when the prescription itself is unchanged; the reason is named.
+          const prescriptionChanged = current.facts.prescriptionDigest !== draft.prepared.facts.prescriptionDigest;
+          if (prescriptionChanged) cyclePreviews.delete(reviewInput.cyclePreviewId);
+          throw new Error('Cycle prescription or profile/intake/static context changed (' + (typeof describeCycleContextDrift === 'function' ? describeCycleContextDrift(draft.prepared, current).join('; ') : 'składnik nieustalony') + '). ' + (prescriptionChanged ? 'Podgląd unieważniono: przygotuj nowy podgląd i oceń ponownie dokładne wartości; oceny nie zostały przepisane.' : 'Podgląd zachowano (plan bez zmian): sprawdź wskazany składnik (np. ponowny odczyt zdrowia/jednostki), a potem ponów review tego samego cyclePreviewId albo przygotuj nowy podgląd.'));
         }
-        const normalized = normalizeTrainingEvidence(reviewInput.rationale, reviewInput.evidence);
+        const scienceDeclinedByUser = draft.scienceDeclinedByUser === true;
+        if (scienceDeclinedByUser && ((reviewInput.evidence ?? []).length || (reviewInput.decisionEvidence ?? []).length)) throw new Error('Cykl z pominiętą na polecenie użytkownika bramką naukową: nie podawaj evidence ani decisionEvidence (przygotuj nowy podgląd bez userOverride, aby wykonać ocenę naukową).');
+        const normalized = normalizeTrainingEvidence(reviewInput.rationale, scienceDeclinedByUser ? [] : reviewInput.evidence, { allowEmpty: scienceDeclinedByUser });
         const verified = validateTrainingResearchSources(normalized.evidence);
-        const decisions = normalizeCycleEvidenceCoverage(verified, reviewInput.decisionEvidence, current.facts.bindingValues);
+        const decisions = scienceDeclinedByUser ? [] : normalizeCycleEvidenceCoverage(verified, reviewInput.decisionEvidence, current.facts.bindingValues);
         if (reviewInput.prepareStyleReview === true) return {styleReviewPreparation:true,styleCompatibility:current.facts.styleCompatibility,scientificReviewDigest:cycleStyleScienceDigest(normalized.evidence,decisions),mutationAuthorized:false,scientificApproval:false};
         const styleCompatibilityReview = assertCycleStyleReview(current.facts.styleCompatibility, reviewInput.styleCompatibilityReview, cycleStyleScienceDigest(normalized.evidence, decisions));
         validateEvidenceExcerptAnchors(decisions, verified);
         if (cyclePreviews.get(reviewInput.cyclePreviewId) !== draft || draft.expiresAt <= Date.now()) throw new Error('Cycle preview expired during research checks.');
-        draft.review = { rationale: normalized.rationale, evidence: normalized.evidence, decisions, styleCompatibilityReview, styleScienceDigest: cycleStyleScienceDigest(normalized.evidence, decisions) };
-        return { ...publicTrainingCycle(current), cyclePreviewId: reviewInput.cyclePreviewId, cycleResearchReviewComplete: true,
+        draft.review = { rationale: normalized.rationale, evidence: normalized.evidence, decisions, styleCompatibilityReview, styleScienceDigest: cycleStyleScienceDigest(normalized.evidence, decisions), ...(scienceDeclinedByUser ? { scienceDeclinedByUser: true } : {}) };
+        return { ...publicTrainingCycle(current), cyclePreviewId: reviewInput.cyclePreviewId, cycleResearchReviewComplete: !scienceDeclinedByUser, ...(scienceDeclinedByUser ? { scienceGateSkippedByUser: true, researchReviewStatus: 'not_reviewed_user_requested', scienceSkipNote: 'Pominięte na polecenie użytkownika: bramka naukowa. Sprawdzono tylko zgodność stylu i bieżące payloady.' } : {}),
           scientificApproval: false, requiresFreshReviewBeforeMutation: true,
           researchReviewDigest: cycleHash({ prescriptionDigest: current.facts.prescriptionDigest, contextDigest: current.contextDigest, rationale: normalized.rationale, evidence: normalized.evidence, decisions, styleCompatibilityReview, styleScienceDigest: cycleStyleScienceDigest(normalized.evidence, decisions) }),
           reviewedDecisions: decisions, verifiedSources: verified.map(source => ({ id: source.id, title: source.title, publicationDate: source.publicationDate, url: source.url, presentationProvenance: { metadataOrigin: 'verified-pubmed-record', semanticSupportVerified: false, categorySearchMatchIsSupportProof: false } })),
-          note: 'Kompletność i spójność źródłowej oceny cyklu została sprawdzona dla bieżących serwerowych payloadów/dat. Serwer nie dowodzi prawdziwości ocen semantycznych ani fizjologicznego optimum. Wynik nie jest zgodą na tworzenie programów lub zapis kalendarza; przyszła mutacja wymaga ponownej świeżej walidacji i osobnej ścieżki zapisu.' };
+          note: 'Kompletność i spójność źródłowej oceny cyklu została sprawdzona dla bieżących serwerowych payloadów/dat. Serwer nie dowodzi prawdziwości ocen semantycznych ani fizjologicznego optimum. Wynik nie jest zgodą na tworzenie programów lub zapis kalendarza; przyszła mutacja wymaga ponownej świeżej walidacji i osobnej ścieżki zapisu.', beforeConsent: '735: zanim zapytasz o zgodę na zapis, wklej w czacie pełny plan w tabelach Markdown (każda sesja każdego tygodnia/bloku, serie wstępne, rozgrzewka, rozciąganie; gm_coach_build_cycle cycleDraftRef + fullTables:true), chyba że ten sam plan pokazano już w całości.' };
       });
     }
     case 'speediance_execute_training_cycle': {
       cycleExactKeys(args, ['profile', 'cyclePreviewId', 'confirm', ...(Object.hasOwn(args, 'approve_template_deletions') ? ['approve_template_deletions'] : [])], 'cycle execution');
-      if (args.confirm !== true) throw new Error('Cycle execution requires explicit user approval of all displayed sessions and dates.');
+      if (args.confirm !== true) throw new Error('Cycle execution requires explicit user approval of all displayed sessions and dates. Po zgodzie użytkownika: {"profile":"<profil>","cyclePreviewId":"<z podglądu>","confirm":true} (approve_template_deletions tylko gdy podgląd go wymaga).');
       const profile = await resolveProfile(args.profile), draft = cyclePreviews.get(args.cyclePreviewId);
       if (!draft?.review || draft.prepared.profile !== profile || draft.expiresAt <= Date.now()) throw new Error('Fresh reviewed cycle for this exact profile is required.');
       if (draft.review.styleScienceDigest !== cycleStyleScienceDigest(draft.review.evidence, draft.review.decisions)) throw new Error('Zapis cyklu wymaga digestu ukończonej oceny naukowej; ponów gm_coach_review_training_cycle.');
@@ -6672,67 +7390,100 @@ async function dispatchWithCoachingMemory(name, args = {}) {
             if (cyclePreviews.get(args.cyclePreviewId) !== draft || draft.expiresAt <= Date.now()) throw new Error('Reviewed cycle expired; no further mutation permitted.');
             draft.assertAuthorization?.();
             draft.continuation?.assertSource();
-            current = draft.streamed ? await draft.refresh() : await prepareTrainingCycle(draft.input, profile);
+            current = (typeof adoptFrozenCycleContext === 'function' ? adoptFrozenCycleContext : (_frozen, fresh) => fresh)(draft.prepared, draft.streamed ? await draft.refresh() : await prepareTrainingCycle(draft.input, profile));
             if(draft.continuation)draft.continuation.assertCurrent((await readProfileConfig(profile)).config,current);
-            if (current.contextDigest !== draft.prepared.contextDigest || current.facts.prescriptionDigest !== draft.prepared.facts.prescriptionDigest) throw new Error('Cycle context/prescription changed; prepare and review again.');
+            if (current.contextDigest !== draft.prepared.contextDigest || current.facts.prescriptionDigest !== draft.prepared.facts.prescriptionDigest) {
+              const partial = (typeof cycleJournalSummaries === 'function' ? await cycleJournalSummaries(profile, current.sessions.map(row => row.sessionId)).catch(() => []) : []);
+              throw Object.assign(new Error('Cycle context/prescription changed (' + (typeof describeCycleContextDrift === 'function' ? describeCycleContextDrift(draft.prepared, current).join('; ') : 'składnik nieustalony') + '); prepare and review again.' + (partial.length ? ' Częściowy zapis tego cyklu jest w dzienniku (' + partial[0].createdTemplates.map(row => row.sessionId + '=' + row.templateCode).join(', ') + '): nowy podgląd tego samego planu + review + execute dokończy go bez duplikatów.' : '')), { partialCycleWrite: partial });
+            }
             assertCycleStyleApprovalCurrent(current, draft.review);
             const verified = validateTrainingResearchSources(draft.review.evidence);
-            const decisions = normalizeCycleEvidenceCoverage(verified, draft.review.decisions, current.facts.bindingValues);
+            const decisions = draft.review.scienceDeclinedByUser === true && draft.scienceDeclinedByUser === true ? [] : normalizeCycleEvidenceCoverage(verified, draft.review.decisions, current.facts.bindingValues);
             validateEvidenceExcerptAnchors(decisions, verified);
           };
           await revalidate();
           const { config } = await readProfileConfig(profile);
           const paths = profilePaths(profile);
           await assertSafeProfileStorage(paths);
-          if ((await pendingProgramWriteFiles(paths)).length) throw new Error('Unresolved single-program write blocks cycle execution.');
+          const pendingSingleWrites = await pendingProgramWriteFiles(paths);
+          if (pendingSingleWrites.length) {
+            if (typeof describePendingProgramWrites !== 'function') throw Object.assign(new Error('Nierozstrzygnięty zapis pojedynczego programu blokuje zapis cyklu; sprawdź gm_coach_get_local_diagnostics.'), { guardCode: 'pending_write_unknown' });
+            const pendingRows = await describePendingProgramWrites(paths, config);
+            const cycleNames = (current.sessions ?? []).map(session => session?.payload?.name ?? session?.programName);
+            const namesKnown = cycleNames.length > 0 && cycleNames.every(name => typeof name === 'string');
+            const colliding = pendingRows.filter(row => !row.readable || cycleNames.includes(row.programName) || (!namesKnown && !row.uniqueGmTag));
+            if (colliding.length) (typeof guardBlock === 'function' ? guardBlock : (code, message) => { throw Object.assign(new Error(message), { guardCode: code }); })('pending_write_unknown',
+              `Zapis cyklu wstrzymany przed jakąkolwiek zmianą na koncie: nierozstrzygnięty wcześniejszy zapis pojedynczego programu koliduje z tym cyklem (${colliding.map(formatPendingProgramWrite).join('; ')}). Następny krok: gm_coach_reconcile_pending_program_write z marker_id — sprawdzi konto bez zapisu i oznaczy zapis jako zapisany albo niezapisany; gdy nie da się tego ustalić, poda użytkownikowi opcje.`,
+              { pendingProgramWrites: colliding.map(publicPendingProgramWrite) });
+          }
           const dossierDigest = cycleHash({ prescriptionDigest: current.facts.prescriptionDigest, contextDigest: current.contextDigest });
           const rows = current.facts.occurrences.map(({ date, occurrenceId, sessionId }) => ({ date, occurrenceId, sessionId }));
           if (new Set(rows.map(row => row.date)).size !== rows.length) throw new Error('Current calendar executor supports one cycle reservation per day; do not overwrite or merge same-day sessions.');
           rows.forEach(row => normalizeScheduleDate(row.date));
           const calendarFor = async date => (await speedianceApiRequest(profile, `/app/v5/trainingCalendar/monthNew?date=${encodeURIComponent(date.slice(0, 7))}&selectedDeviceType=${config.deviceType}`)).data;
           const collectCalendarTemplateCodes = async () => {
-            const codes = new Set(), now = new Date(), last = rows.map(row => row.date).sort().at(-1) ?? now.toISOString().slice(0, 10);
-            const cursor = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 2, 1));
-            for (let i = 0; i < 24 && cursor.toISOString().slice(0, 7) <= last.slice(0, 7); i++, cursor.setUTCMonth(cursor.getUTCMonth() + 1)) {
-              const data = await calendarFor(cursor.toISOString().slice(0, 10));
+            const codes = new Set(), now = new Date(), last = rows.map(row => row.date).sort().at(-1) ?? localDateString(now);
+            let month = addMonthKey(localDateString(now).slice(0, 7), -2);
+            for (let i = 0; i < 24 && month <= last.slice(0, 7); i++, month = addMonthKey(month, 1)) {
+              const data = await calendarFor(month + '-01');
               if (!Array.isArray(data)) throw new Error('Calendar unavailable; template deletion proposal blocked.');
               for (const day of data) for (const plan of day?.trainingPlanList ?? []) { const code = classifyCalendarTemplateEntry(plan)?.code; if (code) codes.add(String(code)); }
             }
             return [...codes];
           };
-          const ensureTemplateCapacity = async (templates, required, limitOverride) => {
-            const limit = limitOverride ?? detectedTemplateLimits.get(profile);
+          // Duplicate protection comes from the durable journal and this cycle's own codes, never from a (capped) full list.
+          // Speediance lists at most 50 templates (total=0); then each POST must return its exact code (create-response code
+          // plus exact readback), like single create with >=50 templates.
+          const capacityRefusedErrors = new WeakSet();
+          let ownCycleCodes = [], remainingNewSessions = 1;
+          const cycleTemplateList = async () => {
+            try { return { templates: await getSavedCustomTemplates(profile, config.deviceType), complete: true }; }
+            catch (error) {
+              if (!isCappedTemplateListError(error)) throw error;
+              return { templates: (await readSavedCustomTemplatesForRead(profile, config.deviceType, speedianceApiRequest)).templates, complete: false };
+            }
+          };
+          const capacityError = (plan, cause) => { const error = Object.assign(new Error(templateCapacityProposalText(plan, 'wywołaj ponownie zapis tego samego cyklu (speediance_execute_training_cycle lub speediance_execute_training_cycle_draft)')), { code: 'GM_COACH_TEMPLATE_CAPACITY_SHORTAGE', templateCapacity: plan, ...(cause ? { cause } : {}) }); capacityRefusedErrors.add(error); return error; };
+          // Proactive only with a complete list and a limit detected from an earlier API rejection; the quota is otherwise unknown.
+          const ensureTemplateCapacity = async (templates, required) => {
+            const limit = detectedTemplateLimits.get(profile);
             const quick = planTemplateCapacity({ templates, requiredNewTemplates: required, limit, getCode: getTemplateCode });
             if (quick.fits) return { plan: quick, deleted: [] };
-            const plan = planTemplateCapacity({ templates, requiredNewTemplates: required, calendarCodes: await collectCalendarTemplateCodes(), limit, getCode: getTemplateCode });
-            const chosen = selectApprovedTemplateDeletions(plan, args.approve_template_deletions);
-            for (const row of chosen) {
-              const template = templates.find(item => String(getTemplateCode(item)) === row.code);
-              await speedianceApiRequest(profile, `/app/customTrainingTemplate?ids=${encodeURIComponent(String(getSavedTemplateId(template)))}`, { method: 'DELETE' });
-              await deleteProgramCoachNote(profile, row.code).catch(() => false);
-            }
-            const after = (await getSavedCustomTemplates(profile, config.deviceType)).map(item => String(getTemplateCode(item)));
-            if (chosen.some(row => after.includes(row.code))) throw new Error('Approved template deletion not confirmed by list readback; cycle write blocked.');
+            const plan = planTemplateCapacity({ templates, requiredNewTemplates: required, calendarCodes: [...await collectCalendarTemplateCodes(), ...ownCycleCodes], limit, getCode: getTemplateCode });
+            let chosen;
+            try { chosen = selectApprovedTemplateDeletions(plan, args.approve_template_deletions); }
+            catch (error) { if (error?.code === 'GM_COACH_TEMPLATE_CAPACITY_SHORTAGE') throw capacityError({ ...plan, proposalStatus: 'ready', moreTemplatesMayExist: false, excludes: ['calendar-scheduled', 'current-cycle-own'], quotaStatus: 'api-error-detected' }); throw error; }
+            await deleteApprovedTemplatesForCapacity(profile, config.deviceType, chosen, { templates, complete: true });
             return { plan, deleted: chosen };
           };
           const postWithCapacityRetry = async send => {
             try { return await send(); } catch (error) {
-              const detected = detectTemplateLimitFromError(error);
-              if (detected === null) throw error;
-              const templates = await getSavedCustomTemplates(profile, config.deviceType);
-              const limit = detected > 0 ? detected : templates.length;
-              detectedTemplateLimits.set(profile, limit);
-              await ensureTemplateCapacity(templates, 1, limit);
+              // Only an explicit server refusal for lack of template space (transport-owned provenance) opens the proposal.
+              // Isolated execute-branch fixtures may omit the module-scope helper; production always defines it.
+              if (!(typeof isTemplateCapacityRejection === 'function' && isTemplateCapacityRejection(error, profile))) throw error;
+              try {
+                const { listState, plan } = await templateCapacityAfterRejection(profile, config.deviceType, Math.max(1, remainingNewSessions), error, { excludeCodes: ownCycleCodes, dates: rows.map(row => row.date) });
+                if (plan.proposalStatus !== 'ready' || !plan.proposalCoversShortage) throw capacityError(plan, error);
+                let chosen;
+                try { chosen = selectApprovedTemplateDeletions(plan, args.approve_template_deletions); }
+                catch (selectError) { if (selectError?.code === 'GM_COACH_TEMPLATE_CAPACITY_SHORTAGE') throw capacityError(plan, error); throw selectError; }
+                // Deleting slots for later sessions is pointless here: free exactly what this POST needs now.
+                await deleteApprovedTemplatesForCapacity(profile, config.deviceType, chosen.slice(0, 1), listState);
+              } catch (capacityFailure) { capacityRefusedErrors.add(capacityFailure); throw capacityFailure; }
+              // The first POST was explicitly refused by the API (nothing created); this one follows approved, verified deletion.
               return await send();
             }
           };
           const checkCalendar = async record => {
-            const templates = await getSavedCustomTemplates(profile, config.deviceType);
+            const { templates, complete } = await cycleTemplateList();
             const codes = templates.map(getTemplateCode);
             if (codes.some(code => !code) || new Set(codes).size !== codes.length) throw new Error('Ambiguous cycle preflight template list.');
-              const remaining = Object.values(record.sessions).filter(entry => ['new', 'preparing'].includes(entry.state)).length;
-            await ensureTemplateCapacity(templates, remaining);
+            ownCycleCodes = [...new Set(Object.values(record.sessions).flatMap(entry => [entry.templateCode, entry.returnedCode]).filter(code => typeof code === 'string'))];
+            const remaining = Object.values(record.sessions).filter(entry => ['new', 'preparing'].includes(entry.state)).length;
+            remainingNewSessions = remaining;
+            if (complete) await ensureTemplateCapacity(templates, remaining);
             const months = new Map();
+            let conflictSeen = false;
             for (const row of rows) {
               const month = row.date.slice(0, 7);
               if (!months.has(month)) months.set(month, await calendarFor(row.date));
@@ -6741,7 +7492,18 @@ async function dispatchWithCoachingMemory(name, args = {}) {
               if (!absent.verified) throw new Error('Calendar coverage/shape unavailable; cycle mutation blocked.');
               const day = data.find(day => day.date === row.date);
               const reservations = day.trainingPlanList.filter(plan => classifyCalendarTemplateEntry(plan)?.isReservation);
-              if (reservations.length && (!code || reservations.some(plan => classifyCalendarTemplateEntry(plan)?.code !== code) || reservations.length !== 1)) throw new Error('Existing calendar reservation conflicts with cycle; nothing is overwritten.');
+              if (reservations.length && (!code || reservations.some(plan => classifyCalendarTemplateEntry(plan)?.code !== code) || reservations.length !== 1)) conflictSeen = true;
+            }
+            if (conflictSeen) {
+              // 733: list every conflicting date/reservation and compute the first free start (read-only calendar months).
+              const last = rows.map(row => row.date).sort().at(-1);
+              const nextMonth = (key, n = 1) => { const [y, m] = key.split('-').map(Number), t = y * 12 + m - 1 + n; return Math.floor(t / 12) + '-' + String(t % 12 + 1).padStart(2, '0'); };
+              for (let month = rows.map(row => row.date).sort()[0].slice(0, 7), i = 0; i < 6 && month <= nextMonth(last.slice(0, 7), 3); i++, month = nextMonth(month)) {
+                if (!months.has(month)) { try { months.set(month, await calendarFor(month + '-01')); } catch { months.set(month, null); } }
+              }
+              const dayList = date => { const data = months.get(date.slice(0, 7)); if (!Array.isArray(data)) return undefined; return data.find(day => day.date === date)?.trainingPlanList ?? []; };
+              const plan = planCalendarConflicts(rows, dayList, sessionId => record.sessions[sessionId]?.templateCode ?? null, { ownCodes: ownCycleCodes });
+              throw Object.assign(new Error(plan.message ?? 'Existing calendar reservation conflicts with cycle; nothing is overwritten.'), { code: 'GM_COACH_CALENDAR_CONFLICT', calendarConflict: plan });
             }
           };
           const liveSession = async session => current.regenerateSession ? current.regenerateSession(session.sessionId) : current.sessions.find(candidate => candidate.sessionId === session.sessionId);
@@ -6775,31 +7537,58 @@ async function dispatchWithCoachingMemory(name, args = {}) {
           const adoptableJournals = (await readdir(paths.dir).catch(() => [])).filter(name => /^cycle-[a-f0-9]{64}\.json$/.test(name)).map(name => path.join(paths.dir, name));
           // Template saving: identical sessions (payload without name) share one template reserved on every date.
           const saving = typeof mergeIdenticalCycleSessions === 'function' && !continuationIdentity ? mergeIdenticalCycleSessions(current.sessions, rows) : { sessions: current.sessions, occurrences: rows, savedTemplates: 0 };
-          const result = await executeTrainingCycle({ adoptableJournals, journalPath: continuationIdentity?.journalPath??path.join(paths.dir, `cycle-${dossierDigest}.json`), accountFingerprint: savedIdentityAccountFingerprint(config), prescriptionDigest: continuationIdentity?.prescriptionDigest??dossierDigest, continuationCheckpointFloor:draft.continuation?.checkpointFloor??null,
+          // 727 (726 backlog): resume/reconcile by name on the executor path — templates of this cycle (tag + session + week)
+          // already on the account but recorded in no local journal (journal lost/archived) are never created a second time:
+          // the write stops before any POST with the exact names and the confirmed replace path.
+          if (!continuationIdentity && typeof matchTemplatesByName === 'function') {
+            const planned = current.sessions.map(session => ({ sessionId: session.sessionId, name: session.payload?.name })).filter(row => typeof row.name === 'string' && parseTemplateName(row.name)?.scheme === 'gm-726');
+            if (planned.length) {
+              let programs = null; try { programs = (await dispatchWithCoachingMemory('speediance_list_saved_programs', { profile }))?.programs ?? null; } catch { programs = null; }
+              if (Array.isArray(programs)) {
+                const journalCodes = new Set();
+                for (const file of adoptableJournals) { try { for (const entry of Object.values(JSON.parse(await readFile(file, 'utf8'))?.sessions ?? {})) for (const code of [entry?.templateCode, entry?.returnedCode]) if (typeof code === 'string') journalCodes.add(code); } catch { /* unreadable journal: its own guard applies */ } }
+                const orphans = matchTemplatesByName(planned, programs).filter(row => row.codes.some(code => !journalCodes.has(code)));
+                if (orphans.length) throw Object.assign(new Error('Na koncie są już szablony tego cyklu (ta sama nazwa: tag, sesja, tygodnie) spoza dziennika zapisu: ' + orphans.slice(0, 8).map(row => row.name + '=' + row.codes.join('/')).join(', ') + '. Nic nie wysłano. Decyzja użytkownika: zostaw je i zapisz inny cykl albo usuń je za jego zgodą (speediance_delete_saved_program, deleteBaseDigest z odczytu) i zapisz ponownie.'), { code: 'cycle_templates_exist_by_name', templatesByName: orphans });
+              }
+            }
+          }
+          let result;
+          // 725: the exact preview input of this journal (written once, never overwritten) so a partial write can be finished
+          // with exactly this plan later, even when a new build would differ (account state, new version).
+          if (draft.sourceArgs && !draft.streamed && !continuationIdentity && typeof writeCycleResumeSource === 'function') await writeCycleResumeSource(path.join(paths.dir, `cycle-${dossierDigest}.json`), { profile, sessions: saving.sessions.map(({ sessionId, executionDigest }) => ({ sessionId, executionDigest })), sourceArgs: draft.sourceArgs }).catch(() => {});
+          try { result = await executeTrainingCycle({ adoptableJournals, journalPath: continuationIdentity?.journalPath??path.join(paths.dir, `cycle-${dossierDigest}.json`), accountFingerprint: savedIdentityAccountFingerprint(config), prescriptionDigest: continuationIdentity?.prescriptionDigest??dossierDigest, continuationCheckpointFloor:draft.continuation?.checkpointFloor??null,
             isRequestNotSent: (error, operation) => isRequestNotSent(error, profile, operation === 'create' ? '/app/v2/customTrainingTemplate' : '/app/templateReservation'),
             sessions: saving.sessions.map(({ sessionId, executionDigest }) => ({ sessionId, executionDigest })), occurrences: saving.occurrences, revalidate, checkCalendar, verifySession,
+            isDefinitiveCreateRejection: error => capacityRefusedErrors.has(error),
             reconcileSession: async (session, entry) => {
+              // The exact code returned by the uncertain POST was journaled before readback; verifySession reads it exactly.
+              if (typeof entry.returnedCode === 'string') return entry.returnedCode;
               if (!Array.isArray(entry.baselineCodes)) return null;
               const fresh = await liveSession(session);
-              const candidates = (await getSavedCustomTemplates(profile, config.deviceType)).filter(template => !entry.baselineCodes.includes(getTemplateCode(template)) && template.name === fresh.payload.name);
+              const listed = await cycleTemplateList();
+              // A capped list cannot prove that a same-name candidate is the only new template: stay blocked, no replay.
+              if (!listed.complete) return null;
+              const candidates = listed.templates.filter(template => !entry.baselineCodes.includes(getTemplateCode(template)) && template.name === fresh.payload.name);
               if (candidates.length !== 1) return null;
               return getTemplateCode(candidates[0]);
             },
-            createSession: async (session, checkpointBaseline, markDispatch) => {
-              const templates = await getSavedCustomTemplates(profile, config.deviceType), codes = templates.map(getTemplateCode);
+            createSession: async (session, checkpointBaseline, markDispatch, checkpointReturnedCode) => {
+              const { templates, complete: completeList } = await cycleTemplateList(), codes = templates.map(getTemplateCode);
               if (codes.some(code => !code) || new Set(codes).size !== codes.length) throw new Error('Ambiguous template list; cycle POST blocked.');
               assertTemplateSlotAvailable(templates.length);
-              await checkpointBaseline(codes);
+              if (completeList) await checkpointBaseline(codes);
               await revalidate();
               const fresh = await liveSession(session), prepared = await prepareProgramPayload(cloneCycleAdapterPlan(fresh.plan), profile, current.profileFingerprint);
               if (cycleHash(prepared.payload) !== fresh.executionDigest) throw new Error('Session payload changed before POST.');
               const finalCatalog = await currentExerciseCatalog(profile, current.profileFingerprint, { forceRefresh: true });
               const validated = await validatePlanForProfile(fresh.plan, profile, current.profileFingerprint, draft.streamed ? draft.intakeAnswers : draft.input.intakeAnswers, finalCatalog);
               prepared.equipmentSafety = validated.equipmentSafety;
-              const finalTemplates = await getSavedCustomTemplates(profile, config.deviceType);
-              const finalCodes = finalTemplates.map(getTemplateCode);
-              if (finalCodes.some(code => !code) || new Set(finalCodes).size !== finalCodes.length || JSON.stringify([...finalCodes].sort()) !== JSON.stringify([...codes].sort())) throw new Error('Template list changed during cycle preparation; creation POST blocked.');
-              assertTemplateSlotAvailable(finalTemplates.length);
+              if (completeList) {
+                const finalTemplates = await getSavedCustomTemplates(profile, config.deviceType);
+                const finalCodes = finalTemplates.map(getTemplateCode);
+                if (finalCodes.some(code => !code) || new Set(finalCodes).size !== finalCodes.length || JSON.stringify([...finalCodes].sort()) !== JSON.stringify([...codes].sort())) throw new Error('Template list changed during cycle preparation; creation POST blocked.');
+                assertTemplateSlotAvailable(finalTemplates.length);
+              }
               await markDispatch();
               validateEvidenceExcerptAnchors(fresh.plan.decisionEvidence, validateTrainingResearchSources(fresh.plan.evidence));
               validateEvidenceExcerptAnchors(draft.review.decisions, validateTrainingResearchSources(draft.review.evidence));
@@ -6820,7 +7609,9 @@ async function dispatchWithCoachingMemory(name, args = {}) {
                 validateEvidenceExcerptAnchors(draft.review.decisions, validateTrainingResearchSources(draft.review.evidence));
                 validateEvidenceExcerptAnchors(fresh.plan.decisionEvidence, validateTrainingResearchSources(fresh.plan.evidence));
               } }));
-              const resolved = await resolveNewTemplateCode(profile, config.deviceType, response, templates, fresh.payload, prepared.staticLoadContext);
+              const returnedCode = typeof extractUniqueCreateResponseCode === 'function' ? extractUniqueCreateResponseCode(response) : null;
+              if (returnedCode && typeof checkpointReturnedCode === 'function') await checkpointReturnedCode(returnedCode);
+              const resolved = await resolveNewTemplateCode(profile, config.deviceType, response, templates, fresh.payload, prepared.staticLoadContext, { directCodeRequired: !completeList });
               return resolved.templateCode;
             },
             reserve: async (row, code, markDispatch) => {
@@ -6857,7 +7648,32 @@ async function dispatchWithCoachingMemory(name, args = {}) {
               });
             },
             verifyReservation: async (row, code) => inspectTemplateReservationReadback(await calendarFor(row.date), { date: row.date, templateCode: code, deviceType: config.deviceType, add: true }).verified === true
-          });
+          }); } catch (error) {
+            // Coded, non-fatal: the API refused a create for lack of template space (or a detected limit leaves no room).
+            // Nothing was deleted; the refused session stays re-creatable in the journal; deletion needs explicit approval.
+            if (error?.code === 'GM_COACH_CALENDAR_CONFLICT' && error.calendarConflict) {
+              const progress = typeof cycleExecutionProgress === 'function' ? await cycleExecutionProgress(profile, current.sessions.map(row => row.sessionId)).catch(() => null) : null;
+              const c = error.calendarConflict;
+              return { complete: false, profile, operationStatus: 'calendar-conflict', code: 'GM_COACH_CALENDAR_CONFLICT', nonFatal: true, cyclePreviewId: args.cyclePreviewId,
+                conflicts: c.conflicts, reservationNames: c.reservationNames, startDate: c.startDate, firstFreeStartDate: c.firstFreeStartDate, ...(c.sameWeekdaysStartDate ? { sameWeekdaysStartDate: c.sameWeekdaysStartDate } : {}),
+                options: c.options, automaticDeletion: false, progress, nextStep: error.message,
+                note: 'Nic nie nadpisano. Pokaż użytkownikowi daty i nazwy oraz cztery klikane opcje (przesuń start / usuń szablony tych rezerwacji za wyraźną zgodą — nieodwracalne, options[1].templates i how / usuń rezerwacje ręcznie / anuluj). GM Coach nie usuwa niczego automatycznie.' };
+            }
+            if (!capacityRefusedErrors.has(error) || !error.templateCapacity) {
+              // 724: never abort silently: name the exact templates already on the account and how to finish.
+              const partial = (typeof cycleJournalSummaries === 'function' ? await cycleJournalSummaries(profile, saving.sessions.map(row => row.sessionId)).catch(() => []) : []);
+              if (partial.length && error instanceof Error && !error.partialCycleWrite) {
+                error.partialCycleWrite = partial;
+                error.message += ' Częściowy zapis cyklu zachowano w dzienniku ' + partial[0].journal + ': szablony na koncie ' + (partial[0].createdTemplates.map(row => row.sessionId + '=' + row.templateCode + (row.readbackVerified ? '' : ' (odczyt niepotwierdzony)')).join(', ') || 'brak') + '; brakuje ' + partial[0].missingSessions.length + ' sesji. ' + partial[0].howToResume + (partial[0].resumeExactPlan ? ' ' + partial[0].resumeExactPlan.instruction : '');
+              }
+              throw error;
+            }
+            const plan = error.templateCapacity;
+            return { complete: false, profile, operationStatus: 'template-capacity-approval-required', code: 'GM_COACH_TEMPLATE_CAPACITY_SHORTAGE', nonFatal: true, cyclePreviewId: args.cyclePreviewId,
+              templateCapacity: plan, deletionProposal: plan.deletionProposal, consentParameter: 'approve_template_deletions', automaticDeletion: false,
+              progress: typeof cycleExecutionProgress === 'function' ? await cycleExecutionProgress(profile, current.sessions.map(row => row.sessionId)).catch(() => null) : null,
+              nextStep: error.message, note: 'Wcześniej zweryfikowane sesje i daty zostają w dzienniku; po zgodzie użytkownika ponowne wywołanie z approve_template_deletions wznawia cykl od odrzuconej sesji, bez duplikatów i bez ponawiania niepewnych zapisów.' };
+          }
           return { ...result, profile, deloadPolicy: cycleJsonClone(current.facts.organization.deloadPolicy), cyclePrescriptionDigest: current.facts.prescriptionDigest, calendarReadbackVerified: true, note: 'Programy i daty zweryfikowano odczytem. Dziennik blokuje ponowne tworzenie/rezerwacje po niepewnym wyniku; wpis nie uruchamia maszyny automatycznie ani nie monitoruje readiness-triggered.' };
         } finally { draft.executing = false; }
       });
@@ -6962,6 +7778,21 @@ async function dispatchWithCoachingMemory(name, args = {}) {
       }));
     }
     case 'gm_coach_suggest_load': {
+      if (args.exercises !== undefined) {
+        if (!Array.isArray(args.exercises) || !args.exercises.length || args.exercises.length > 40) throw new Error('exercises musi być listą 1–40 ćwiczeń.');
+        const extra = Object.keys(args).filter(key => !['profile', 'exercises'].includes(key));
+        if (extra.length) throw new Error(`W trybie zbiorczym podaj pola ćwiczeń wewnątrz exercises[], a na górze tylko profile i exercises; usuń: ${extra.join(', ')}.`);
+        if (typeof dispatch !== 'function') throw new Error('Tryb zbiorczy wymaga pełnego serwera.');
+        const results = await Promise.all(args.exercises.map(async (item, index) => {
+          if (!item || typeof item !== 'object' || Array.isArray(item) || Object.hasOwn(item, 'exercises') || Object.hasOwn(item, 'profile')) return { index, error: 'Pozycja exercises[] musi być obiektem bez pól profile i exercises.' };
+          try { const { allowedPercent1RMByPreset, ...result } = await dispatch('gm_coach_suggest_load', { ...item, ...(args.profile === undefined ? {} : { profile: args.profile }) }); return { index, ...result }; }
+          catch (error) { return { index, exerciseId: item.exercise_id ?? null, error: error instanceof Error ? error.message : String(error) }; }
+        }));
+        return { profile: await resolveProfile(args.profile), batch: true, count: results.length, errorCount: results.filter(row => row.error).length, results,
+          ...(typeof allowedPercents === 'function' ? { allowedPercent1RMByPreset: Object.fromEntries(['Gain Muscle', 'Stamina', 'Strength'].map(name => [name, allowedPercents(name)])) } : {}),
+          writesToSpeediance: false };
+      }
+      if (args.exercise_id === undefined) throw new Error('Podaj exercise_id (pojedyncze ćwiczenie) albo exercises[] (tryb zbiorczy).');
       if (args.load_method !== undefined && !['reference-client-assessment', 'labatt-reference-epley', 'history-channel-total'].includes(args.load_method)) throw new Error('Nieznana metoda sugestii obciążenia.');
       if (args.load_method === 'history-channel-total') {
         const t = args.channel_target ?? {};
@@ -7020,7 +7851,7 @@ async function dispatchWithCoachingMemory(name, args = {}) {
       if (args.working_weight !== undefined && !['kg', 'lb'].includes(args.unit)) throw new Error('Podana seria robocza wymaga jednostki kg albo lb.');
       if (args.one_rep_max !== undefined && !['kg', 'lb'].includes(args.unit)) throw new Error('Podane 1RM wymaga jednostki kg albo lb.');
       const profile = await resolveProfile(args.profile);
-      return withProfileMutationLock(profile, async () => {
+      const runSuggestLoad = async () => {
         const profileRecord = await readTrainingProfileRecord(profile);
         const profileData = profileRecord?.profileData || {};
         const localMatch = findProfileStrengthAnchor(profileData, args.exercise_id);
@@ -7149,10 +7980,12 @@ async function dispatchWithCoachingMemory(name, args = {}) {
           goalRepRange: range,
           anchor: { oneRepMax: Math.round(anchor.oneRepMax * 10) / 10, unit: anchor.unit, source: anchor.source, ...(anchor.observedAt ? { observedAt: anchor.observedAt } : {}), ...(anchor.datePrecision === 'week' ? { datePrecision: 'week', observationDateSource: 'dayStr' } : {}), ...(anchor.actionLibraryId === undefined ? {} : { actionLibraryId: anchor.actionLibraryId }), kind: anchor.estimateMethod || anchor.approximate === true ? 'estimated-e1RM' : (anchor.anchorKind ?? 'unspecified-oneRepMax'), approximate: Boolean(anchor.estimateMethod) || anchor.approximate === true, ...(anchor.estimateMethod ? { estimateMethod: anchor.estimateMethod, workingSetAssumption: anchor.workingSetAssumption } : {}) },
           suggestions,
+          ...(typeof allowedPercents === 'function' ? { allowedPercent1RMByPreset: Object.fromEntries(['Gain Muscle', 'Stamina', 'Strength'].map(name => [name, allowedPercents(name)])) } : {}),
           writesToSpeediance: false,
           note: 'Statyczna sugestia korzysta z pełnej tabeli klienta referencyjnego, dodatkowego kroku RM i zaokrąglenia zgodnego z porównanymi odpowiedziami suggest_load dla assessment. To adapter oprogramowania, nie dowód faktycznego RIR. Cel dobiera zakres powtórzeń; Smart RM jest odrębnym presetem. dayStr/datePrecision=week opisuje koszyk statystyczny, nie datę ostatniej sesji. To sugestia statyczna, nie dynamiczny odczyt obciążenia ustawionego przez maszynę; wyliczenie nie zapisuje planu ani danych do profilu.'
         };
-      });
+      };
+      return refreshSpeedianceData ? withProfileMutationLock(profile, runSuggestLoad) : runSuggestLoad();
     }
     case 'gm_coach_calculate_sketch_time':
       return calculateSketchTime(args);
@@ -7268,6 +8101,102 @@ async function dispatchWithCoachingMemory(name, args = {}) {
           note: `${history.note}${history.truncated ? ' Osiągnięto limit stron; historia jest częściowa.' : ''}${history.paginationUnknown ? ' API nie ujawniło wiarygodnego wskaźnika dalszych stron; nie zakładaj kompletności.' : ''} sessionHistory, gdy włączone, zawiera oddzielny ograniczony odczyt wykonanych serii; tygodniowe statystyki nie zastępują dat sesji.`
         };
       });
+    }
+    case 'gm_coach_build_cycle': {
+      const buildArgs = args ?? {};
+      let resolveExercise;
+      let catalogStatus = 'not-needed';
+      // 705: every compiling call (also cycleDraftRef only) resolves exercises in the account catalog; the draft keeps raw templates.
+      if (buildArgs.prefetch !== true) {
+        try { const profile = await resolveProfile(buildArgs.profile); const catalog = await currentExerciseCatalog(profile); resolveExercise = createCatalogResolver(catalog.exercises ?? []); catalogStatus = 'loaded'; }
+        catch (error) { catalogStatus = 'unavailable: ' + String(error?.message ?? error).slice(0, 160); }
+      }
+      const draftStore = {
+        save: async input => buildCycleDraftStore.save(input, await cycleDraftRefBinding(input?.profile)),
+        alias: async (previewRef, buildRef) => { buildCycleDraftAliases.set(previewRef, buildRef); while (buildCycleDraftAliases.size > 64) buildCycleDraftAliases.delete(buildCycleDraftAliases.keys().next().value); },
+        peek: async ref => {
+          let entry;
+          try { entry = buildCycleDraftStore.peek(ref); } catch (error) { if (!buildCycleDraftAliases.has(ref)) throw error; entry = buildCycleDraftStore.peek(buildCycleDraftAliases.get(ref)); }
+          const binding = await cycleDraftRefBinding(entry.args.profile);
+          if ((entry.binding.profile ?? null) !== (binding?.profile ?? null) || (entry.binding.fingerprint ?? null) !== (binding?.fingerprint ?? null)) throw Object.assign(new Error('[cycle_draft_ref_invalid] cycleDraftRef należy do innego profilu lub konta.'), { guardCode: 'plan_input_invalid' });
+          return entry.args;
+        }
+      };
+      const verifyCategory = typeof verifyCitationForRequest === 'function' && typeof trainingResearch !== 'undefined'
+        ? (source, category) => {
+          const reasons = [];
+          for (const raw of source.researchBatchIds) {
+            const batchId = raw.trim();
+            const verdict = verifyCitationForRequest(trainingResearch, { batchId, sourceId: source.researchSourceId, title: source.title, year: source.publicationDate, url: source.url, category }, source);
+            if (verdict?.valid === true) return true;
+            reasons.push({ batchId, reason: verdict?.reason ?? 'unknown' });
+          }
+          let expected = null;
+          if (reasons.some(row => /^(title|year|url)_mismatch$/.test(row.reason)) && typeof trainingResearch.getBatch === 'function') for (const row of reasons) {
+            const record = trainingResearch.getBatch(row.batchId)?.sources?.find(item => 'pubmed:' + item.pmid === source.researchSourceId);
+            if (record) { expected = { title: record.title, publicationDate: String(record.year), url: record.url }; break; }
+          }
+          return { valid: false, reasons, expected };
+        }
+        : null;
+      const precheckEvidence = typeof precheckSharedEvidence === 'function' ? (sources, decisions) => precheckSharedEvidence(sources, { decisions, verifyCategory }) : undefined;
+      const previousVariants = typeof buildCyclePreferredVariants !== 'undefined' && buildArgs.prefetch !== true ? buildCyclePreferredVariants.get(await resolveProfile(buildArgs.profile)) : null;
+      const preferredActionIds = previousVariants && Date.now() - previousVariants.at < 6 * 3600_000 ? previousVariants.ids : undefined;
+      // 707: previous cycle variants for every template (calendar before startDate → saved templates, identity view) and
+      // the server-bound declined recovery_context value (build_cycle never reads recovery).
+      const loadPreviousVariants = async ({ startDate, profile: wanted }) => {
+        const profile = await resolveProfile(wanted ?? buildArgs.profile);
+        // 725: variants come from the same previous programs as ramp-up/%1RM (calendar → saved-list fallback, current cycle excluded).
+        if (typeof loadPreviousCyclePrograms === 'function') {
+          const previous = await loadPreviousPrograms({ startDate, profile });
+          const ids = new Set();
+          for (const program of previous.programs ?? []) for (const exercise of program.exercises ?? []) if (Number.isSafeInteger(exercise?.actionLibraryId)) ids.add(exercise.actionLibraryId);
+          return { ids, codes: previous.codes ?? [], ...(previous.source ? { status: previous.source } : {}) };
+        }
+        const start = typeof startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(startDate) ? new Date(startDate + 'T00:00:00Z') : new Date();
+        const months = [...new Set([0, 1, 2].map(back => { const d = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() - back, 1)); return d.toISOString().slice(0, 7); }))];
+        const codes = new Set();
+        const walk = (value, depth = 0) => { if (depth > 8 || !value || typeof value !== 'object' || codes.size >= 12) return; if (Array.isArray(value)) { for (const item of value) walk(item, depth + 1); return; } for (const [key, field] of Object.entries(value)) { if ((key === 'code' || key === 'templateCode') && typeof field === 'string' && /^[A-Za-z0-9._-]{1,128}$/.test(field)) codes.add(field); else walk(field, depth + 1); } };
+        for (const month of months) { try { walk((await dispatchWithCoachingMemory('speediance_get_training_calendar', { profile, month }))?.calendar); } catch { /* month unavailable */ } }
+        const list = [...codes].slice(0, 12);
+        const ids = new Set();
+        const readCodes = async program_codes => { for (const id of collectActionLibraryIds(await dispatchWithCoachingMemory('gm_coach_get_saved_plan_baselines', { profile, program_codes, output_view: 'identity' }))) ids.add(id); };
+        for (let i = 0; i < list.length; i += 4) { try { await readCodes(list.slice(i, i + 4)); } catch { for (const code of list.slice(i, i + 4)) { try { await readCodes([code]); } catch { /* not a saved custom template */ } } } }
+        if (ids.size) noteBuildCycleVariants(profile, [...ids].map(actionLibraryId => ({ actionLibraryId })));
+        return { ids, codes: list };
+      };
+      // 708: previous programs of the cycle before startDate (full saved baseline view, server-side only): templates without
+      // warm-up/stretching take them from the matching previous program. Cached per profile and startDate.
+      const loadPreviousPrograms = async ({ startDate, profile: wanted, excludeTags = [] }) => {
+        const profile = await resolveProfile(wanted ?? buildArgs.profile);
+        const excludeCodes = typeof inProgressCycleTemplateCodes === 'function' ? await inProgressCycleTemplateCodes(profile).catch(() => new Set()) : new Set();
+        const key = profile + '|' + (startDate ?? '') + '|' + [...excludeCodes].sort().join(',') + '|' + [...excludeTags].sort().join(',');
+        const cached = buildCyclePreviousPrograms.get(key);
+        if (cached && Date.now() - cached.at < 30 * 60_000) return cached.value;
+        // 710: calendar newest first + the working twin of a deload week (previous-cycle-programs.mjs).
+        const value = typeof loadPreviousCyclePrograms === 'function' ? await loadPreviousCyclePrograms({ startDate, profile, excludeCodes, excludeTags: new Set([...excludeTags, ...(await cycleJournalSummaries(profile, null, { withResume: false }).catch(() => [])).map(row => row.cycleTag).filter(Boolean)]), dispatch: (tool, toolArgs) => dispatchWithCoachingMemory(tool, toolArgs) }) : { programs: [], codes: [], twins: [] };
+        buildCyclePreviousPrograms.set(key, { at: Date.now(), value });
+        while (buildCyclePreviousPrograms.size > 16) buildCyclePreviousPrograms.delete(buildCyclePreviousPrograms.keys().next().value);
+        return value;
+      };
+      const recoveryBinding = async wanted => { const profile = await resolveProfile(wanted ?? buildArgs.profile); const identity = await readProfileConfig(profile); return recoveryContextDecisionBinding(recoveryContexts.resolve({ profile, accountFingerprint: profileConfigFingerprint(identity.config, identity.password), declaration: normalizeRecoveryContextDeclaration(undefined) })).value; };
+      // 709: preference fields the cycle preview will require (stored profile + intake), reported in the first result.
+      const preferenceFields = async input => { const profile = await resolveProfile(input?.profile ?? buildArgs.profile); const stored = await readTrainingProfileRecord(profile); const intake = { ...(input?.intakeAnswers && typeof input.intakeAnswers === 'object' ? input.intakeAnswers : {}), ...(input?.goal ? { primaryGoal: input.goal } : {}) }; return requiredCyclePreferenceFields(reconcileTrainingStyleAnswers(stored?.profileData || {}, Object.keys(intake).length ? normalizeTrainingProfileData(intake) : {})); };
+      const recentResearch = typeof recentResearchBatchIds === 'undefined' || typeof trainingResearch === 'undefined' ? undefined : () => recentResearchBatchIds.map(id => trainingResearch.getBatch(id)).filter(Boolean).map(batch => ({ batchId: batch.batchId, sources: (batch.sources ?? []).map(({ pmid, title, year, url, matchedCategories }) => ({ pmid, title, year, url, matchedCategories })) }));
+      // 714: stored training profile data for build_cycle (duration ladder of timed work, strength anchors for estimated kg).
+      const profileData = async wanted => { const profile = await resolveProfile(wanted ?? buildArgs.profile); const stored = await readTrainingProfileRecord(profile); return stored?.profileData ?? null; };
+      // 726: catalog unilateral flag (isLeftRight) per exercise for the Speediance session-time formula (metadata cache 6 h; the preview reads the same).
+      const unilateralLookup = async (ids, wanted) => { const profile = await resolveProfile(wanted ?? buildArgs.profile); const out = new Map(); const list = ids.slice(0, 60);
+        for (let i = 0; i < list.length; i += 3) { const batch = list.slice(i, i + 3); const results = await Promise.allSettled(batch.map(id => getExerciseApiMetadata(profile, id))); batch.forEach((id, k) => { if (results[k].status === 'fulfilled') { const flag = resolveStaticLoadMetadata(results[k].value).isUnilateral; const setup = typeof cableSetupOf === 'function' ? cableSetupOf(results[k].value?.detail) : null; out.set(id, { isUnilateral: typeof flag === 'boolean' ? flag : undefined, setup }); } }); }
+        return out; };
+      // 734: account 1RM already read in this session (no new account read here).
+      const observedOneRepMaxes = async wanted => { if (typeof observedAccountOneRepMaxList !== 'function') return []; const profile = await resolveProfile(wanted ?? buildArgs.profile); const state = await readProfileConfig(profile); return observedAccountOneRepMaxList(profile, profileConfigFingerprint(state.config, state.password)); };
+      const confirmedSupersetPairs = async wanted => readSupersetPairs(await resolveProfile(wanted ?? buildArgs.profile));
+      const keepSupersetPairs = async (pairs, wanted) => storeSupersetPairs(await resolveProfile(wanted ?? buildArgs.profile), pairs);
+      const result = await runBuildCycle(buildArgs, { unilateralLookup, confirmedSupersetPairs, keepSupersetPairs, resolveExercise, draftStore, precheckEvidence, preferredActionIds, loadPreviousVariants, loadPreviousPrograms, recoveryBinding, preferenceFields, recentResearch, profileData, observedOneRepMaxes, overrideAuthorizes: typeof overrideAuthorizes === 'function' ? overrideAuthorizes : undefined, recordOverride: typeof recordOverride === 'function' ? recordOverride : undefined, preflight: plan => preflightEvidenceExercises(plan), library: loadScienceLibrary(),
+        preview: previewArgs => dispatchWithCoachingMemory('speediance_preview_training_cycle', previewArgs),
+        describeError: error => { const code = classifyGuardError(error); return { code, message: String(error?.message ?? error).split('\n[GM Coach 703]')[0] }; } });
+      return { ...result, catalogStatus };
     }
     case 'gm_coach_resolve_recovery_context': {
       const profile=await resolveProfile(args.profile);
@@ -7454,6 +8383,95 @@ async function dispatchWithCoachingMemory(name, args = {}) {
         };
       });
     }
+    case 'gm_coach_save_body_measurements': {
+      if (args.consent_confirmed !== true) throw new Error('[body_measurement_consent_required] Zapis pomiarów wymaga prośby i zgody użytkownika (consent_confirmed=true).');
+      if (args.measurements !== undefined && args.import_bundle !== undefined) throw new Error('[body_measurement_invalid] Podaj measurements albo import_bundle, nie oba.');
+      if (args.measurements === undefined && args.import_bundle === undefined && args.remove_dates === undefined) throw new Error('[body_measurement_invalid] Brak measurements, import_bundle lub remove_dates.');
+      const today = localIsoDate();
+      const rawEntries = args.import_bundle !== undefined ? parseBodyMeasurementBundle(args.import_bundle) : (args.measurements ?? []);
+      // 728: one example in every validation error, so a model fixes all fields in one retry instead of 4 (live 1.0.727 test).
+      const bodyMeasurementExample = ' Przykład poprawnego wpisu: {"date":"RRRR-MM-DD","weight":82,"weight_unit":"kg","waist":86,"chest":104,"arm":38,"circumference_unit":"cm"}; pola obwodów: waist, hips, chest, arm, thigh; opcjonalnie body_fat_percent, note.';
+      if (!Array.isArray(rawEntries)) throw new Error('[body_measurement_invalid] measurements musi być tablicą.' + bodyMeasurementExample);
+      const entries = rawEntries.map(entry => { try { return normalizeBodyMeasurement(entry, { today }); } catch (error) { throw new Error(String(error?.message || error) + bodyMeasurementExample); } });
+      const needsImportConsent = args.import_bundle !== undefined || entries.some(entry => entry.source !== 'manual');
+      if (needsImportConsent && args.import_consent_confirmed !== true) throw new Error('[body_measurement_import_consent_required] Dane ze Speediance/Apple/Google lub paczki importu zapisuj tylko, gdy użytkownik je podał i zgodził się na import (import_consent_confirmed=true).');
+      const removeDates = args.remove_dates ?? [];
+      if (!Array.isArray(removeDates) || removeDates.some(date => typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date))) throw new Error('[body_measurement_invalid] remove_dates: daty RRRR-MM-DD.');
+      const profile = await resolveProfile(args.profile);
+      return withProfileMutationLock(profile, async () => {
+        const paths = profilePaths(profile);
+        await assertSafeBodyMeasurementStorage(paths);
+        await mkdir(paths.dir, { recursive: true });
+        await assertSafeBodyMeasurementStorage(paths);
+        let existing = emptyBodyMeasurementRecord();
+        try { existing = parseBodyMeasurementRecord(JSON.parse(await readFile(paths.bodyMeasurements, 'utf8'))); }
+        catch (error) { if (error?.code !== 'ENOENT') { if (error instanceof SyntaxError) throw new Error('Zapisane pomiary ciała mają nieprawidłowy JSON; niczego nie nadpisano.'); throw error; } }
+        const { record, replaced, removed } = mergeBodyMeasurements(existing, entries, { removeDates });
+        await writeTrainingProfileAtomically(paths.bodyMeasurements, record);
+        return { profile, saved: true, storage: 'local-profile', added: entries.length - replaced, replaced, removed, entryCount: record.entries.length, consentGrantedAt: record.consentGrantedAt, trend: bodyMeasurementTrend(record.entries) };
+      });
+    }
+    case 'gm_coach_get_body_measurements': {
+      if (args.start_date !== undefined && (typeof args.start_date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(args.start_date))) throw new Error('[body_measurement_invalid] start_date: RRRR-MM-DD.');
+      const profile = await resolveProfile(args.profile);
+      return withProfileMutationLock(profile, async () => {
+        const record = await readBodyMeasurementRecord(profile);
+        if (!record) return { profile, saved: false, entries: [], trend: bodyMeasurementTrend([]), storage: 'local-profile', note: 'Brak zapisanych pomiarów. Zaproponuj pomiar tylko, gdy pasuje do celu użytkownika.' };
+        const entries = args.start_date ? record.entries.filter(entry => entry.date >= args.start_date) : record.entries;
+        return { profile, saved: true, storage: 'local-profile', consentGrantedAt: record.consentGrantedAt, updatedAt: record.updatedAt, entries, trend: bodyMeasurementTrend(entries), ...(args.include_portable_bundle === true ? { portableBundle: exportBodyMeasurementBundle(record) } : {}) };
+      });
+    }
+    case 'gm_coach_get_progress_report': {
+      if (args.consent_to_read_history !== true) throw new Error('Raport postępów wymaga osobnej, wyraźnej zgody na odczyt historii treningów.');
+      const days = args.days ?? 90, sessionLimit = args.session_limit ?? 20, exerciseIds = args.exercise_ids ?? [];
+      if (!Number.isSafeInteger(days) || days < 28 || days > 365) throw new Error('days musi być od 28 do 365.');
+      if (!Number.isSafeInteger(sessionLimit) || sessionLimit < 1 || sessionLimit > 30) throw new Error('session_limit musi być od 1 do 30.');
+      if (!Array.isArray(exerciseIds) || exerciseIds.length > 6 || new Set(exerciseIds).size !== exerciseIds.length || exerciseIds.some(id => !Number.isSafeInteger(id) || id < 1)) throw new Error('exercise_ids: do 6 unikalnych dodatnich ID.');
+      const profile = await resolveProfile(args.profile);
+      const profileRecord = await readTrainingProfileRecord(profile);
+      const measurementRecord = args.include_measurements === false ? null : await readBodyMeasurementRecord(profile);
+      const measurementTrend = measurementRecord?.entries?.length ? bodyMeasurementTrend(measurementRecord.entries) : null;
+      let profileConfig;
+      try { profileConfig = (await readProfileConfig(profile)).config; }
+      catch (error) {
+        if (error?.code !== 'GM_COACH_PROFILE_CONFIG_MISSING') throw error;
+        // 725: a local-only profile (no Speediance account) still gets a report from local measurements.
+        const report = buildProgressReport({ today: localIsoDate(), days, sessionDates: [], exercises: [], expectedSessionsPerWeek: null, measurementTrend });
+        return { profile, readOnly: true, accountConnected: false, scope: 'local-measurements-only', ...report, patterns: null,
+          trainingHistory: { status: 'requires-account', note: 'Historia treningów, trend siły, stagnacja i regularność wymagają połączonego konta Speediance (speediance_connect_account). Ten raport obejmuje tylko lokalne pomiary ciała tego profilu.' },
+          ...(exerciseIds.length ? { ignoredExerciseIds: exerciseIds } : {}),
+          presentation: measurementTrend ? 'Powiedz jasno, że to raport tylko z lokalnych pomiarów (bez konta nie ma historii treningów). Pokaż trend pomiarów; przy trendIndicative zaznacz, że to orientacyjne. Zaproponuj klikane opcje: połącz konto / zapisz kolejny pomiar.' : 'Brak konta i brak pomiarów: powiedz to wprost i zaproponuj klikane opcje: połącz konto Speediance / zapisz pierwszy pomiar.' };
+      }
+      const reader = createNativeWorkoutReader({ apiRead: apiPath => speedianceApiRequest(profile, apiPath), deviceType: profileConfig.deviceType });
+      const historyReport = await reader.workoutsReport(days);
+      const sessionDates = [...historyReport.mobileSessions, ...historyReport.calendarCompletedSessions].map(row => row.date).filter(date => typeof date === 'string');
+      const exercises = [], exerciseErrors = [];
+      let exerciseSelection = { source: 'requested' };
+      if (!exerciseIds.length) {
+        // 725: without exercise_ids pick the most often trained main (strength) exercises from recent completed sessions instead of guessing IDs.
+        try {
+          const catalog = await currentExerciseCatalog(profile);
+          const ranking = await rankCompletedExerciseGroups({ summaries: historyReport.mobileSessions, maxSessions: Math.min(12, sessionLimit + 4), fetchSession: ({ trainingId, type }) => readSessionForProfile(profile, trainingId, type) });
+          const main = ranking.ranked.map(row => ({ ...row, record: catalog.exerciseRecordsById?.get(row.groupId) })).filter(row => row.record && row.record.kind === 'strength');
+          const suggestions = main.slice(0, 8).map(row => ({ groupId: row.groupId, name: row.record.title, sessions: row.sessions, sets: row.sets, lastDate: row.lastDate }));
+          exerciseIds.push(...suggestions.filter(row => row.sessions >= 2).slice(0, 4).map(row => row.groupId));
+          exerciseSelection = { source: 'auto-most-trained', scannedSessionCount: ranking.scannedSessionCount, failedSessionCount: ranking.failedSessionCount, selectedIds: [...exerciseIds], suggestions,
+            note: exerciseIds.length ? 'Wybrano automatycznie najczęściej trenowane ćwiczenia główne (min. 2 sesje) z ostatnich sesji. Pokaż listę suggestions jako klikane opcje, jeśli użytkownik chce inne ćwiczenia.' : 'Za mało powtarzających się ćwiczeń głównych w ostatnich sesjach; zaproponuj suggestions jako klikane opcje zamiast zgadywać ID.' };
+        } catch (error) { exerciseSelection = { source: 'auto-most-trained', status: 'unavailable', note: 'Nie udało się ustalić najczęstszych ćwiczeń; zapytaj użytkownika o 2–4 ćwiczenia główne (klikane opcje).', error: String(error?.message ?? error).slice(0, 160) }; }
+      }
+      for (const exerciseId of exerciseIds) {
+        try {
+          const history = await dispatchWithCoachingMemory('gm_coach_get_exercise_history', { profile, exercise_id: exerciseId, include_sessions: true, session_days: days, session_limit: sessionLimit, limit: 1, max_pages: 1, consent_to_read_history: true });
+          const sessionHistory = history.sessionHistory ?? {};
+          exercises.push({ groupId: exerciseId, name: history.exercise?.name ?? String(exerciseId), matches: [...(sessionHistory.matches ?? []), ...(sessionHistory.calendarSessionHistory?.matches ?? [])], partial: sessionHistory.partial !== false || sessionHistory.available === false });
+        } catch (error) { exerciseErrors.push({ groupId: exerciseId, error: String(error?.message ?? error).slice(0, 200) }); }
+      }
+      const report = buildProgressReport({ today: localIsoDate(), days, sessionDates, exercises, expectedSessionsPerWeek: profileRecord?.profileData?.sessionsPerWeek ?? null, measurementTrend });
+      return { profile, readOnly: true, accountConnected: true, ...report, exerciseSelection, exerciseErrors,
+        ...(report.measurements ? {} : { measurementsHint: 'Brak lokalnych pomiarów w tym profilu (pomiary są zapisywane per profil).' }),
+        coverage: { mobileHistoryCoverage: historyReport.mobileHistoryCoverage?.status ?? 'unknown', calendarCompletedHistoryCoverage: historyReport.calendarCompletedHistoryCoverage?.status ?? 'unknown', sessionCountMayIncludeCrossSourceDuplicates: true, note: 'Sesje z raportu mobilnego i kalendarza kursów/AI liczone razem bez łączenia identyfikatorów; trainingDays jest odporne na duplikaty. Historia może być częściowa.' },
+        presentation: 'Pokaż summaryTable jako tabelę Markdown (Ćwiczenie | Sesje | Start | Teraz | Rekord | Zmiana % | Status), potem 2–4 zdania komentarza; stagnację omawiaj pytaniami z questionsToConsider.' };
+    }
     case 'gm_coach_delete_training_profile': {
       if (args.confirm !== true) throw new Error('Usunięcie profilu trenerskiego zablokowane: wymagane jest confirm=true po jawnej prośbie użytkownika.');
       const profile = await resolveProfile(args.profile);
@@ -7606,7 +8624,7 @@ async function dispatchWithCoachingMemory(name, args = {}) {
     case 'speediance_get_training_calendar': {
       const month = args.month;
       if (typeof month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
-        throw new Error('month musi mieć poprawną wartość YYYY-MM.');
+        throw new Error('month musi mieć poprawną wartość YYYY-MM. Przykład: {"profile":"<profil>","month":"2026-12"} (jeden miesiąc na wywołanie).');
       }
       const profile = await resolveProfile(args.profile);
       const { config } = await readProfileConfig(profile);
@@ -7677,6 +8695,10 @@ async function dispatchWithCoachingMemory(name, args = {}) {
         })),
         count: templates.length,
         listCompleteness: observed.completeness,
+        ...(observed.completeness.status === 'complete' ? { listStatus: 'complete', moreTemplatesMayExist: false } : {
+          listStatus: 'partial', moreTemplatesMayExist: true, visibleCount: templates.length,
+          ...(observed.verificationDiagnostics?.problem ? { listLimitDiagnostic: observed.verificationDiagnostics.problem } : {}),
+          partialListDisclosure: 'Speediance zwraca najwyżej 50 szablonów (total=0), więc to są szablony widoczne w API; konto może mieć ich więcej. To nie jest błąd i nie wymaga usuwania. Szablon spoza listy można odczytać, zaplanować lub edytować po dokładnym kodzie (np. z wyniku zapisu lub kalendarza); zapis nowych planów i cykli działa bez pełnej listy.' }),
         canUseListForMutation: false,
         mutationReadinessReason: 'Lista jest wynikiem odczytu. Ta flaga nie ocenia możliwości utworzenia nowego planu; właściwą gotowość sprawdza speediance_preview_program dla dokładnego planu.',
         templateSlots: observed.completeness.status === 'complete' ? summarizeTemplateDemand(templates.length) : { used: null, observedCount: templates.length, limit: null, left: null, shortage: null, quotaStatus: 'unknown', reason: 'partial-template-list' },
@@ -7686,7 +8708,7 @@ async function dispatchWithCoachingMemory(name, args = {}) {
     case 'gm_coach_get_saved_plan_baselines': {
       cycleExactKeys(args,['profile','program_codes','output_view'],'saved plan baselines');
       if(args.output_view!==undefined&&!['full','identity'].includes(args.output_view))throw new Error('Unknown saved baseline output_view.');
-      if (!Array.isArray(args.program_codes) || args.program_codes.length < 1 || args.program_codes.length > 4 || new Set(args.program_codes).size !== args.program_codes.length || args.program_codes.some(code=>typeof code!=='string'||!/^[A-Za-z0-9._-]{1,128}$/.test(code))) throw new Error(Array.isArray(args.program_codes) && args.program_codes.length > 4 ? 'gm_coach_get_saved_plan_baselines przyjmuje najwyżej 4 kody na wywołanie; podano ' + args.program_codes.length + '. Nic nie odczytano; pominięte byłyby: ' + args.program_codes.slice(4).join(', ') + '. Podziel kody na wywołania po 4.' : 'Provide 1–4 unique exact saved program codes.');
+      if (!Array.isArray(args.program_codes) || args.program_codes.length < 1 || args.program_codes.length > 4 || new Set(args.program_codes).size !== args.program_codes.length || args.program_codes.some(code=>typeof code!=='string'||!/^[A-Za-z0-9._-]{1,128}$/.test(code))) throw new Error(Array.isArray(args.program_codes) && args.program_codes.length > 4 ? 'gm_coach_get_saved_plan_baselines przyjmuje najwyżej 4 kody na wywołanie; podano ' + args.program_codes.length + '. Nic nie odczytano; pominięte byłyby: ' + args.program_codes.slice(4).join(', ') + '. Podziel kody na wywołania po 4.' : 'Provide 1–4 unique exact saved program codes. Przykład: {"profile":"<profil>","program_codes":["<kod z speediance_list_saved_programs>"]}.');
       const profile=await resolveProfile(args.profile);
       const {config}=await readProfileConfig(profile);
       const readBinding=assertUnitMemoryAccountBinding(config,null);
@@ -7704,6 +8726,7 @@ async function dispatchWithCoachingMemory(name, args = {}) {
       const failed=remaining.find(result=>result.status==='rejected');
       if(failed)throw failed.reason;
       const programs=[firstProgram,...remaining.map(result=>result.value)];
+      if(typeof noteBuildCycleVariants==='function')noteBuildCycleVariants(profile,programs);
       const programSummary=programs.map(row=>({code:row.code,name:row.name,exerciseCount:row.exercises.length,setCount:row.exercises.reduce((sum,exercise)=>sum+exercise.sets.length,0)}));
       if(args.output_view==='identity'){
         const identities=new Map();
@@ -7718,10 +8741,12 @@ async function dispatchWithCoachingMemory(name, args = {}) {
         }
         return {profile,programSummary,identities:[...identities.values()],unresolved,identityComplete:unresolved.length===0,readOnly:true,programCreatedByThisCall:false,writeAuthorized:false, note:'Observed saved-template IDs only. Exact catalog variant and accessory preflight still required; this view omits set dose.'};
       }
-      return {profile,programSummary,programs,readOnly:true,programCreatedByThisCall:false,writeAuthorized:false,note:'Every requested code is listed in programSummary. Preserve all sets; exact catalog variant/accessories, dose, science and preview remain separate gates.'};
+      return {profile,programSummary,programs,...(typeof analyzeSavedProgramStructure==='function'?{programStructure:analyzeSavedProgramStructure(programs)}:{}),readOnly:true,programCreatedByThisCall:false,writeAuthorized:false,note:'Every requested code is listed in programSummary. programStructure lists weeks/blocks/deload, per-exercise week-to-week progression, techniques and suggestedBaseline (last working week before deload). Preserve all sets; exact catalog variant/accessories, dose, science and preview remain separate gates.'};
     }
     case 'gm_coach_prepare_plan_inputs': {
-      return collectPlanInputs(args,{
+      const { planned_exercises: plannedExercises, ...planInputArgs } = args ?? {};
+      if (plannedExercises !== undefined && (!Array.isArray(plannedExercises) || plannedExercises.length > 20 || plannedExercises.some(item => typeof item !== 'string' || !item.trim() || item.length > 120))) throw new Error('planned_exercises: lista do 20 fraz (1–120 znaków).');
+      const planInputs = await collectPlanInputs(planInputArgs,{
         resolveProfile,readProfileConfig,accountFingerprint:({config,password})=>profileConfigFingerprint(config,password),
         readTrainingProfile:profile=>dispatchWithCoachingMemory('gm_coach_get_training_profile',{profile}),
         readCalendar:(profile,month)=>dispatchWithCoachingMemory('speediance_get_training_calendar',{profile,month}),
@@ -7729,6 +8754,17 @@ async function dispatchWithCoachingMemory(name, args = {}) {
         readAthlete:(profile,days)=>dispatchWithCoachingMemory('gm_coach_get_athlete_snapshot',{profile,days,consent_to_read_history:true,include_reported_health:false}),
         readDetail:detailArgs=>dispatchWithCoachingMemory('speediance_get_session_detail',detailArgs)
       });
+      const planAssumptions = typeof planAssumptionsFrom === 'function' ? planAssumptionsFrom(planInputs.trainingProfile) : undefined;
+      const earlierVariantIds = typeof buildCyclePreferredVariants !== 'undefined' && Date.now() - (buildCyclePreferredVariants.get(planInputs.profile)?.at ?? 0) < 6 * 3600_000 ? [...(buildCyclePreferredVariants.get(planInputs.profile)?.ids ?? [])] : [];
+      if (typeof buildCyclePreferredVariants !== 'undefined' && typeof collectActionLibraryIds === 'function') buildCyclePreferredVariants.set(planInputs.profile, { ids: collectActionLibraryIds(planInputs), at: Date.now() });
+      if (typeof noteBuildCycleVariants === 'function') noteBuildCycleVariants(planInputs.profile, earlierVariantIds.map(actionLibraryId => ({ actionLibraryId })));
+      if (!plannedExercises?.length) return { ...planInputs, ...(planAssumptions ? { planAssumptions } : {}) };
+      const searches = await Promise.allSettled(plannedExercises.map(query => dispatchWithCoachingMemory('speediance_search_exercises', { profile: planInputs.profile, query, limit: 5 })));
+      const variantCandidates = searches.map((outcome, index) => outcome.status === 'fulfilled'
+        ? { query: plannedExercises[index], candidates: (outcome.value?.exercises ?? []).slice(0, 5).map(exercise => Object.fromEntries(Object.entries(exercise).filter(([key, value]) => ['id', 'groupId', 'actionLibraryId', 'title', 'name', 'loadType', 'availability', 'missingAccessories', 'variants', 'actionLibraryList'].includes(key) && value !== undefined))) }
+        : { query: plannedExercises[index], error: String(outcome.reason?.message ?? outcome.reason).slice(0, 300) });
+      const allowedPercent1RM = typeof allowedPercents === 'function' ? Object.fromEntries(['Gain Muscle', 'Strength', 'Stamina'].map(name => { try { return [name, allowedPercents(name.toLowerCase())]; } catch { return [name, null]; } })) : null;
+      return { ...planInputs, ...(planAssumptions ? { planAssumptions } : {}), variantCandidates, allowedPercent1RM, variantNote: 'Kandydaci z aktualnego katalogu (do 5 na frazę). actionLibraryId kopiuj dokładnie; pełny preview nadal sprawdza katalog, sprzęt i krzywą %1RM.' };
     }
     case 'gm_coach_get_completed_session_details': {
       const completedBatch = await readCompletedSessionBatch(args,{
@@ -8168,8 +9204,8 @@ async function dispatchWithCoachingMemory(name, args = {}) {
       });
     }
     case 'speediance_delete_saved_program': {
-      if (args.confirm !== true) throw new Error('Kasowanie zablokowane: wymagana jest wyraźna zgoda użytkownika po pokazaniu nazwy, kodu i skutków.');
-      if (typeof args.base_digest !== 'string' || !/^[a-f0-9]{64}$/.test(args.base_digest)) throw new Error('Przed kasowaniem pobierz speediance_get_saved_program i przekaż jego baseDigest.');
+      if (args.confirm !== true) throw new Error('Kasowanie zablokowane: wymagana jest wyraźna zgoda użytkownika po pokazaniu nazwy, kodu i skutków. Po zgodzie: {"profile":"<profil>","program_code":"<kod>","program_name":"<dokładna nazwa>","base_digest":"<baseDigest z speediance_get_saved_program>","confirm":true}.');
+      if (typeof args.base_digest !== 'string' || !/^[a-f0-9]{64}$/.test(args.base_digest)) throw new Error('Przed kasowaniem pobierz speediance_get_saved_program i przekaż jego baseDigest (w widoku presentation: deleteBaseDigest).');
       if (typeof args.program_name !== 'string' || !args.program_name.trim()) throw new Error('Podaj dokładną nazwę szablonu widoczną w speediance_get_saved_program.');
       const profile = await resolveProfile(args.profile);
       return withProfileMutationLock(profile, async () => {
@@ -8244,16 +9280,27 @@ async function dispatchWithCoachingMemory(name, args = {}) {
               }
             } catch (error) { pendingMarkerResolved = { moved: false, error: String(error?.message ?? error).slice(0, 200) }; }
           }
+          // 735: deleting a template also deletes its reservations (live 1.0.726); confirm it by a read-only calendar readback.
+          let calendarAfterDelete;
+          const verifyDates = Array.isArray(args.verify_calendar_dates) ? [...new Set(args.verify_calendar_dates.filter(d => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)))].slice(0, 62) : [];
+          if (verifyDates.length) {
+            const months = new Map();
+            for (const month of new Set(verifyDates.map(d => d.slice(0, 7)))) { try { const data = (await speedianceApiRequest(profile, `/app/v5/trainingCalendar/monthNew?date=${encodeURIComponent(month)}&selectedDeviceType=${config.deviceType}`))?.data; months.set(month, Array.isArray(data) ? data : null); } catch { months.set(month, null); } }
+            const dayList = date => { const data = months.get(date.slice(0, 7)); if (!Array.isArray(data)) return undefined; return data.find(day => day.date === date)?.trainingPlanList ?? []; };
+            const check = reservationsRemainingAfterDelete(dayList, current.code, verifyDates);
+            calendarAfterDelete = { ...check, note: check.cleared ? 'Odczyt kalendarza: rezerwacje tego szablonu zniknęły ze wszystkich podanych dat.' : (check.remaining.length ? 'Odczyt kalendarza: rezerwacje nadal są w dniach ' + check.remaining.join(', ') + '. Powiedz to użytkownikowi wprost; zaproponuj ręczne usunięcie w aplikacji Speediance albo shift_start. Nie ponawiaj DELETE.' : 'Nie udało się odczytać kalendarza dla dni ' + check.unreadable.join(', ') + '; nie twierdź, że rezerwacje zniknęły. Sprawdź speediance_get_training_calendar.') };
+          }
           return {
             deleted: true,
             verified: true,
+            ...(calendarAfterDelete ? { calendarAfterDelete } : {}),
             coachNotesRemoved,
             pendingMarkerResolved,
             profile,
             programCode: current.code,
             programName: current.name,
             result: { code: result.code, message: result.message || 'OK' },
-            note: `Szablon zniknął z listy zapisanych programów. ${coachNotesRemoved ? 'GM Coach usunął przypisane do niego lokalne notatki.' : 'Nie potwierdzono usunięcia lokalnych notatek GM Coach; mogły nie istnieć lub ich czyszczenie się nie powiodło.'} API jest reverse-engineered; sprawdź powiązane rezerwacje kalendarza. Kasowanie może też wpłynąć na historię wykonań.`
+            note: `Szablon zniknął z listy zapisanych programów. ${coachNotesRemoved ? 'GM Coach usunął przypisane do niego lokalne notatki.' : 'Nie potwierdzono usunięcia lokalnych notatek GM Coach; mogły nie istnieć lub ich czyszczenie się nie powiodło.'} API jest reverse-engineered; usunięcie szablonu kasuje też jego rezerwacje — ${calendarAfterDelete ? calendarAfterDelete.note : 'potwierdź to odczytem kalendarza (verify_calendar_dates albo speediance_get_training_calendar).'} Kasowanie może też wpłynąć na historię wykonań.`
           };
         } catch {
           return {
@@ -8398,40 +9445,155 @@ async function dispatchWithCoachingMemory(name, args = {}) {
     }
     case 'gm_coach_reconcile_pending_program_write': {
       if (args.confirm !== true) throw new Error('Potwierdź uzgodnienie dokładnego istniejącego szablonu.');
-      if (typeof args.program_code !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(args.program_code)) throw new Error('Wymagany dokładny kod szablonu.');
+      // 726 (live 1.0.725: journal of a replaced cycle, GA.A pending, 0/25 reservations, its template deleted by the user,
+      // stayed in diagnostics forever): an explicitly confirmed abandon archives the journal (+ resume sidecar) after a
+      // read-only check that none of its templates is still on the account.
+      if (args.abandon_cycle_journal !== undefined) {
+        const journalName = args.abandon_cycle_journal;
+        if (typeof journalName !== 'string' || !/^cycle-[a-f0-9]{64}\.json$/.test(journalName)) throw new Error('abandon_cycle_journal: podaj nazwę journal z cycleWritesInProgress (cycle-<64 hex>.json).');
+        const profile = await resolveProfile(args.profile);
+        const row = (await cycleJournalSummaries(profile, null, { withResume: false })).find(entry => entry.journal === journalName);
+        if (!row) throw new Error('Nie ma takiego nieukończonego dziennika cyklu w tym profilu; niczego nie zmieniono.');
+        const stillOnAccount = [];
+        for (const created of row.createdTemplates ?? []) {
+          try { await dispatchWithCoachingMemory('speediance_get_saved_program', { profile, program_code: created.templateCode }); stillOnAccount.push(created.sessionId + '=' + created.templateCode); } catch { /* not readable = deleted */ }
+        }
+        // 726: also by name — templates of the journal's cycle tag still on the account (journal codes may be incomplete).
+        let journalTag = null; try { journalTag = cycleTagOfArgs(JSON.parse(await readFile(path.join(profilePaths(profile).dir, journalName.replace(/\.json$/, '.source.json')), 'utf8'))?.sourceArgs); } catch { journalTag = null; }
+        if (journalTag) { try { for (const program of (await dispatchWithCoachingMemory('speediance_list_saved_programs', { profile }))?.programs ?? []) if (parseTemplateName(program?.name)?.cycleTag === journalTag && !stillOnAccount.some(item => item.endsWith('=' + program.code))) stillOnAccount.push(String(program.name) + '=' + program.code); } catch { /* list unavailable: journal codes only */ } }
+        // 727 (live 1.0.726: 7 fresh templates deleted by hand, ~16 extra calls): replace_journal_templates=true (the user's
+        // explicit consent to replace the unfinished write with a corrected plan) deletes ONLY this journal's templates —
+        // codes recorded in the journal or named with the journal's own cycle tag — each after a fresh exact read (name +
+        // digest), then archives the journal. Anything not deleted keeps the journal (no archive, no retry).
+        const replaced = [], replacedNames = [];
+        if (stillOnAccount.length && args.replace_journal_templates === true) {
+          const failed = [];
+          for (const item of [...stillOnAccount]) {
+            const code = item.slice(item.lastIndexOf('=') + 1);
+            try {
+              const { config } = await readProfileConfig(profile);
+              const current = await getSavedTemplateByCode(profile, config.deviceType, code, { exactCodeLookup: true });
+              const ownTag = parseTemplateName(current?.name)?.cycleTag;
+              if (!(row.createdTemplates ?? []).some(created => created.templateCode === code) && (!journalTag || ownTag !== journalTag)) { failed.push(item + ' (nie należy do tego dziennika)'); continue; }
+              const out = await dispatchWithCoachingMemory('speediance_delete_saved_program', { profile, program_code: code, program_name: current.name, base_digest: savedTemplateDigest(current), confirm: true });
+              if (out?.deleted === false) failed.push(item + ' (' + (out.verification ?? 'nie usunięto') + ')'); else { replaced.push(item); replacedNames.push(current.name); }
+            } catch (error) { failed.push(item + ' (' + String(error?.message ?? error).slice(0, 120) + ')'); }
+          }
+          if (failed.length) throw new Error(`Zastąpienie niedokończonego zapisu: usunięto ${replaced.length} (${replaced.join(', ') || 'brak'}), nie usunięto ${failed.join(', ')}. Dziennik zostaje; nie ponawiaj automatycznie — sprawdź listę szablonów.`);
+          stillOnAccount.length = 0;
+        }
+        if (stillOnAccount.length) throw new Error(`Dziennik nadal ma szablony na koncie (${stillOnAccount.join(', ')}); nie porzucono go. Za zgodą użytkownika na zastąpienie niedokończonego zapisu poprawionym planem: to samo wywołanie z replace_journal_templates=true (usuwa tylko szablony tego dziennika i archiwizuje go), albo dokończ ten sam plan.`);
+        return withProfileMutationLock(profile, async () => {
+          const dir = profilePaths(profile).dir, archive = path.join(dir, `archived-cycle-journals-${new Date().toLocaleDateString('sv-SE').replace(/-/g, '')}`);
+          await mkdir(archive, { recursive: true });
+          for (const file of [journalName, journalName.replace(/\.json$/, '.source.json')]) { try { await rename(path.join(dir, file), path.join(archive, file)); } catch (error) { if (error?.code !== 'ENOENT') throw error; } }
+          // 727: pending-write markers of the deleted templates (e.g. the uncertain one that stopped the write) go to the archive too.
+          const paths727 = profilePaths(profile);
+          for (const name of replacedNames) { const marker = scopedProgramPendingPath(paths727, name); try { await rename(marker, path.join(archive, path.basename(marker))); } catch (error) { if (error?.code !== 'ENOENT') throw error; } }
+          return { profile, abandonedCycleJournal: journalName, archivedTo: path.basename(archive), templatesChecked: (row.createdTemplates ?? []).length, ...(replaced.length ? { templatesDeleted: replaced, readyForCorrectedPlan: true } : {}), accountChanged: replaced.length > 0, note: 'Dziennik zarchiwizowany (nie skasowany); nie pojawi się już w cycleWritesInProgress.' };
+        });
+      }
+      if ((args.program_code !== undefined || args.schedule_preview_id !== undefined) && (typeof args.program_code !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(args.program_code))) throw new Error('Wymagany dokładny kod szablonu.');
       const profile = await resolveProfile(args.profile);
       if (args.schedule_preview_id === undefined) {
-        // 680: zwykły (nie-QuickTest) program — rozstrzygnij znacznik tylko przy dokładnej, jedynej nazwie na kompletnej liście. Nic nie zapisuje na koncie.
-        const programName = args.program_name;
-        if (typeof programName !== 'string' || !programName.trim()) throw new Error('Zwykły program: podaj program_name (dokładna nazwa ze znacznika) i program_code. QuickTest: podaj schedule_preview_id.');
-        if (/^Test\b.*\[GM-[a-f0-9]{24}\]$/i.test(programName)) throw new Error('Nazwa QuickTest: użyj ścieżki z schedule_preview_id (speediance_preview_saved_program_schedule z quickTestSession=true).');
+        const programName = args.program_name, markerId = args.marker_id;
+        if (markerId !== undefined && (typeof markerId !== 'string' || !/^(legacy|[a-f0-9]{16}|[a-f0-9]{64})$/.test(markerId))) throw new Error('marker_id: użyj markerId z gm_coach_get_local_diagnostics albo z komunikatu blokady.');
+        if (markerId === undefined && (typeof programName !== 'string' || !programName.trim())) throw new Error('Zwykły program: podaj marker_id (z gm_coach_get_local_diagnostics lub komunikatu blokady) albo program_name ze znacznika. QuickTest z rezerwacją: podaj schedule_preview_id.');
+        if (markerId === undefined && args.program_code !== undefined && /^Test\b.*\[GM-[a-f0-9]{24}\]$/i.test(programName)) throw new Error('Nazwa QuickTest: użyj ścieżki z schedule_preview_id (speediance_preview_saved_program_schedule z quickTestSession=true).');
         return withProfileMutationLock(profile, async () => {
           const { config } = await readProfileConfig(profile);
           const paths = profilePaths(profile);
           await assertSafeProfileStorage(paths);
+          const knownRows = typeof describePendingProgramWrites === 'function' ? await describePendingProgramWrites(paths, config) : [];
+          const candidateFiles = markerId !== undefined
+            ? knownRows.filter(row => row.markerId === markerId || row.markerDigest === markerId).map(row => row.file)
+            : [scopedProgramPendingPath(paths, programName), paths.pendingWrite];
           let markerFile = null, markerText = null, marker = null;
-          for (const file of [scopedProgramPendingPath(paths, programName), paths.pendingWrite]) {
+          for (const file of candidateFiles) {
             const stat = await optionalLstat(file);
             if (!stat?.isFile() || stat.isSymbolicLink() || stat.size > 16 * 1024) continue;
             const text = await readFile(file, 'utf8');
-            let parsed; try { parsed = JSON.parse(text); } catch { continue; }
-            if (parsed?.programName === programName && (parsed.profile === undefined || parsed.profile === profile)) { markerFile = file; markerText = text; marker = parsed; break; }
+            let parsed; try { parsed = JSON.parse(text); } catch { parsed = null; }
+            if (markerId !== undefined || (parsed?.programName === programName && (parsed.profile === undefined || parsed.profile === profile))) { markerFile = file; markerText = text; marker = parsed; break; }
           }
-          if (!markerFile) throw new Error('Brak lokalnego znacznika pending o dokładnie tej nazwie programu; niczego nie zmieniono.');
-          if (marker.accountFingerprint !== undefined && marker.accountFingerprint !== savedIdentityAccountFingerprint(config)) throw new Error('Znacznik należy do innego konta; zachowano go.');
-          const current = await getSavedTemplateByCode(profile, config.deviceType, args.program_code, { exactCodeLookup: true });
-          if (current.name !== programName) throw new Error('Szablon o podanym kodzie ma inną nazwę niż znacznik; znacznik zachowano.');
-          const observed = await getVerifiedSavedCustomTemplates(profile, config.deviceType, speedianceApiRequest);
-          if (observed.completeness.status !== 'complete') throw new Error('Lista szablonów jest niekompletna; nie da się potwierdzić jedynej nazwy. Znacznik zachowano.');
-          const sameName = observed.templates.filter(template => template?.name === programName);
-          if (sameName.length !== 1 || getTemplateCode(sameName[0]) !== current.code) throw new Error(`Na kompletnej liście jest ${sameName.length} szablonów o tej nazwie (wymagany dokładnie 1 o kodzie ${args.program_code}); znacznik zachowano.`);
-          if (await readFile(markerFile, 'utf8') !== markerText) throw new Error('Znacznik zmienił się podczas kontroli; zachowano go.');
-          const resolvedDir = path.join(paths.dir, `resolved-pending-writes-${new Date().toLocaleDateString('sv-SE').replace(/-/g, '')}`);
-          await mkdir(resolvedDir, { recursive: true });
-          const target = path.join(resolvedDir, `${path.basename(markerFile, '.json')}-reconciled-${current.code}.json`);
-          await writeFile(target, JSON.stringify({ ...marker, resolvedTemplateCode: current.code, resolvedAt: new Date().toISOString(), resolution: 'exact-unique-name-readback' }, null, 2));
-          await unlink(markerFile);
-          return { profile, programCode: current.code, programName, pendingWriteReconciled: true, resolution: 'exact-unique-name-readback', movedTo: path.join(path.basename(resolvedDir), path.basename(target)), templateCreated: false, scheduled: false, accountWrites: 0 };
+          const listing = knownRows.length ? ` Znaczniki tego profilu: ${knownRows.map(formatPendingProgramWrite).join('; ')}.` : ' Ten profil nie ma żadnych znaczników.';
+          if (!markerFile) throw new Error(`Brak lokalnego znacznika pending o ${markerId !== undefined ? 'tym marker_id' : 'dokładnie tej nazwie programu'}; niczego nie zmieniono.${typeof describePendingProgramWrites === 'function' ? listing : ''}`);
+          if (marker && marker.profile !== undefined && marker.profile !== profile) throw new Error('Znacznik należy do innego profilu; zachowano go.');
+          if (marker?.accountFingerprint !== undefined && marker.accountFingerprint !== savedIdentityAccountFingerprint(config)) throw new Error('Znacznik należy do innego konta; zachowano go.');
+          const name = typeof marker?.programName === 'string' && marker.programName.trim() ? marker.programName : null;
+          const gmTagged = Boolean(name) && /\s\[GM-[a-f0-9]{24}\]$/i.test(name);
+          const quickTest = Boolean(name) && /^Test\b.*\[GM-[a-f0-9]{24}\]$/i.test(name);
+          const markerBase = path.basename(markerFile, '.json');
+          const identity = { markerId: markerBase === 'pending-program-write' ? 'legacy' : markerBase.slice('pending-program-write-'.length, 'pending-program-write-'.length + 16),
+            programName: name, scheduleDate: marker?.scheduleDate ?? null, startedAt: marker?.startedAt ?? null, profile, quickTest };
+          const moveMarker = async (resolution, extra = {}) => {
+            if (await readFile(markerFile, 'utf8') !== markerText) throw new Error('Znacznik zmienił się podczas kontroli; zachowano go.');
+            const resolvedDir = path.join(paths.dir, `resolved-pending-writes-${new Date().toLocaleDateString('sv-SE').replace(/-/g, '')}`);
+            await mkdir(resolvedDir, { recursive: true });
+            const target = path.join(resolvedDir, `${markerBase}-${extra.resolvedTemplateCode ? 'reconciled-' + extra.resolvedTemplateCode : resolution}.json`);
+            await writeFile(target, JSON.stringify({ ...(marker && typeof marker === 'object' ? marker : { unreadableMarker: true }), ...extra, resolvedAt: new Date().toISOString(), resolution }, null, 2));
+            await unlink(markerFile);
+            return path.join(path.basename(resolvedDir), path.basename(target));
+          };
+          if (args.program_code !== undefined && name) {
+            if (quickTest) throw new Error('Nazwa QuickTest: użyj ścieżki z schedule_preview_id (speediance_preview_saved_program_schedule z quickTestSession=true).');
+            const current = await getSavedTemplateByCode(profile, config.deviceType, args.program_code, { exactCodeLookup: true });
+            if (current.name !== name) throw new Error('Szablon o podanym kodzie ma inną nazwę niż znacznik; znacznik zachowano.');
+            let observed = null;
+            try { observed = await getVerifiedSavedCustomTemplates(profile, config.deviceType, speedianceApiRequest); } catch { observed = null; }
+            const complete = observed?.completeness?.status === 'complete';
+            if (!complete && !gmTagged) throw new Error('Lista szablonów jest niekompletna, a nazwa nie ma unikalnego znacznika [GM-…]; nie da się potwierdzić jedynej nazwy. Znacznik zachowano.');
+            const sameName = (observed?.templates ?? []).filter(template => template?.name === name);
+            if (sameName.length > 1 || (sameName.length === 1 && getTemplateCode(sameName[0]) !== current.code) || (complete && sameName.length !== 1)) throw new Error(`Na ${complete ? 'kompletnej' : 'widocznej'} liście jest ${sameName.length} szablonów o tej nazwie (wymagany dokładnie 1 o kodzie ${args.program_code}); znacznik zachowano.`);
+            const resolution = complete ? 'exact-unique-name-readback' : 'exact-code-readback-unique-gm-tag';
+            const movedTo = await moveMarker(resolution, { resolvedTemplateCode: current.code });
+            return { profile, programCode: current.code, programName: name, pendingProgramWrite: identity, pendingWriteReconciled: true, templateExists: true, resolution, movedTo, templateCreated: false, scheduled: false, accountWrites: 0 };
+          }
+          let observed = null, listUnavailable = false;
+          if (name) { try { observed = await getVerifiedSavedCustomTemplates(profile, config.deviceType, speedianceApiRequest); } catch { listUnavailable = true; } }
+          const complete = observed?.completeness?.status === 'complete';
+          const sameName = name && observed ? observed.templates.filter(template => template?.name === name) : [];
+          if (sameName.length === 1 && (gmTagged || complete)) {
+            const code = getTemplateCode(sameName[0]);
+            const current = code ? await getSavedTemplateByCode(profile, config.deviceType, code, { exactCodeLookup: true }) : null;
+            if (current?.name === name) {
+              if (quickTest) return { profile, pendingProgramWrite: identity, pendingWriteReconciled: false, templateExists: true, programCode: code, decisionRequired: true,
+                userMessage: `Testowy program „${name}” jest zapisany na koncie (kod ${code}); brakuje tylko rezerwacji w kalendarzu.`,
+                options: [
+                  { id: 'schedule_quicktest', label: 'Dodaj ten test do kalendarza', action: `speediance_preview_saved_program_schedule z quickTestSession=true dla kodu ${code}, potem to narzędzie z schedule_preview_id i program_code=${code}.` },
+                  { id: 'close_marker', label: 'Zostaw test bez rezerwacji i zamknij znacznik', action: `To narzędzie z marker_id=${identity.markerId} i program_code pominiętym, z userOverride (codes:["pending_write_unknown"], słowa użytkownika w reason i confirmPendingWriteDidNotHappen).` }
+                ] };
+              const movedTo = await moveMarker('list-name-and-code-readback', { resolvedTemplateCode: code });
+              return { profile, programCode: code, programName: name, pendingProgramWrite: identity, pendingWriteReconciled: true, templateExists: true, resolution: 'list-name-and-code-readback', movedTo, templateCreated: false, scheduled: false, accountWrites: 0,
+                userMessage: `Program „${name}” jest zapisany na koncie (kod ${code}). Znacznik zamknięto; nie twórz go ponownie.` };
+            }
+          }
+          if (name && complete && sameName.length === 0) {
+            const movedTo = await moveMarker('absent-on-complete-list', { templateExists: false });
+            return { profile, programName: name, pendingProgramWrite: identity, pendingWriteReconciled: true, templateExists: false, resolution: 'absent-on-complete-list', movedTo, templateCreated: false, scheduled: false, accountWrites: 0,
+              userMessage: `Programu „${name}” nie ma na pełnej liście szablonów — wcześniejszy zapis się nie odbył. Znacznik zamknięto; w razie potrzeby utwórz program ponownie.` };
+          }
+          const why = !name ? 'znacznik jest nieczytelny'
+            : listUnavailable ? 'nie udało się odczytać listy szablonów'
+            : sameName.length > 1 ? `na liście jest ${sameName.length} szablonów o tej nazwie (prawdopodobny duplikat)`
+            : `Speediance zwrócił ${observed?.templates?.length ?? 0} szablonów bez tej nazwy, ale nie potwierdził, że to pełna lista`;
+          const userMessage = `Nie da się automatycznie ustalić, czy program ${name ? '„' + name + '”' : identity.markerId}${identity.startedAt ? ' (zapis rozpoczęty ' + String(identity.startedAt).replace('T', ' ').slice(0, 16) + ' UTC' + (identity.scheduleDate ? ', data treningu ' + identity.scheduleDate : '') + ')' : ''} zapisał się na koncie: ${why}. Ten znacznik blokuje tylko ponowne utworzenie tego samego programu; nie blokuje nowego cyklu o innych nazwach.`;
+          if (typeof overrideAuthorizes === 'function' && overrideAuthorizes('pending_write_unknown')) {
+            recordOverride('pending_write_unknown', userMessage);
+            const words = typeof userOverrideContext !== 'undefined' ? userOverrideContext.getStore()?.override : null;
+            const movedTo = await moveMarker('abandoned-by-user', { templateExists: 'unknown', userReason: words?.reason ?? null, userConfirmation: words?.confirmPendingWriteDidNotHappen ?? null });
+            return { profile, programName: name, pendingProgramWrite: identity, pendingWriteReconciled: true, templateExists: 'unknown', resolution: 'abandoned-by-user', movedTo, templateCreated: false, scheduled: false, accountWrites: 0,
+              userConfirmation: words?.confirmPendingWriteDidNotHappen ?? null,
+              duplicateRisk: 'Jeśli ten program jednak istnieje na koncie, ponowne utworzenie programu o tej treści da duplikat. Zapis cyklu go nie duplikuje.' };
+          }
+          return { profile, pendingProgramWrite: identity, pendingWriteReconciled: false, templateExists: 'unknown', decisionRequired: true,
+            checked: { listStatus: listUnavailable ? 'unavailable' : complete ? 'complete' : observed ? 'partial' : 'not-read', visibleTemplates: observed?.templates?.length ?? 0, sameNameVisible: sameName.length },
+            userMessage,
+            options: [
+              { id: 'exists_in_app', label: 'Ten program jest w aplikacji Speediance — zamknij znacznik', action: `To narzędzie ponownie z marker_id=${identity.markerId}, confirm=true i userOverride {authorized:true, codes:["pending_write_unknown"], reason i confirmPendingWriteDidNotHappen = dosłowne słowa użytkownika}. Szablon zostaje na koncie.` },
+              { id: 'not_in_app', label: 'Tego programu nie ma w aplikacji — porzuć zapis', action: `Jak wyżej (marker_id=${identity.markerId}, userOverride z kodem pending_write_unknown i słowami użytkownika).`, risk: 'Jeśli program jednak istnieje, jego ponowne utworzenie da duplikat.' },
+              { id: 'keep_marker', label: 'Zostaw znacznik i zapisz cykl', action: 'Znacznik nie blokuje cyklu o innych nazwach szablonów; kontynuuj zapis cyklu.' }
+            ] };
         });
       }
       return withProfileMutationLock(profile, async () => {
@@ -8495,7 +9657,21 @@ async function dispatchWithCoachingMemory(name, args = {}) {
           const exact = await getSavedTemplateByCode(profile, config.deviceType, args.program_code, { exactCodeLookup: true });
           uniqueCodes = sameTemplateName(exact, args.program_name.trim()) ? [args.program_code] : [];
         } else {
-          const templates = await getSavedCustomTemplates(profile, config.deviceType);
+          let templates;
+          try { templates = await getSavedCustomTemplates(profile, config.deviceType); }
+          catch (error) {
+            // Accounts may hold more than 50 templates (capped list). The reviewed schedule preview already bound an exact
+            // code; otherwise a name match on the visible rows cannot exclude a hidden duplicate, so ask for the exact code.
+            if (!isCappedTemplateListError(error)) throw error;
+            const previewCode = writeApprovals.get(args.schedule_preview_id)?.scheduleCode;
+            if (typeof previewCode === 'string') {
+              const exact = await getSavedTemplateByCode(profile, config.deviceType, previewCode, { exactCodeLookup: true });
+              templates = sameTemplateName(exact, args.program_name.trim()) ? [{ ...exact, code: previewCode }] : [];
+            } else {
+              const visible = (await readSavedCustomTemplatesForRead(profile, config.deviceType, speedianceApiRequest)).templates.filter((template) => sameTemplateName(template, args.program_name.trim()) && getTemplateCode(template));
+              throw new Error(`Lista szablonów API jest ograniczona do 50 pozycji (konto może mieć więcej), więc sama nazwa „${args.program_name.trim()}” nie wyklucza ukrytego duplikatu. Podaj program_code${visible.length ? ' (widoczny kandydat: ' + [...new Set(visible.map(getTemplateCode))].slice(0, 5).join(', ') + ')' : ' (np. z wyniku zapisu lub kalendarza)'}; niczego nie zmieniono.`);
+            }
+          }
           const matches = templates.filter((template) => sameTemplateName(template, args.program_name.trim()) && getTemplateCode(template));
           uniqueCodes = [...new Set(matches.map(getTemplateCode))];
         }
@@ -8638,6 +9814,7 @@ async function dispatchWithCoachingMemory(name, args = {}) {
         return {gmCoachSessionRowingTelemetry:summary};
       };
       let sessionType = args.type;
+      let probedPayload = null;
       let dateBinding = { status: 'not-requested', requestedDate: null, sourceEndpoint: null };
       if (!sessionType || args.date !== undefined && ['program','free'].includes(sessionType)) {
         const reader = createNativeWorkoutReader({apiRead:detailRead,deviceType:(await readProfileConfig(profile)).config.deviceType});
@@ -8648,20 +9825,39 @@ async function dispatchWithCoachingMemory(name, args = {}) {
           const matches = summaries.filter(row => String(row.training_id) === id && row.date === args.date);
           if (matches.length !== 1 || matches[0].kind !== sessionType) throw new Error('Dated session identity is missing, ambiguous or does not match the requested namespace.');
         } else {
-          const resolved = await reader.resolveAutomaticSession(id,summaries,args.date);
-          sessionType = resolved.type;
+          try {
+            const resolved = await reader.resolveAutomaticSession(id,summaries,args.date);
+            sessionType = resolved.type;
+          } catch (resolveError) {
+            if (args.date !== undefined) throw resolveError;
+            // Typ nieznany: tylko odczyty znanych endpointów szczegółów; odrzucenie jednego nie zatrzymuje kolejnych prób.
+            const probe = await reader.probeSessionNamespaces(id);
+            if (!probe.found) throw Object.assign(new Error('Nie rozpoznano typu sesji, a żaden znany endpoint szczegółów jej nie potwierdził: ' + JSON.stringify(probe.attempts) + '. ' + (resolveError?.message ?? '')), { cause: resolveError });
+            sessionType = probe.kind;
+            probedPayload = probe.payload;
+          }
         }
         if (args.date !== undefined && ['program','free'].includes(sessionType)) dateBinding = { status: 'checked', requestedDate: args.date, sourceEndpoint: '/mobile/v2/report/userTrainingDataRecord', identityMatch: 'exact-id-date-and-namespace' };
       }
       if (['course','ai'].includes(sessionType)) {
         const reader = createNativeWorkoutReader({ apiRead:detailRead, deviceType: (await readProfileConfig(profile)).config.deviceType });
-        const payload = await reader.calendarSession(id,sessionType,args.date);
+        const payload = probedPayload ?? await reader.calendarSession(id,sessionType,args.date);
         const annotated = parseCliJson(await annotateWorkoutForProfile(JSON.stringify(payload),profile),'Completed calendar session');
         const heart = await addHeart(payload,sessionType);
         const rowing = await addRowing(payload,sessionType);
         return { ...annotated, ...heart, ...rowing, gmCoachSessionReadback: { source:'speediance-api-calendar-identity',partial:!Array.isArray(payload.detail)||payload.detail.length===0,fallback:{attempted:false,status:'not-needed'},identityProvenance:payload.identityProvenance,dateBinding:args.date === undefined ? dateBinding : {status:'checked',requestedDate:args.date,sourceEndpoint:'/app/v5/trainingCalendar/monthNew',identityMatch:'exact-trainingId-date-and-calendar-namespace'} } };
       }
-      const session = await readSessionForProfile(profile, id, sessionType, includeTelemetry ? {apiRead:boundTelemetryRead} : undefined);
+      let session;
+      try { session = await readSessionForProfile(profile, id, sessionType, includeTelemetry ? {apiRead:boundTelemetryRead} : undefined); }
+      catch (readError) {
+        if (readError?.apiCode === undefined && !/^API Speediance/.test(String(readError?.message ?? ''))) throw readError;
+        // Odrzucony typ z podsumowania (np. oficjalny program raportowany jako program/free): spróbuj pozostałych znanych endpointów tylko do odczytu.
+        const probeReader = createNativeWorkoutReader({ apiRead:detailRead, deviceType: (await readProfileConfig(profile)).config.deviceType });
+        const probe = await probeReader.probeSessionNamespaces(id, { skip: [sessionType] });
+        if (!probe.found) throw Object.assign(new Error(readError.message + ' Pozostałe znane endpointy szczegółów też nie potwierdziły sesji: ' + JSON.stringify(probe.attempts)), { code: readError.code, apiCode: readError.apiCode, apiMessage: readError.apiMessage, apiEndpoint: readError.apiEndpoint, cause: readError });
+        sessionType = probe.kind;
+        session = { payload: probe.payload, source: 'namespace-probe-after-rejection', partial: false, fallback: { attempted: true, status: 'probed-other-namespace' } };
+      }
       const annotated = parseCliJson(await annotateWorkoutForProfile(JSON.stringify(session.payload), profile), 'Szczegóły ukończonej sesji');
       if(includeTelemetry && (session.payload.training_id !== undefined && String(session.payload.training_id)!==id || session.payload.kind!==sessionType)) throw new Error('Tożsamość szczegółów sesji nie potwierdza odczytu telemetrii sesji.');
       const heart = await addHeart(session.payload,sessionType);
@@ -8700,11 +9896,22 @@ async function dispatchWithCoachingMemory(name, args = {}) {
       });
     }
     case 'gm_coach_find_exercise_candidates': {
-      cycleExactKeys(args,['profile','requests','perRequestLimit'],'exercise candidate index');
+      // 730: one example in the input error, so a model that sent `goals` fixes it in one retry (live 1.0.729 test).
+      const candidateExample=' Przykład poprawnego wejścia: {"requests":[{"section":"main","terms":"bench press"},{"section":"warmup","terms":"band pull apart"}]}; szukane frazy idą w requests[].terms, opcjonalnie requests[].groupId, muscleLabel, perRequestLimit.';
+      try { cycleExactKeys(args,['profile','requests','perRequestLimit'],'exercise candidate index'); }
+      catch (error) { if (error?.message && !error.message.includes('Przykład poprawnego wejścia')) error.message += candidateExample; throw error; }
       const profile=await resolveProfile(args.profile);
-      const {config}=await readProfileConfig(profile);
+      const profileSelectionNote=await profileSelectionNoteFor(args.profile,profile);
+      // 734 (live 1.0.733 on a profile without an account: bare configuration error): the Speediance catalog is read from the
+      // profile's own account; another profile's account is never borrowed (profile isolation). Clear next step instead.
+      let config;
+      try { ({config}=await readProfileConfig(profile)); }
+      catch (error) { if (['GM_COACH_PROFILE_CONFIG_MISSING','GM_COACH_PROFILE_EMAIL_MISSING'].includes(error?.code)) throw Object.assign(new Error(`[exercise_catalog_needs_account] Profil „${profile}” nie ma połączonego konta Speediance, a katalog ćwiczeń pochodzi z konta tego profilu (GM Coach nie pożycza konta innego profilu). Następny krok (klikane opcje): 1) połącz konto tego profilu: speediance_connect_account; 2) użyj profilu z kontem (speediance_list_accounts) — tylko jeśli to ten sam użytkownik; 3) bez konta: opisz wzorce ruchu (np. wiosłowanie, face pull, mostek biodrowy) bez nazw z katalogu.`),{code:error.code,cause:error}); throw error; }
       const [catalog,inventory]=await Promise.all([loadSpeedianceExerciseLibrary(profile,config.deviceType),readOwnedEquipment(profile)]);
-      return {profile,...buildExerciseCandidateIndex(catalog.exercises,inventory,args.requests,args.perRequestLimit??8),catalogStatus:catalog.catalogStatus,incompleteCategories:catalog.incompleteCategories.slice(0,20),catalogRetrievedAt:catalog.retrievedAt};
+      let candidateIndex;
+      try { candidateIndex=buildExerciseCandidateIndex(catalog.exercises,inventory,args.requests,args.perRequestLimit??5); }
+      catch (error) { if (error?.message && !error.message.includes('Przykład poprawnego wejścia')) error.message += candidateExample; throw error; }
+      return {profile,...(profileSelectionNote?{profileSelectionNote}:{}),...candidateIndex,catalogStatus:catalog.catalogStatus,incompleteCategories:catalog.incompleteCategories.slice(0,20),catalogRetrievedAt:catalog.retrievedAt};
     }
     case 'speediance_search_exercises': {
       const query = args.query ?? '';
@@ -8721,6 +9928,7 @@ async function dispatchWithCoachingMemory(name, args = {}) {
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw new Error('limit musi być liczbą całkowitą od 1 do 200.');
       if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('offset musi być nieujemną liczbą całkowitą.');
       const profile = await resolveProfile(args.profile);
+      const profileSelectionNote = await profileSelectionNoteFor(args.profile, profile);
       return withProfileMutationLock(profile, async () => {
         const { config } = await readProfileConfig(profile);
         const inventory = await readOwnedEquipment(profile);
@@ -8804,6 +10012,7 @@ async function dispatchWithCoachingMemory(name, args = {}) {
         const nextOffset = offset + exercises.length < filtered.length ? offset + exercises.length : null;
         return {
           profile,
+          ...(profileSelectionNote ? { profileSelectionNote } : {}),
           exercises,
           count: exercises.length,
           totalMatching: filtered.length,
@@ -8954,6 +10163,8 @@ async function dispatchWithCoachingMemory(name, args = {}) {
         profile,
         `/app/actionLibraryGroup/userActionStatPage?id=${encodeURIComponent(String(args.exercise_id))}&pageNo=${page}&pageSize=${pageSize}`
       );
+      // 734: an explicit kg 1RM in this read is remembered for the build_cycle ramp (session memory, same profile/account).
+      if (typeof noteObservedAccountOneRepMax === 'function') { try { const state = await readProfileConfig(profile); const selected = selectBestOneRepMaxCandidate(extractExplicitOneRepMaxCandidates(response, args.exercise_id, 'unknown'), 'kg'); if (selected.candidate) noteObservedAccountOneRepMax(profile, profileConfigFingerprint(state.config, state.password), args.exercise_id, selected.candidate); } catch { /* diagnostics only */ } }
       return {
         profile,
         ...summarizeExerciseStatisticsResponse(response, args.exercise_id),
@@ -8986,7 +10197,7 @@ async function dispatchWithCoachingMemory(name, args = {}) {
       return {
         profile, quickTestSession: true, operationStatus: 'read-only', mutationSent: false,
         missingInputs,
-        requiredPreferenceReviews: [...assessment.checks, ...assessment.reviews]
+        requiredPreferenceReviews: preferenceAssessmentItems(assessment)
           .filter(item => item.status === 'unresolved-review-required')
           .map(item => ({ field: item.field, exerciseIndex: item.exerciseIndex ?? null, scopeDigest: item.scopeDigest, userAnswerRequired: item.requested === 'ask', limitation: item.limitation })),
         blockedPreferences: assessment.checks.filter(item => item.status === 'confirmed-contradiction')
@@ -9023,11 +10234,11 @@ async function dispatchWithCoachingMemory(name, args = {}) {
       if (normalizedPlan.quickTestSession === true && args[existingTemplatePreview] !== true) bindQuickTestUniqueName(normalizedPlan);
       const validated = await validatePlanForProfile(normalizedPlan, profile, fingerprint, args.intakeAnswers, exerciseCatalog, { preparePreferenceReviews: args.preparePreferenceReviews === true || args[existingTemplatePreview] !== true, savedEditNarrowScope: args[existingTemplatePreview] === true && Array.isArray(args.allowed_changes) && args.allowed_changes.length > 0 && args.allowed_changes.every((value) => ['load', 'rest', 'exercise_order', 'resistance_mode'].includes(value)) });
       const { plan, intakeFingerprint, intakeAudit, equipmentSafety } = validated;
-      if (args.preparePreferenceReviews === true || args[existingTemplatePreview] !== true && plan.preferenceCompliance.status === 'unresolved-review-required') {
-        const assessment = plan.preferenceCompliance;
+      if (args.preparePreferenceReviews === true || args[existingTemplatePreview] !== true && plan.preferenceCompliance?.status === 'unresolved-review-required') {
+        const assessment = plan.preferenceCompliance ?? {};
         return { profile, operationStatus: 'preference-review-preparation', readOnly: true, mutationSent: false, writeReady: false, approvalIssued: false, scientificApproval: false,
-          requiredPreferenceReviews: [...assessment.checks, ...assessment.reviews].filter(item => item.status === 'unresolved-review-required').map(item => ({ field: item.field, exerciseIndex: item.exerciseIndex ?? null, scopeDigest: item.scopeDigest, userAnswerRequired: item.requested === 'ask', limitation: item.limitation })),
-          preferenceReviewsSkeleton: { note: 'Szkielet bez oceny: wypełnij decision i rationale po faktycznej ocenie planu wobec tej preferencji i wyślij ten sam plan z preferenceReviews. userConfirmed dodaj tylko po odpowiedzi użytkownika (userAnswerRequired=true). Nie zastępuje oceny ani zgody.', preferenceReviews: [...assessment.checks, ...assessment.reviews].filter(item => item.status === 'unresolved-review-required').map(item => ({ scopeDigest: item.scopeDigest, field: item.field, decision: 'reviewed-compatible', rationale: '', ...(item.requested === 'ask' ? { userAnswerRequired: true } : {}) })) },
+          requiredPreferenceReviews: preferenceAssessmentItems(assessment).filter(item => item.status === 'unresolved-review-required').map(item => ({ field: item.field, exerciseIndex: item.exerciseIndex ?? null, scopeDigest: item.scopeDigest, userAnswerRequired: item.requested === 'ask', limitation: item.limitation })),
+          preferenceReviewsSkeleton: { note: 'Szkielet bez oceny: wypełnij decision i rationale po faktycznej ocenie planu wobec tej preferencji i wyślij ten sam plan z preferenceReviews. userConfirmed dodaj tylko po odpowiedzi użytkownika (userAnswerRequired=true). Nie zastępuje oceny ani zgody.', preferenceReviews: preferenceAssessmentItems(assessment).filter(item => item.status === 'unresolved-review-required').map(item => ({ scopeDigest: item.scopeDigest, field: item.field, decision: 'reviewed-compatible', rationale: '', ...(item.requested === 'ask' ? { userAnswerRequired: true } : {}) })) },
           preferenceCompliance: assessment,
           note: 'Read-only scoped preference preparation. Review these exact scopes, then request the ordinary preview without preparePreferenceReviews. This result never authorizes saving.' };
       }
@@ -9115,6 +10326,8 @@ async function dispatchWithCoachingMemory(name, args = {}) {
       // Izolowane testy dispatch nie mają helpera; produkcyjna mapa zgód i tak wymaga digestu.
       const scienceAssessment = typeof scienceAssessmentDigestFor === 'function' ? { status: preview.researchReviewStatus, planDigest: scienceAssessmentPlanDigest, digest: scienceAssessmentDigestFor(preview.researchReviewStatus, scienceAssessmentPlanDigest) } : undefined;
       if (scienceAssessment) preview.scienceAssessmentDigest = scienceAssessment.digest;
+      if (writeReady && args[existingTemplatePreview] !== true && plan.quickTestSession !== true && typeof rememberProgramPreviewSessionPlan === 'function') rememberProgramPreviewSessionPlan(id, profile, fingerprint, args);
+      if (writeReady && plan.quickTestSession !== true && typeof recordPlanScienceAssessments === 'function') recordPlanScienceAssessments(plan, 'preview');
       if (writeReady) writeApprovals.set(id, {
         id,
         profile,
@@ -9221,9 +10434,12 @@ async function dispatchWithCoachingMemory(name, args = {}) {
         }
         const savedTrainingProfile = await readTrainingProfileRecord(profile);
         const exerciseCatalog = await currentExerciseCatalog(profile, fingerprint);
-        let createArgs = args;
+        // Deletion consent is an operation parameter, never part of the reviewed plan, digest or retained source.
+        const { approve_template_deletions: approvedTemplateDeletions, ...planOnlyArgs } = args;
+        if (approvedTemplateDeletions !== undefined && (!Array.isArray(approvedTemplateDeletions) || approvedTemplateDeletions.length > 100 || new Set(approvedTemplateDeletions).size !== approvedTemplateDeletions.length || approvedTemplateDeletions.some(code => typeof code !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(code)))) throw new Error('Invalid approve_template_deletions.');
+        let createArgs = planOnlyArgs;
         if (approval.plan?.quickTestSession === true || approval.directCodeRequired === true) {
-          if (args.name === approval.requestedName) createArgs = { ...args, name: approval.plan.name };
+          if (args.name === approval.requestedName) createArgs = { ...planOnlyArgs, name: approval.plan.name };
           else if (args.name !== approval.plan.name) throw new Error('Nazwa różni się od nazwy dokładnie pokazanej w podglądzie. Użyj nazwy podglądu; zapis nie został wysłany.');
         }
         const importedPolicy=resolveImportedRmPolicy(createArgs,profile,fingerprint);
@@ -9280,13 +10496,49 @@ async function dispatchWithCoachingMemory(name, args = {}) {
           await writeFile(pendingPath, pendingRecordText, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
         }
         try {
-          const result = await speedianceApiRequest(profile, '/app/v2/customTrainingTemplate', { method: 'POST', body: approval.payload, beforeSend: (config, password) => {
+          const sendCreate = () => speedianceApiRequest(profile, '/app/v2/customTrainingTemplate', { method: 'POST', body: approval.payload, beforeSend: (config, password) => {
             // Approval has already been consumed. Awaited template/storage/session
             // preflight must not carry an expired authorization across dispatch.
             recoveryBeforeSend(profile,fingerprint,plan)(config, password);
             assertCycleTrainingProfileCurrent(profilePaths(profile).coachingProfile,approval.trainingProfileDigest);
             if (approval.expiresAt < Date.now()) throw new Error('Podgląd wygasł przed wysłaniem. Przygotuj nowy podgląd i uzyskaj zgodę.');
           } });
+          let result, templatesDeletedForCapacity = [];
+          try { result = await sendCreate(); }
+          catch (createError) {
+            // Only an explicit server refusal for lack of template space (transport-owned provenance) is handled here;
+            // every other failure keeps the existing uncertain/no-replay handling below.
+            if (!(typeof isTemplateCapacityRejection === 'function' && isTemplateCapacityRejection(createError, profile))) throw createError;
+            let capacity, chosen = null;
+            try {
+              capacity = await templateCapacityAfterRejection(profile, profileConfig.deviceType, 1, createError, { dates: plan.scheduleDate ? [plan.scheduleDate] : [] });
+              if (capacity.plan.proposalStatus === 'ready' && capacity.plan.proposalCoversShortage && approvedTemplateDeletions !== undefined) {
+                try { chosen = selectApprovedTemplateDeletions(capacity.plan, approvedTemplateDeletions); } catch (selectError) { if (selectError?.code !== 'GM_COACH_TEMPLATE_CAPACITY_SHORTAGE') throw selectError; chosen = null; }
+              }
+              if (chosen?.length) templatesDeletedForCapacity = await deleteApprovedTemplatesForCapacity(profile, profileConfig.deviceType, chosen, capacity.listState);
+            } catch (capacityFailure) {
+              capacity = { plan: { deletionProposal: [], proposalStatus: 'unavailable', proposalCoversShortage: false, shortage: 1, consentParameter: 'approve_template_deletions', automaticDeletion: false, diagnostic: String(capacityFailure?.message ?? capacityFailure).slice(0, 300) } };
+              chosen = null;
+            }
+            if (!chosen?.length) {
+              // The API explicitly refused this create (nothing created). The own marker is archived, never silently deleted.
+              let markerArchived = false;
+              try {
+                if (await readFile(pendingPath, 'utf8') === pendingRecordText) {
+                  const refusedDir = path.join(paths.dir, `resolved-pending-writes-${new Date().toLocaleDateString('sv-SE').replace(/-/g, '')}`);
+                  await mkdir(refusedDir, { recursive: true });
+                  await writeFile(path.join(refusedDir, `${path.basename(pendingPath, '.json')}-api-capacity-refusal-${Date.now()}.json`), JSON.stringify({ ...JSON.parse(pendingRecordText), resolvedAt: new Date().toISOString(), resolution: 'api-template-capacity-refusal', templateCreated: false }, null, 2));
+                  await unlink(pendingPath); markerArchived = true;
+                }
+              } catch { markerArchived = false; }
+              return { created: false, nonFatal: true, code: 'GM_COACH_TEMPLATE_CAPACITY_SHORTAGE', operationStatus: 'template-capacity-approval-required', profile, programName: approval.payload.name,
+                mutationSent: true, apiRejectedCreate: true, templateCreated: false, scheduled: false, calendarMutationSent: false, pendingMarkerArchived: markerArchived,
+                templateCapacity: capacity.plan, deletionProposal: capacity.plan.deletionProposal, consentParameter: 'approve_template_deletions', automaticDeletion: false, templatesDeleted: 0,
+                nextStep: templateCapacityProposalText(capacity.plan, 'odnów podgląd tego samego planu (speediance_preview_program) i wywołaj speediance_create_program') + (approvedTemplateDeletions !== undefined ? ' Podane approve_template_deletions nie pokrywają aktualnej propozycji; niczego nie usunięto.' : '') + (markerArchived ? '' : ' Lokalny znacznik operacji zachowano; uzgodnij go przed ponowieniem.') };
+            }
+            // Second POST only after the API refused the first one and the user-approved oldest template is verifiably gone.
+            result = await sendCreate();
+          }
           const { templateCode, verification, templateCount, verifiedReadback } = await resolveNewTemplateCode(
             profile,
             profileConfig.deviceType,
@@ -9326,7 +10578,7 @@ async function dispatchWithCoachingMemory(name, args = {}) {
              await unlink(pendingPath);
            }
           catch { pendingWriteCleanupDiagnostic = 'Zapis programu został potwierdzony, ale nie udało się usunąć lokalnego znacznika operacji. Nie ponawiaj tworzenia programu.'; }
-          const localSaveStatus = { coachNotesSaved, ...(coachNotesDiagnostic ? { coachNotesDiagnostic } : {}), ...(pendingWriteCleanupDiagnostic ? { pendingWriteCleanupDiagnostic } : {}) };
+          const localSaveStatus = { coachNotesSaved, ...(coachNotesDiagnostic ? { coachNotesDiagnostic } : {}), ...(pendingWriteCleanupDiagnostic ? { pendingWriteCleanupDiagnostic } : {}), ...(templatesDeletedForCapacity.length ? { templatesDeletedForCapacity: templatesDeletedForCapacity.map(({ code, name, createdAt }) => ({ code, name, createdAt })) } : {}) };
           if (!coachNotesSaved && !quickTestFastPath) {
             return { created: true, readbackVerified: true, readbackWarnings: verification.warnings, templateSlots, scheduled: false, calendarMutationSent: false, ...(plan.scheduleDate ? { scheduleDate: plan.scheduleDate } : {}), profile, programName: approval.payload.name, templateCode, ...localSaveStatus, preview: approval.preview, result: { code: result.code, message: result.message || 'OK' }, note: `${coachNotesDiagnostic} Nie wysłano rezerwacji kalendarza.` };
           }
@@ -9425,8 +10677,14 @@ async function handleMessage(message) {
         break;
       case 'tools/call': {
         toolCallStartedAt = Date.now(); if (typeof apiTiming === 'object') { apiTiming.calls = 0; apiTiming.ms = 0; apiTiming.paths = {}; }
-        const value = await (typeof USER_OVERRIDE_TOOLS !== 'undefined' ? dispatchWithUserOverride : dispatch)(message.params?.name, message.params?.arguments || {});
-        const compactOutput = ['speediance_get_saved_program','gm_coach_get_saved_plan_baselines','gm_coach_prepare_plan_inputs','gm_coach_read_selected_research_abstracts','gm_coach_find_research_in_batches'].includes(message.params?.name)
+        const rawToolArgs = message.params?.arguments || {};
+        const compactable = typeof COMPACT_RESULT_TOOLS === 'object' && COMPACT_RESULT_TOOLS.has(message.params?.name) && rawToolArgs && typeof rawToolArgs === 'object' && !Array.isArray(rawToolArgs);
+        const fullDetail = compactable && rawToolArgs.detail === 'full';
+        if (compactable && Object.hasOwn(rawToolArgs, 'detail') && !['full', 'compact'].includes(rawToolArgs.detail)) throw new Error('detail musi mieć wartość "compact" albo "full".');
+        const toolArgs = compactable && Object.hasOwn(rawToolArgs, 'detail') ? Object.fromEntries(Object.entries(rawToolArgs).filter(([key]) => key !== 'detail')) : rawToolArgs;
+        const fullValue = await (typeof USER_OVERRIDE_TOOLS !== 'undefined' ? dispatchWithUserOverride : dispatch)(message.params?.name, toolArgs);
+        const value = compactable && !fullDetail && typeof compactToolResult === 'function' ? compactToolResult(message.params?.name, fullValue) : fullValue;
+        const compactOutput = ['speediance_get_saved_program','gm_coach_get_saved_plan_baselines','gm_coach_prepare_plan_inputs','gm_coach_read_selected_research_abstracts','gm_coach_find_exercise_candidates','gm_coach_get_progress_report','gm_coach_review_training_cycle','gm_coach_find_research_in_batches','gm_coach_build_cycle'].includes(message.params?.name)
           || message.params?.name==='speediance_get_session_detail' && message.params?.arguments?.output_view==='planning';
         const text = typeof value === 'string' ? value : JSON.stringify(value, null, compactOutput ? undefined : 2);
         if (message.params?.name === 'gm_coach_export_shared_plan' && value?.artifactText && value?.provenance?.sourceDigest) {
@@ -9447,7 +10705,9 @@ async function handleMessage(message) {
     if (message.method === 'tools/call' && typeof serverLog === 'object') serverLog.info('tool', { name: message.params?.name, ms: Date.now() - toolCallStartedAt, isError: false, ...(typeof apiTimingSummary === 'function' ? apiTimingSummary() : {}) });
     if (hasId) send({ jsonrpc: '2.0', id, result });
   } catch (error) {
-    const messageText = error instanceof Error ? error.message : 'Nieoczekiwany błąd pluginu.';
+    const baseMessageText = error instanceof Error ? error.message : 'Nieoczekiwany błąd pluginu.';
+    const repairHint = message.method === 'tools/call' && typeof autoRepairHint === 'function' ? autoRepairHint(message.params?.name, baseMessageText) : '';
+    const messageText = repairHint ? baseMessageText + '\n\n' + repairHint : baseMessageText;
     if (message.method === 'tools/call' && typeof serverLog === 'object') serverLog.error('tool', { name: message.params?.name, ms: Date.now() - toolCallStartedAt, isError: true, error: messageText, code: error?.code ?? error?.guardCode ?? null });
     if (message.method === 'tools/call') {
       if (hasId) send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: messageText }], isError: true } });
@@ -9457,10 +10717,20 @@ async function handleMessage(message) {
   }
 }
 
+const TOOL_READ_ONLY_LOCAL = new Set(["gm_coach_check_plan_draft","gm_coach_get_body_measurements","gm_coach_get_local_diagnostics","gm_coach_get_memory","speediance_setup_info","speediance_list_accounts","gm_coach_get_training_profile","gm_coach_inspect_reference_client_workout_json","gm_coach_expand_training_schedule","gm_coach_derive_training_cycle_prescription","gm_coach_audit_training_cycle","gm_coach_audit_training_interview","gm_coach_prepare_science_scope","gm_coach_derive_evidence_bindings","gm_coach_find_science_guidance","gm_coach_calculate_sketch_time","gm_coach_calculate_compact_sketch_time","gm_coach_derive_multi_session_evidence_scope"]);
+const TOOL_READ_ONLY_REMOTE = new Set(["gm_coach_get_progress_report","speediance_list_workouts","speediance_get_today","speediance_get_training_calendar","speediance_get_period_statistics","speediance_get_reported_session_summary","speediance_browse_official_courses","speediance_browse_official_programs","speediance_list_saved_programs","gm_coach_get_saved_plan_baselines","gm_coach_get_completed_session_details","speediance_get_saved_program","speediance_get_session_detail","speediance_read_exercise_catalog","speediance_search_exercises","speediance_get_owned_equipment","speediance_get_exercise_presets","speediance_get_exercise_statistics","gm_coach_get_strength_profile","gm_coach_get_exercise_history","gm_coach_get_athlete_snapshot","gm_coach_get_reported_health","gm_coach_compare_completed_sessions","gm_coach_suggest_load"]);
+const TOOL_DESTRUCTIVE = new Set(["speediance_delete_saved_program","gm_coach_delete_training_profile","speediance_remove_account","gm_coach_forget_fact"]);
+for (const tool of tools) if (typeof COMPACT_RESULT_TOOLS === 'object' && COMPACT_RESULT_TOOLS.has(tool.name) && tool.inputSchema?.properties && !tool.inputSchema.properties.detail) tool.inputSchema.properties.detail = detailProperty;
+for (const tool of tools) {
+  if (tool.annotations) continue;
+  if (TOOL_READ_ONLY_LOCAL.has(tool.name)) tool.annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+  else if (TOOL_READ_ONLY_REMOTE.has(tool.name)) tool.annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: true };
+  else if (TOOL_DESTRUCTIVE.has(tool.name)) tool.annotations = { readOnlyHint: false, destructiveHint: true };
+}
 if (typeof USER_OVERRIDE_TOOLS !== 'undefined') for (const tool of tools) {
   if (!USER_OVERRIDE_TOOLS.has(tool.name) || !tool.inputSchema?.properties) continue;
   tool.inputSchema.properties.userOverride = userOverrideSchema;
-  tool.description += ' Blokada GM Coach zwraca kod i podpowiedź; po wyraźnym poleceniu użytkownika przekaż userOverride z tym kodem albo ["*"].';
+  tool.description += ' Blokada GM Coach zwraca kod i podpowiedź; tylko po wyraźnym, celowym poleceniu użytkownika pominięcia TEJ blokady przekaż userOverride z jej kodem (bez "*").';
 }
 let buffer = '';
 process.stdin.setEncoding('utf8');
@@ -9482,7 +10752,50 @@ process.stdin.on('end', () => { if (buffer.trim()) { try { void handleMessage(JS
 
 
 /** Compact category-level view; the server derives every per-set mapping from one decision per category. */
+async function cycleDraftRefBinding(profileArg) {
+  let profile = null, fingerprint = null;
+  try { profile = await resolveProfile(profileArg); } catch { return { profile: typeof profileArg === 'string' ? profileArg : null, fingerprint: null }; }
+  try { const { config, password } = await readProfileConfig(profile); fingerprint = profileConfigFingerprint(config, password); } catch { fingerprint = null; }
+  return { profile, fingerprint };
+}
+function recordPlanScienceAssessments(plan, origin) {
+  try { scienceAssessmentCache.record(reusableAssessmentsFromPlan(plan, { origin })); } catch { /* accelerator only */ }
+}
+function recordCycleScienceAssessments(args) {
+  try {
+    let sessions = Array.isArray(args?.sessions) ? args.sessions : [];
+    if (!sessions.length && Array.isArray(args?.sessionTemplates)) sessions = expandCycleSessionTemplates(args).args.sessions ?? [];
+    if (Array.isArray(args?.sharedDecisionEvidence)) sessions = expandSharedCycleDecisionEvidence(sessions.filter(row => row?.plan), args.sharedDecisionEvidence);
+    for (const session of sessions) recordPlanScienceAssessments({ ...session.plan, evidence: session.plan?.evidence?.length ? session.plan.evidence : args.sharedEvidence }, 'preview');
+  } catch { /* accelerator only */ }
+}
+async function attachReusableAssessments(pack, packArgs, { previousProgramCodes, profile } = {}) {
+  try {
+    const exercises = preflightEvidenceExercises(packArgs);
+    const bindings = deriveExpectedEvidenceBindings(exercises, packArgs.warmup, packArgs.postWorkoutStretching, packArgs.supersetBlocks ?? []);
+    const subjects = assessmentSubjectsForPlan(exercises, bindings);
+    const entries = [];
+    const previous = [];
+    if (Array.isArray(previousProgramCodes) && previousProgramCodes.length) {
+      const resolved = await resolveProfile(profile);
+      const { config } = await readProfileConfig(resolved);
+      for (const code of previousProgramCodes.slice(0, 8)) {
+        const review = historicalReviewForDisplay(await readReviewedPlanRecord(profilePaths(resolved).dir, code), savedIdentityAccountFingerprint(config), code);
+        previous.push({ code, status: review.status });
+        if (review.status === 'historical-unverified') entries.push(...reusableAssessmentsFromPlan(review.plan, { origin: 'saved-plan:' + code }));
+      }
+    }
+    entries.push(...scienceAssessmentCache.lookup(subjects));
+    const currentSourceIds = new Set((pack.evidence ?? []).map(source => source.researchSourceId));
+    const reuse = proposeReusableAssessments(subjects, entries, { currentSourceIds });
+    return { ...pack, reusableAssessments: { ...reuse, ...(previous.length ? { previousPrograms: previous } : {}) } };
+  } catch (error) {
+    return { ...pack, reusableAssessments: { proposals: [], error: String(error?.message ?? error).slice(0, 200) } };
+  }
+}
 function preflightEvidenceExercises(args) {
+      // 698: same structural plan-input checks as normalizePlan (side only 1/2 with explicit-sides, never 0 or on paired-symmetric), so evidence tools reject what the preview would reject.
+      if (typeof assertPlanInputIssues === 'function') assertPlanInputIssues(args);
       // 680: brak section — wylicz ją jak podgląd: wpis wskazany przez executionRef rozgrzewki/rozciągania należy do tej sekcji
       // (podgląd i tak wymaga tej sekcji dla executionRef), w przeciwnym razie 'main'. Jawna section ma pierwszeństwo.
       const refSection = new Map();

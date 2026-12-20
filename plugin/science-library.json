@@ -1,0 +1,167 @@
+{
+ "version": 1,
+ "createdFor": "1.0.704",
+ "provenance": "Źródła pobrane wcześniej narzędziami PubMed GM Coach (gm_coach_search_training_research/prepare_evidence_pack) w realnym czacie 1.0.703; PMID i tytuły z PubMed. Fragmenty to kandydaci: bramka naukowa ponownie pobiera abstrakt i sprawdza każdy cytat, dopasowanie do celu oraz limity słów — biblioteka niczego nie zatwierdza.",
+ "excluded": [
+  {
+   "researchSourceId": "pubmed:39077025",
+   "reason": "Bramka odrzuciła dopasowanie (populacja: kobiety z otyłością) — log 1.0.703."
+  },
+  {
+   "researchSourceId": "pubmed:33919267",
+   "reason": "Kontekst żywieniowy jest osobisty — wymaga własnej oceny."
+  }
+ ],
+ "sources": [
+  {
+   "researchSourceId": "pubmed:37144554",
+   "title": "The effects of resistance training to near failure on strength, hypertrophy, and motor unit adaptations in previously trained adults.",
+   "url": "https://pubmed.ncbi.nlm.nih.gov/37144554/",
+   "publicationDate": "2023",
+   "populationHint": "Dorosli trenujacy silowo (ok. 6 lat stazu).",
+   "categories": [
+    "weekly_volume",
+    "timed_exercise",
+    "exercise_dose"
+   ],
+   "candidateExcerpts": {
+    "weekly_volume": "total training volume did not significantly differ between groups",
+    "timed_exercise": "performed squat, bench press, and deadlift twice weekly",
+    "exercise_dose": "All participants implemented progressive overload during 5 weeks"
+   }
+  },
+  {
+   "researchSourceId": "pubmed:19204579",
+   "title": "American College of Sports Medicine position stand. Progression models in resistance training for healthy adults.",
+   "url": "https://pubmed.ncbi.nlm.nih.gov/19204579/",
+   "publicationDate": "2009",
+   "populationHint": "Zdrowi dorosli, rozne poziomy wytrenowania.",
+   "categories": [
+    "frequency",
+    "intensity_load",
+    "exercise_order"
+   ],
+   "candidateExcerpts": {
+    "frequency": "The recommendation for training frequency is 2-3 d x wk(-1)",
+    "intensity_load": "multiple-joint exercises before single-joint exercises",
+    "exercise_order": "large before small muscle group exercises"
+   }
+  },
+  {
+   "researchSourceId": "pubmed:42994440",
+   "title": "Freedom of Choice? Effects of Self-Selected Rest Intervals on Muscular Adaptations.",
+   "url": "https://pubmed.ncbi.nlm.nih.gov/42994440/",
+   "publicationDate": "2026",
+   "populationHint": "Dorosli trenujacy silowo.",
+   "categories": [
+    "rest_intervals",
+    "set_rest_interval"
+   ],
+   "candidateExcerpts": {
+    "rest_intervals": "rest intervals produced comparable muscular adaptations to fixed rest intervals",
+    "set_rest_interval": "self-selected versus fixed inter-set rest intervals"
+   }
+  },
+  {
+   "researchSourceId": "pubmed:34125411",
+   "title": "No Time to Lift? Designing Time-Efficient Training Programs for Strength and Hypertrophy: A Narrative Review.",
+   "url": "https://pubmed.ncbi.nlm.nih.gov/34125411/",
+   "publicationDate": "2021",
+   "populationHint": "Dorosli trenujacy.",
+   "categories": [
+    "warmup",
+    "warmup_element"
+   ],
+   "candidateExcerpts": {
+    "warmup": "Finally, we advise restricting the warm-up to exercise-specific warm-ups, and",
+    "warmup_element": "prioritizing bilateral, multi-joint exercises that include full dynamic movements"
+   }
+  },
+  {
+   "researchSourceId": "pubmed:43081354",
+   "title": "Resistance Training for Hypertrophy in Trained Populations: A Narrative Review and Fatigue-Management Framework (2020-2026).",
+   "url": "https://pubmed.ncbi.nlm.nih.gov/43081354/",
+   "publicationDate": "2026",
+   "populationHint": "Dorosli wytrenowani.",
+   "categories": [
+    "progression_rotation",
+    "stretching_mobility"
+   ],
+   "candidateExcerpts": {
+    "progression_rotation": "has shifted from static models requiring failure toward dynamic frameworks centered on fatigue management",
+    "stretching_mobility": "range of motion, and autoregulation"
+   }
+  },
+  {
+   "researchSourceId": "pubmed:26133514",
+   "title": "Short-term Periodization Models: Effects on Strength and Speed-strength Performance.",
+   "url": "https://pubmed.ncbi.nlm.nih.gov/26133514/",
+   "publicationDate": "2015",
+   "populationHint": "Rozne poziomy wytrenowania i sportowcy.",
+   "categories": [
+    "recovery_deload"
+   ],
+   "candidateExcerpts": {
+    "recovery_deload": "use stepwise intensity progression and concomitant decreasing volume, converging to peak intensity"
+   }
+  },
+  {
+   "researchSourceId": "pubmed:42401924",
+   "title": "The effect of eccentric phase tempo on acute neuromechanical responses and short-term post-exercise recovery in healthy trained and recreationally active adults: a systematic review.",
+   "url": "https://pubmed.ncbi.nlm.nih.gov/42401924/",
+   "publicationDate": "2026",
+   "populationHint": "Zdrowi dorosli trenujacy i rekreacyjnie aktywni.",
+   "categories": [
+    "resistance_modes",
+    "set_resistance_mode"
+   ],
+   "candidateExcerpts": {
+    "resistance_modes": "Eccentric phase duration in resistance training influences internal load and recovery dynamics",
+    "set_resistance_mode": "controlled eccentric-phase tempo affects acute neuromuscular fatigue"
+   }
+  },
+  {
+   "researchSourceId": "pubmed:33497853",
+   "title": "Effects of resistance training performed to repetition failure or non-failure on muscular strength and hypertrophy: A systematic review and meta-analysis.",
+   "url": "https://pubmed.ncbi.nlm.nih.gov/33497853/",
+   "publicationDate": "2022",
+   "populationHint": "Dorosli trenujacy i nietrenujacy.",
+   "categories": [
+    "exercise_selection",
+    "set_work_dose",
+    "set_effort_rir"
+   ],
+   "candidateExcerpts": {
+    "exercise_selection": "exercise selection (multi- vs. single-joint",
+    "set_work_dose": "training volume (volume equated vs. volume",
+    "set_effort_rir": "training to muscle failure or non-failure"
+   }
+  },
+  {
+   "researchSourceId": "pubmed:34100789",
+   "title": "Resistance Training With Different Velocity Loss Thresholds Induce Similar Changes in Strength and Hypertrophy.",
+   "url": "https://pubmed.ncbi.nlm.nih.gov/34100789/",
+   "publicationDate": "2024",
+   "populationHint": "Dorosli trenujacy silowo.",
+   "categories": [
+    "set_load"
+   ],
+   "candidateExcerpts": {
+    "set_load": "Resistance training with different velocity loss thresholds induce similar changes in strengh and hypertrophy"
+   }
+  },
+  {
+   "researchSourceId": "pubmed:41718208",
+   "title": "Effects of Advanced Resistance Training Systems on Muscle Hypertrophy and Strength in Recreationally Trained Adults: A Systematic Review and Meta-Analysis.",
+   "url": "https://pubmed.ncbi.nlm.nih.gov/41718208/",
+   "publicationDate": "2026",
+   "populationHint": "Rekreacyjnie wytrenowani dorosli 18-45 lat.",
+   "categories": [
+    "intensity_techniques"
+   ],
+   "candidateExcerpts": {
+    "intensity_techniques": "Drop sets, tempo-controlled training and cluster-type protocols produced adaptations comparable to traditional sets when volume and effort were matched"
+   }
+  }
+ ]
+}

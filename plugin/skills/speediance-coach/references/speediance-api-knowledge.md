@@ -294,3 +294,6 @@ Privacy scope: only the new gmCoachSessionHeartRate summary omits UUID and raw g
 
 ## Optional session rowing samples
 Community consumer labatt/speediance-mcp@96efbb3da0fa9d903defecbd2f726ea1885ce12e calls GET /app/boatingSkiDataGraph/{uuid}. pointDataList fields time/spm/pace/power/resistance and target bands are consumer evidence only. Exact date/namespace/account and boolean flag required. Course/AI current reader has info=null, so unavailable is expected without adding unverified summary endpoints. Units remain unverified; no duration/pace conversion/calorie/readiness inference. Summary excludes rawpoints/UUID/health fields.
+
+
+1.0.695 session-detail routing: official-program sessions normally appear as mobile type 2 (course) or calendar type 2; if courseTrainingInfoDetail rejects, the reader tries the sibling aiCourseTrainingInfoDetail and then the courseTrainingInfo summary (summary-only, partial). Strength test / assessment sessions have no verified result endpoint: their calendar type is not 2/4 (kind unsupported) and mobile type is outside the known mapping, so they stay summary-only and are never read; app/strengthScore/summary is a score feed, not a per-session result. Rejections now carry apiCode/apiMessage/apiEndpoint, including in completed-session batch rows.

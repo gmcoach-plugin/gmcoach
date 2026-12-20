@@ -353,3 +353,39 @@ export async function scanCompletedExerciseHistory({
   }
   return result;
 }
+
+// 725: rank exercise groups by how many recent completed sessions contain them (progress report without exercise_ids).
+// Reads at most maxSessions newest dated program/free summaries; counts only explicit group IDs with completed sets.
+export async function rankCompletedExerciseGroups({ summaries, fetchSession, maxSessions = 8 } = {}) {
+  if (typeof fetchSession !== 'function') throw new TypeError('fetchSession is required.');
+  if (!Number.isSafeInteger(maxSessions) || maxSessions < 1 || maxSessions > 30) throw new TypeError('maxSessions must be between 1 and 30.');
+  const rows = (Array.isArray(summaries) ? summaries : []).filter(row => object(row) && sessionId(row.training_id) && ['program','free'].includes(row.kind) && actualDate(row.date))
+    .sort((a, b) => b.date.localeCompare(a.date) || String(a.training_id).localeCompare(String(b.training_id), 'en')).slice(0, maxSessions);
+  const counts = new Map();
+  let scanned = 0, failed = 0;
+  for (const row of rows) {
+    try {
+      const fetched = await fetchSession({ trainingId: sessionId(row.training_id), type: row.kind });
+      const payload = typeof fetched?.payload === 'string' ? JSON.parse(fetched.payload) : fetched?.payload;
+      if (!object(payload)) { failed++; continue; }
+      scanned++;
+      const seen = new Map();
+      for (const [path, raw] of sourceRecords(payload)) {
+        const completed = Array.isArray(raw.finishedReps) ? raw.finishedReps : Array.isArray(raw.finished_reps) ? raw.finished_reps : null;
+        const freeSummary = row.kind === 'free' && /^\$\.info\.actionList\[\d+\]$/.test(path) && Array.isArray(raw.setList) ? raw.setList : null;
+        const sets = completed ?? freeSummary;
+        if (!sets) continue;
+        const group = explicitId(raw, GROUP_FIELDS);
+        if (group.status !== 'explicit') continue;
+        seen.set(group.value, (seen.get(group.value) ?? 0) + sets.length);
+      }
+      for (const [groupId, sets] of seen) {
+        const entry = counts.get(groupId) ?? { groupId, sessions: 0, sets: 0, lastDate: row.date };
+        entry.sessions++; entry.sets += sets; if (row.date > entry.lastDate) entry.lastDate = row.date;
+        counts.set(groupId, entry);
+      }
+    } catch { failed++; }
+  }
+  const ranked = [...counts.values()].sort((a, b) => b.sessions - a.sessions || b.sets - a.sets || b.lastDate.localeCompare(a.lastDate) || a.groupId - b.groupId);
+  return { ranked, scannedSessionCount: scanned, failedSessionCount: failed, candidateSessionCount: rows.length };
+}

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after } from 'node:test';
 import { activeAccessoryConfirmations } from '../plugin/accessory-requirement-confirmation.mjs';
+import { preferenceAssessmentItems } from '../plugin/preference-review-items.mjs';
 const source=readFileSync(new URL('../plugin/mcp_server.mjs',import.meta.url),'utf8');
 const root=mkdtempSync(path.join(tmpdir(),'coach-accessory-empty-fixture-'));
 const accounts=path.join(root,'accounts');mkdirSync(accounts);
@@ -23,7 +24,7 @@ export function accessoryFixtureGlobals() {
  const adapterHelpers=new Function(declaration('preserveExerciseFixedKgAuthorization')+'\n'+declaration('cloneCycleAdapterPlan')+'\nreturn {preserveExerciseFixedKgAuthorization,cloneCycleAdapterPlan};')();
  return {structuredClone,...installSavedHeaderFixture(),...adapterHelpers,captureRetainedPortableSource,exportRetainedPortableSource,resolveImportedRmPolicy,...vm.runInNewContext(['assertAccessoryConfirmationsUnchanged','observeAccessoryConfirmations','assertAccessoryConfirmationsCurrentSync'].map(declaration).join('\n')+'\n({assertAccessoryConfirmationsUnchanged,observeAccessoryConfirmations,assertAccessoryConfirmationsCurrentSync})',context),accessoryConfirmationContext:context.accessoryConfirmationContext,activeAccessoryConfirmations};
 }
-export function installAccessoryFixture(dependencies) { const globals=accessoryFixtureGlobals();for(const [key,value] of Object.entries(globals))if(!Object.hasOwn(dependencies,key))dependencies[key]=value;return dependencies; }
+export function installAccessoryFixture(dependencies) { const globals={preferenceAssessmentItems,...accessoryFixtureGlobals()};for(const [key,value] of Object.entries(globals))if(!Object.hasOwn(dependencies,key))dependencies[key]=value;return dependencies; }
 export function runWithAccessoryFixture(code,dependencies={},options) {return vm.runInNewContext(code,installAccessoryFixture(dependencies),options);}export function functionWithAccessoryFixture(...declarations) {
  const globals=accessoryFixtureGlobals();
  const fn=new Function(...Object.keys(globals),...declarations);

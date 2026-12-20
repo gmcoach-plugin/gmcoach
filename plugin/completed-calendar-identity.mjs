@@ -9,7 +9,7 @@ function id(value) {
   return raw;
 }
 export function inspectCompletedCalendarIdentities(data, { month, deviceType } = {}) {
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month || '') || deviceType !== 1 || !Array.isArray(data) || data.length > 31) throw new TypeError('Invalid completed calendar context.');
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month || '') || !Number.isSafeInteger(deviceType) || deviceType < 1 || deviceType > 1_000_000 || !Array.isArray(data) || data.length > 31) throw new TypeError('Invalid completed calendar context.');
   const dates = new Set(), result = [];
   let entries = 0;
   for (const day of data) {

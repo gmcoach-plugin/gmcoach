@@ -50,6 +50,23 @@ export function runtimeTarget({ platform = process.platform, arch = process.arch
   return { platform, arch, libc, archiveName, binaryName };
 }
 
+const FALLBACK_ERRORS = ['EACCES', 'EPERM', 'ENOTDIR', 'EROFS', 'EEXIST', 'ENOENT'];
+export function fallbackRuntimeDirectory(fallbackDirectory) {
+  return typeof fallbackDirectory === 'string' && fallbackDirectory.trim() ? path.join(path.resolve(fallbackDirectory), 'runtime') : null;
+}
+
+/** Creates the per-user runtime directory; when it is not writable (for example LOCALAPPDATA is blocked) uses the plugin data directory. */
+export async function ensureRuntimeDirectory(options = {}) {
+  const primary = runtimeDirectory(options);
+  try { await mkdir(primary, { recursive: true }); return primary; }
+  catch (error) {
+    const fallback = fallbackRuntimeDirectory(options.fallbackDirectory);
+    if (!fallback || !FALLBACK_ERRORS.includes(error?.code)) throw error;
+    await mkdir(fallback, { recursive: true });
+    return fallback;
+  }
+}
+
 export function bundledCliPath(options = {}) {
   const target = runtimeTarget(options);
   return path.join(runtimeDirectory(options), 'bin', target.binaryName);
@@ -99,8 +116,10 @@ export async function installSpeedianceCli({
   ...options
 } = {}) {
   const target = runtimeTarget(options);
-  const destination = bundledCliPath(options);
+  let destination = bundledCliPath(options);
   if (await exists(destination)) return destination;
+  const fallbackRoot = fallbackRuntimeDirectory(options.fallbackDirectory);
+  if (fallbackRoot && await exists(path.join(fallbackRoot, 'bin', target.binaryName))) return path.join(fallbackRoot, 'bin', target.binaryName);
   const release = JSON.parse((await download(fetchImpl, CLI_RELEASE_API, 'application/vnd.github+json')).toString('utf8'));
   const assets = Array.isArray(release?.assets) ? release.assets : [];
   const archiveAsset = assets.find(asset => asset?.name === target.archiveName);
@@ -114,6 +133,8 @@ export async function installSpeedianceCli({
   const actual = createHash('sha256').update(archive).digest('hex');
   if (actual !== expected) throw new Error('SHA-256 verification of ' + target.archiveName + ' failed.');
 
+  const root = await ensureRuntimeDirectory(options);
+  destination = path.join(root, 'bin', target.binaryName);
   const binDirectory = path.dirname(destination);
   await mkdir(binDirectory, { recursive: true });
   const work = await mkdtemp(path.join(binDirectory, '.download-'));
@@ -141,8 +162,7 @@ export async function installSpeedianceCli({
 
 export async function installKeyring({ install, ...options } = {}) {
   const target = runtimeTarget(options);
-  const root = runtimeDirectory(options);
-  await mkdir(root, { recursive: true });
+  const root = await ensureRuntimeDirectory(options);
   const installer = install ?? (await import('./scripts/install-keyring-runtime.mjs')).installKeyringRuntime;
   await installer({ root, platform: target.platform, arch: target.arch, libc: target.libc });
   return root;
@@ -158,7 +178,8 @@ export function createKeyringLoader({
   importBundled = () => import('@napi-rs/keyring'),
   install = installKeyring,
   importFrom = importKeyringFrom,
-  directory = () => runtimeDirectory()
+  directory = () => runtimeDirectory(),
+  fallbackDirectory = null
 } = {}) {
   let pending = null;
   return async function loadKeyring() {
@@ -172,22 +193,37 @@ export function createKeyringLoader({
     } catch {
       // Not cached yet; install it once below.
     }
-    if (!pending) {
-      pending = Promise.resolve().then(() => install()).finally(() => { pending = null; });
+    const fallbackRoot = fallbackRuntimeDirectory(fallbackDirectory);
+    if (fallbackRoot) {
+      try { return await importFrom(fallbackRoot); } catch { /* not cached in the fallback either */ }
     }
-    await pending;
-    return importFrom(directory());
+    if (!pending) {
+      pending = Promise.resolve().then(() => (fallbackDirectory ? install({ fallbackDirectory }) : install())).finally(() => { pending = null; });
+    }
+    const installedRoot = await pending;
+    return importFrom(typeof installedRoot === 'string' && installedRoot ? installedRoot : directory());
   };
 }
 
-export function createCliBootstrap({ install = installSpeedianceCli } = {}) {
+export const CLI_FAILURE_TTL_MS = 5 * 60 * 1000;
+
+/** Remembers a failed download for failureTtlMs so repeated tool calls do not repeat slow downloads and can show the reason. */
+export function createCliBootstrap({ install = installSpeedianceCli, now = Date.now, failureTtlMs = CLI_FAILURE_TTL_MS } = {}) {
   let pending = null;
   let lastError = null;
+  let failedAt = 0;
+  const failureActive = () => lastError !== null && now() - failedAt < failureTtlMs;
   async function ensure() {
+    if (failureActive()) throw lastError;
     if (!pending) {
-      pending = Promise.resolve().then(() => install()).then(result => { lastError = null; return result; }, error => { lastError = error; throw error; }).finally(() => { pending = null; });
+      pending = Promise.resolve().then(() => install()).then(result => { lastError = null; return result; }, error => { lastError = error; failedAt = now(); throw error; }).finally(() => { pending = null; });
     }
     return pending;
   }
-  return { ensure, lastError: () => lastError };
+  function failure() {
+    if (!failureActive()) return null;
+    const retryInSeconds = Math.max(1, Math.ceil((failureTtlMs - (now() - failedAt)) / 1000));
+    return 'Automatyczne pobranie speediance-cli nie powiodło się: ' + String(lastError?.message ?? lastError).slice(0, 300) + ' Kolejna automatyczna próba za ok. ' + retryInSeconds + ' s; można też zainstalować speediance-cli ręcznie (PATH lub katalog bin wtyczki).';
+  }
+  return { ensure, failure, lastError: () => lastError };
 }

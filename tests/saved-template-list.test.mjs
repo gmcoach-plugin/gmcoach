@@ -206,11 +206,14 @@ test('actual single and cycle slot preflights stop before mutation for multi-pag
   const source = readFileSync(new URL('../plugin/mcp_server.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const singleStart = source.indexOf('        const templatesBefore = quickTestFastPath || directCodeRequired ? null : await getSavedCustomTemplates(');
   const singleEnd = source.indexOf('        const paths = profilePaths(profile);', singleStart);
-  const cycleStart = source.indexOf('            const templates = await getSavedCustomTemplates(', source.indexOf('const checkCalendar = async record =>'));
+  // Cycle preflight: actual cycleTemplateList closure (capped 50-row list allowed, other incomplete lists strict) plus checkCalendar prefix.
+  const listStart = source.indexOf('          const cycleTemplateList = async () => {'), listEnd = source.indexOf('          const capacityError = ', listStart);
+  const cappedStart = source.indexOf('function isCappedTemplateListError('), cappedEnd = source.indexOf('\n}\n', cappedStart) + 2;
+  const cycleStart = source.indexOf('            const { templates, complete } = await cycleTemplateList();', source.indexOf('const checkCalendar = async record =>'));
   const cycleEnd = source.indexOf('            const months = new Map();', cycleStart);
-  assert.ok(singleStart >= 0 && singleEnd > singleStart && cycleStart >= 0 && cycleEnd > cycleStart);
+  assert.ok(singleStart >= 0 && singleEnd > singleStart && cycleStart >= 0 && cycleEnd > cycleStart && listStart > 0 && listEnd > listStart && cappedStart > 0);
   let mutations = 0;
-  for (const fragment of [source.slice(singleStart, singleEnd), source.slice(cycleStart, cycleEnd)]) {
+  for (const fragment of [source.slice(singleStart, singleEnd), source.slice(cappedStart, cappedEnd) + '\n' + source.slice(listStart, listEnd) + source.slice(cycleStart, cycleEnd)]) {
     const preflight = savedHeaderVm(`(async function(){${fragment}; await mutate();})`, {
       profile: 'synthetic', profileConfig: { deviceType: 1 }, config: { deviceType: 1 }, quickTestFastPath: false, directCodeRequired: false, plan: {},
       record: { sessions: { one: { state: 'new' } } },

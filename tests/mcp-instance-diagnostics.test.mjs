@@ -95,7 +95,8 @@ async function readServerDiagnostics(pluginData, {
     const diagnosticsCall = JSON.parse(diagnosticsLine.value);
     assert.equal(diagnosticsCall.result?.isError, false);
     const diagnosticsOnly = JSON.parse(diagnosticsCall.result.content[0].text);
-    assert.deepEqual(Object.keys(diagnosticsOnly).sort(), ['planningInputContract','serverDiagnostics']);
+    // 720: pendingProgramWrites (uncertain program writes with markerId) is an intended part of the local diagnostics since the write-lock fix.
+    assert.deepEqual(Object.keys(diagnosticsOnly).sort(), ['pendingProgramWrites','planningInputContract','serverDiagnostics']);
     assert.equal(diagnosticsOnly.serverDiagnostics.pluginVersion, pluginManifest.version);
     const contract=diagnosticsOnly.planningInputContract;
     assert.equal(contract.version,1);

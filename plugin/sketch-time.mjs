@@ -1,10 +1,11 @@
 // Local sketch arithmetic only. Deliberately independent of executable-plan
 // expansion, timeEstimation digests, scientific approval and account state.
 const MAX_ROWS=100,MAX_SECONDS=86400;
-function record(value,allowed,required=[]){
- if(!value||typeof value!=='object'||Array.isArray(value)||![Object.prototype,null].includes(Object.getPrototypeOf(value))||Object.getOwnPropertySymbols(value).length)throw new TypeError('Expected plain sketch record.');
+function record(value,allowed,required=[],path='$'){
+ if(!value||typeof value!=='object'||Array.isArray(value)||![Object.prototype,null].includes(Object.getPrototypeOf(value))||Object.getOwnPropertySymbols(value).length)throw new TypeError(`${path}: expected a plain object with fields ${allowed.join(', ')}.`);
  const keys=Object.getOwnPropertyNames(value);
- if(keys.length>allowed.length||keys.some(key=>!allowed.includes(key)||!Object.hasOwn(Object.getOwnPropertyDescriptor(value,key),'value'))||required.some(key=>!Object.hasOwn(value,key)))throw new TypeError('Unknown sketch field or descriptor.');
+ const unknownKeys=keys.filter(key=>!allowed.includes(key)),accessors=keys.filter(key=>allowed.includes(key)&&!Object.hasOwn(Object.getOwnPropertyDescriptor(value,key),'value')),missing=required.filter(key=>!Object.hasOwn(value,key));
+ if(unknownKeys.length||accessors.length||missing.length)throw new TypeError(`Unknown sketch field or descriptor at ${path}:${unknownKeys.length?` unknown ${unknownKeys.join(', ')};`:''}${missing.length?` missing ${missing.join(', ')};`:''}${accessors.length?` accessor ${accessors.join(', ')};`:''} allowed fields: ${allowed.join(', ')}.`);
  return value;
 }
 function sequence(value){
@@ -15,8 +16,8 @@ function sequence(value){
 const seconds=value=>typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=MAX_SECONDS;
 function range(value,scope,unknown){
  if(value===null){unknown.push(scope);return {minSeconds:0,maxSeconds:null};}
- record(value,['minSeconds','maxSeconds'],['minSeconds','maxSeconds']);
- if(!seconds(value.minSeconds)||value.maxSeconds!==null&&(!seconds(value.maxSeconds)||value.maxSeconds<value.minSeconds))throw new TypeError('Invalid seconds range.');
+ record(value,['minSeconds','maxSeconds'],['minSeconds','maxSeconds'],scope);
+ if(!seconds(value.minSeconds)||value.maxSeconds!==null&&(!seconds(value.maxSeconds)||value.maxSeconds<value.minSeconds))throw new TypeError(`Invalid seconds range at ${scope}: got ${JSON.stringify(value)}; expected {minSeconds:0–86400,maxSeconds:≥minSeconds or null}.`);
  if(value.maxSeconds===null)unknown.push(scope);
  return {minSeconds:value.minSeconds,maxSeconds:value.maxSeconds};
 }
@@ -35,25 +36,25 @@ export function calculateSketchTime(input){
  if(input.sessionLimitMinutes!==undefined&&(!seconds(input.sessionLimitMinutes)||input.sessionLimitMinutes===0||input.sessionLimitMinutes>1440))throw new TypeError('Invalid local session limit.');
  const rows=sequence(input.rows),unknown=[],seen=new Set(),ledger=[];
  for(const [index,row] of rows.entries()){
-  record(row,['label','section','side','work','restAfterRange','transitionAfterRange','overlapAfterSeconds'],['label','section','side','work','restAfterRange','transitionAfterRange','overlapAfterSeconds']);
+  record(row,['label','section','side','work','restAfterRange','transitionAfterRange','overlapAfterSeconds'],['label','section','side','work','restAfterRange','transitionAfterRange','overlapAfterSeconds'],`rows[${index}]`);
   if(typeof row.label!=='string'||!/^[A-Za-z0-9._-]{1,80}$/.test(row.label))throw new TypeError(`Sketch row ${index+1}: label must be a local ASCII identifier of 1-80 characters using [A-Za-z0-9._-]; spaces and exercise titles are not accepted.`);
   if(seen.has(row.label))throw new TypeError(`Sketch row ${index+1}: duplicate label; each expanded row needs a unique local ASCII identifier using [A-Za-z0-9._-].`);
   if(!['warmup','main','cooldown'].includes(row.section))throw new TypeError(`Sketch row ${index+1}: section must be warmup, main, or cooldown.`);
   if(!['left','right','bilateral','not-applicable','unknown'].includes(row.side))throw new TypeError(`Sketch row ${index+1}: side must be left, right, bilateral, not-applicable, or unknown.`);
   seen.add(row.label);
-  record(row.work,['unit','reps','secondsPerRepRange','durationSeconds'],['unit']);
+  record(row.work,['unit','reps','secondsPerRepRange','durationSeconds'],['unit'],`rows[${index}].work`);
   let work;
   if(row.work.unit==='reps'){
-   record(row.work,['unit','reps','secondsPerRepRange'],['unit','reps','secondsPerRepRange']);
-   if(!Number.isSafeInteger(row.work.reps)||row.work.reps<1||row.work.reps>1000)throw new TypeError('Invalid repetitions.');
+   record(row.work,['unit','reps','secondsPerRepRange'],['unit','reps','secondsPerRepRange'],`rows[${index}].work`);
+   if(!Number.isSafeInteger(row.work.reps)||row.work.reps<1||row.work.reps>1000)throw new TypeError(`Invalid repetitions at rows[${index}].work.reps: got ${JSON.stringify(row.work.reps)}; expected an integer 1–1000.`);
    const tempo=range(row.work.secondsPerRepRange,`${row.label}:rep-tempo`,unknown);
    work={minSeconds:row.work.reps*tempo.minSeconds,maxSeconds:tempo.maxSeconds===null?null:row.work.reps*tempo.maxSeconds};
   }else if(row.work.unit==='seconds'){
-   record(row.work,['unit','durationSeconds'],['unit','durationSeconds']);if(!seconds(row.work.durationSeconds)||row.work.durationSeconds===0)throw new TypeError('Invalid exact work seconds.');
+   record(row.work,['unit','durationSeconds'],['unit','durationSeconds'],`rows[${index}].work`);if(!seconds(row.work.durationSeconds)||row.work.durationSeconds===0)throw new TypeError(`Invalid exact work seconds at rows[${index}].work.durationSeconds: got ${JSON.stringify(row.work.durationSeconds)}; expected seconds >0 and ≤86400.`);
    work={minSeconds:row.work.durationSeconds,maxSeconds:row.work.durationSeconds};
-  }else throw new TypeError('Work must explicitly be reps or seconds.');
+  }else throw new TypeError(`Work must explicitly be reps or seconds at rows[${index}].work.unit: got ${JSON.stringify(row.work.unit)}; example {unit:'reps',reps:10,secondsPerRepRange:{minSeconds:3,maxSeconds:4}} or {unit:'seconds',durationSeconds:30}.`);
   const rest=range(row.restAfterRange,`${row.label}:rest`,unknown),transition=range(row.transitionAfterRange,`${row.label}:transition`,unknown);
-  if(index===rows.length-1&&(rest.minSeconds!==0||rest.maxSeconds!==0||transition.minSeconds!==0||transition.maxSeconds!==0||row.overlapAfterSeconds!==0))throw new TypeError('Final row has no after-gap: declare zero rest, transition and overlap.');
+  if(index===rows.length-1&&(rest.minSeconds!==0||rest.maxSeconds!==0||transition.minSeconds!==0||transition.maxSeconds!==0||row.overlapAfterSeconds!==0))throw new TypeError(`Final row has no after-gap: declare zero rest, transition and overlap at rows[${index}] (restAfterRange/transitionAfterRange {minSeconds:0,maxSeconds:0}, overlapAfterSeconds 0).`);
   const overlap=row.overlapAfterSeconds;
   if(overlap!==null&&(!seconds(overlap)||overlap>Math.min(rest.minSeconds,transition.minSeconds)))throw new TypeError('Overlap must fit both guaranteed gap minima.');
   let gap;

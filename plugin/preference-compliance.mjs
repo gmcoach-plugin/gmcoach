@@ -49,6 +49,17 @@ export function normalizePreferenceReviews(value) {
 }
 
 /** Shared scope for single-session preview and cycle preparation: prescription, rules and catalog only. Science evidence is excluded because cycle paths expand decisionEvidence differently. */
+/**
+ * 709: fields a cycle preview will ask to review for this profile, known before the preview: every non-empty free-text
+ * preference and every no/ask exclusion (checked per exercise; not resolvable without an explicit review). Same field
+ * list and rules as assessPreferenceCompliance; the preview still derives its own scopes and contradictions.
+ */
+export function requiredCyclePreferenceFields(profile = {}) {
+  const out = [];
+  for (const field of ['bodyweightPreference', 'absPreference', 'obliquesPreference']) if (profile?.[field] === 'no' || profile?.[field] === 'ask') out.push({ field, ...(profile[field] === 'ask' ? { userAnswerRequired: true } : {}) });
+  for (const field of ['exercisePreferences', 'exerciseRestrictions', 'resistanceModePreferences', 'supersetPreferences']) if (typeof profile?.[field] === 'string' && profile[field].trim()) out.push({ field });
+  return out;
+}
 export function preferenceScopeContext(plan,rules,catalogObservations){
   return {rules,exercises:plan.exercises,supersetBlocks:plan.supersetBlocks??[],warmup:plan.warmup??null,postWorkoutStretching:plan.postWorkoutStretching??null,catalogObservations};
 }

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const read = path => readFileSync(new URL('../plugin/' + path, import.meta.url), 'utf8');
 const sha = text => createHash('sha256').update(text, 'utf8').digest('hex');
 
-test('cycle projection has exact, ordered atom coverage and fixed source/target hashes', {skip:'source-tree only: needs unsanitized core hash, AGENTS.md, dev atoms or tests in package manifest'}, () => {
+test('cycle projection has exact, ordered atom coverage and fixed source/target hashes', () => {
   const spec = JSON.parse(read('scripts/plan-cycle-atoms.json'));
   const routing = JSON.parse(read(spec.routing));
   const source = read(spec.source), target = read(spec.target);
