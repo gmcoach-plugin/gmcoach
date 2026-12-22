@@ -39,7 +39,7 @@ test('detail keeps raw course fields without interpreting dose or weight units',
 
 test('bad identifiers/query reject without reading; errors and malformed responses are sanitized', async () => {
   let calls = 0;
-  for (const courseId of [0, -1, 1.5, true, '../plugin/77', '1'.repeat(100_000)]) await assert.rejects(read({ courseId, apiRead: async () => { calls++; } }), TypeError);
+  for (const courseId of [0, -1, 1.5, true, '../77', '1'.repeat(100_000)]) await assert.rejects(read({ courseId, apiRead: async () => { calls++; } }), TypeError);
   await assert.rejects(read({ query: 'x'.repeat(201), apiRead: async () => { calls++; } }), TypeError);
   assert.equal(calls, 0);
   const failed = await read({ apiRead: async () => { throw new Error('private-secret'); } });

@@ -25,6 +25,19 @@ function normalizeRest(value, fallback, label) {
   return Math.max(MIN_MACHINE_REST_SECONDS, value);
 }
 
+/**
+ * 742 (live 1.0.741: the tables showed the rests of the exercises, the account got 1 s and always 90 s): the rests a superset
+ * really gets. After a round: recoveryRestSeconds, else the rest planned for the LAST exercise of the block (the longest of its
+ * sets), else 90 s. One function for the writer, the session time and the tables.
+ */
+export function supersetRests(block, exercises = []) {
+  const members = Array.isArray(block?.members) ? block.members : [];
+  const last = exercises.find(exercise => resolveEvidenceEntryId(exercise) === members.at(-1)?.exerciseId);
+  const planned = (last?.sets ?? []).filter(set => set?.dropSet !== true).map(set => set?.restSeconds ?? set?.rest).filter(value => Number.isSafeInteger(value) && value >= 0 && value <= MAX_MACHINE_REST_SECONDS);
+  const pick = (value, fallback) => Math.max(MIN_MACHINE_REST_SECONDS, Number.isSafeInteger(value) ? value : fallback);
+  return { transition: pick(block?.transitionRestSeconds, DEFAULT_TRANSITION_REST_SECONDS), recovery: pick(block?.recoveryRestSeconds, planned.length ? Math.max(...planned) : DEFAULT_RECOVERY_REST_SECONDS) };
+}
+
 function normalizeRounds(value) {
   if (!Number.isSafeInteger(value) || value < 1 || value > MAX_ROUNDS) {
     throw new RangeError(`Liczba rund musi być całkowitą liczbą od 1 do ${MAX_ROUNDS}.`);
@@ -257,7 +270,7 @@ export function normalizeSupersetBlocks(rawBlocks, exercises) {
       })),
       ...(rawBlock.rounds === undefined ? {} : { rounds: rawBlock.rounds }),
       ...(rawBlock.transitionRestSeconds === undefined ? {} : { transitionRestSeconds: rawBlock.transitionRestSeconds }),
-      ...(rawBlock.recoveryRestSeconds === undefined ? {} : { recoveryRestSeconds: rawBlock.recoveryRestSeconds })
+      recoveryRestSeconds: rawBlock.recoveryRestSeconds === undefined ? supersetRests(rawBlock, exercises).recovery : rawBlock.recoveryRestSeconds
     });
     for (const step of serialized.steps) {
       const exercise = exerciseById.get(step.exercise.entryId ?? step.exercise.groupId);

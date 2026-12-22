@@ -2,7 +2,7 @@
   "source": "skills/speediance-coach/instructions-core.md",
   "routing": "skills/speediance-coach/instructions-routing.json",
   "target": "skills/speediance-coach/instructions-plan-cycle.generated.md",
-  "sourceSha256": "78305b479b83f9328768a12f9cc55ecc69ff293c7a07b567ab3e12af736fb702",
+  "sourceSha256": "8a3f57a17131031a14b0d039b4b59c9cd2104d467a997acd1196462e0d2046eb",
   "targetSha256": "2f2664525b40b1d1f108a0a3650792ea46c8e1ce35aa2f77e1a07a63099237bc",
   "atomIds": [
     0,

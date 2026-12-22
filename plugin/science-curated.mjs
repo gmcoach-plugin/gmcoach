@@ -1,0 +1,51 @@
+// 739: curated first-choice sources for the server science draft. Every PMID was fetched live from PubMed on 2026-12-22 and
+// its abstract read; each excerpt is a verbatim CONCLUSION/result fragment of that abstract (6–16 words), at most 25 unique
+// words per source across its categories, never the same fragment for two categories. At run time the server fetches these
+// abstracts by ID and drops any entry whose excerpt is no longer in the abstract. relationship/direction are honest and
+// cautious: population/intervention of these studies only partly match a given user (healthy adults, other programs).
+export const CURATED_SOURCES = Object.freeze([
+  { pmid: '27433992', category: 'weekly_volume', excerpt: 'increases in RT volume produce greater gains in muscle hypertrophy', relationship: 'indirect', direction: 'supports' },
+  { pmid: '27102172', category: 'frequency', excerpt: 'the major muscle groups should be trained at least twice a week', relationship: 'indirect', direction: 'supports' },
+  { pmid: '28834797', category: 'intensity_load', excerpt: 'muscle hypertrophy can be equally achieved across a spectrum of loading ranges', relationship: 'indirect', direction: 'supports' },
+  { pmid: '28834797', category: 'set_load', excerpt: 'maximal strength benefits are obtained from the use of heavy loads', relationship: 'indirect', direction: 'supports', goal: 'strength' },
+  // 740: a hypertrophy plan gets the hypertrophy result of the same abstract (read again in PubMed on 2026-12-22)
+  { pmid: '28834797', category: 'set_load', excerpt: 'Changes in measures of muscle hypertrophy were similar between conditions.', relationship: 'indirect', direction: 'supports', goal: 'hypertrophy' },
+  { pmid: '26605807', category: 'rest_intervals', excerpt: 'longer rest periods promote greater increases in muscle strength and hypertrophy', relationship: 'indirect', direction: 'supports' },
+  { pmid: '26605807', category: 'set_rest_interval', excerpt: 'Muscle thickness was significantly greater for LONG compared to SHORT', relationship: 'indirect', direction: 'supports' },
+  { pmid: '32077380', category: 'exercise_order', excerpt: 'increases in muscular strength are the largest in the exercises performed at the beginning', relationship: 'indirect', direction: 'supports' },
+  { pmid: '19996770', category: 'warmup', excerpt: 'performance improvements can be demonstrated after completion of adequate warm-up activities', relationship: 'indirect', direction: 'supports' },
+  { pmid: '19996770', category: 'warmup_element', excerpt: 'Warm-up was shown to improve performance in 79% of the criterions examined.', relationship: 'indirect', direction: 'supports' },
+  { pmid: '24832974', category: 'progression_rotation', excerpt: 'muscle hypertrophy is similar regardless of the training intensity and exercise variation', relationship: 'indirect', direction: 'qualifies' },
+  { pmid: '38274324', category: 'recovery_deload', excerpt: 'has no effect on lower body hypertrophy, power or local muscular endurance', relationship: 'indirect', direction: 'qualifies' },
+  { pmid: '34125411', category: 'supersets', excerpt: 'supersets, drop sets and rest-pause training roughly halves training time', relationship: 'indirect', direction: 'supports' },
+  { pmid: '34125411', category: 'set_work_dose', excerpt: 'minimum of 4 weekly sets per muscle group using a 6-15 RM loading range', relationship: 'indirect', direction: 'supports' },
+  { pmid: '28486337', category: 'resistance_modes', excerpt: 'including eccentric and concentric actions in a hypertrophy-oriented RT program', relationship: 'indirect', direction: 'supports' },
+  { pmid: '28486337', category: 'set_resistance_mode', excerpt: 'both have shown to be effective in increasing muscle hypertrophy', relationship: 'indirect', direction: 'supports' },
+  { pmid: '37523092', category: 'intensity_techniques', excerpt: 'drop sets present an efficient strategy for maximizing hypertrophy in those with limited time for training', relationship: 'indirect', direction: 'supports' },
+  { pmid: '36334240', category: 'set_effort_rir', excerpt: 'no evidence to support that resistance training performed to momentary muscular failure is superior', relationship: 'indirect', direction: 'supports' },
+  { pmid: '37318696', category: 'stretching_mobility', excerpt: 'increases fascicle length at rest and during stretching', relationship: 'indirect', direction: 'supports' },
+  { pmid: '37318696', category: 'post_workout_stretching_item', excerpt: 'Long-term stretching of human skeletal muscles increases joint range of motion', relationship: 'indirect', direction: 'supports' },
+  { pmid: '33917036', category: 'post_workout_stretching', excerpt: 'ST and stretching were not different in their effects on ROM', relationship: 'indirect', direction: 'qualifies' },
+  { pmid: '30580468', category: 'timed_exercise', excerpt: 'Substantial improvements in muscular hypertrophy and maximal force production were reported regardless of training intensity.', relationship: 'indirect', direction: 'supports' },
+  { pmid: '19204579', category: 'exercise_selection', excerpt: 'emphasis be placed on multiple-joint exercises especially those involving the total body', relationship: 'guideline', direction: 'supports' },
+  { pmid: '19204579', category: 'exercise_dose', excerpt: 'Higher volume, multiple-set programs are recommended for maximizing hypertrophy.', relationship: 'guideline', direction: 'supports' },
+  { pmid: '28698222', category: 'nutrition_context', excerpt: 'Dietary protein supplementation significantly enhanced changes in muscle strength and size', relationship: 'indirect', direction: 'qualifies' },
+  { pmid: '35708888', category: 'recovery_context', excerpt: 'Sleep loss appears to have a negative impact on exercise performance.', relationship: 'indirect', direction: 'qualifies' },
+  // multi-topic sources: shorter alternates so the draft fits the 12-source limit of the gate
+  { pmid: '19204579', category: 'exercise_order', excerpt: 'large before small muscle group exercises', relationship: 'guideline', direction: 'supports' },
+  { pmid: '19204579', category: 'set_rest_interval', excerpt: 'using 1- to 2-min rest periods between sets', relationship: 'guideline', direction: 'supports' },
+  { pmid: '19204579', category: 'progression_rotation', excerpt: '2-10% increase in load be applied', relationship: 'guideline', direction: 'supports' },
+  { pmid: '19204579', category: 'exercise_selection', excerpt: 'emphasis be placed on multiple-joint exercises', relationship: 'guideline', direction: 'supports' },
+  { pmid: '34125411', category: 'weekly_volume', excerpt: 'Weekly training volume is more important than training frequency', relationship: 'indirect', direction: 'supports' },
+  { pmid: '34125411', category: 'warmup', excerpt: 'restricting the warm-up to exercise-specific warm-ups', relationship: 'indirect', direction: 'supports' },
+  { pmid: '34125411', category: 'post_workout_stretching', excerpt: 'only prioritize stretching if the goal of training is to increase flexibility', relationship: 'indirect', direction: 'qualifies' },
+  { pmid: '34125411', category: 'exercise_selection', excerpt: 'we recommend prioritizing bilateral, multi-joint exercises', relationship: 'indirect', direction: 'supports' },
+  { pmid: '34125411', category: 'set_work_dose', excerpt: 'using a 6-15 RM loading range', relationship: 'indirect', direction: 'supports' },
+  { pmid: '34125411', category: 'exercise_dose', excerpt: 'a minimum of 4 weekly sets per muscle group', relationship: 'indirect', direction: 'supports' },
+  { pmid: '19204579', category: 'exercise_dose', excerpt: 'multiple-set programs are recommended for maximizing hypertrophy', relationship: 'guideline', direction: 'supports' },
+  { pmid: '19204579', category: 'set_work_dose', excerpt: 'emphasis on the 6-12 RM zone', relationship: 'guideline', direction: 'supports' },
+  { pmid: '32811763', category: 'nutrition_context', excerpt: 'pre-sleep protein consumption can augment the muscle adaptive response', relationship: 'indirect', direction: 'qualifies' },
+  { pmid: '32811763', category: 'recovery_context', excerpt: 'improves protein synthetic response during an overnight recovery period', relationship: 'indirect', direction: 'qualifies' },
+  { pmid: '19204579', category: 'timed_exercise', excerpt: 'eccentric (ECC), and isometric muscle actions', relationship: 'guideline', direction: 'supports' },
+  { pmid: '37318696', category: 'post_workout_stretching', excerpt: 'Static stretching training increases fascicle length', relationship: 'indirect', direction: 'qualifies' },
+]);

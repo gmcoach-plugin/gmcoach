@@ -53,9 +53,9 @@ export function proposeSupersets(args, { setupOf, templateIds, preference, confi
       let result = supersetPairCompatibility(setupOf(a), setupOf(b), { matA: a.loadType === 'bodyweight', matB: b.loadType === 'bodyweight' });
       if (result.status === 'incompatible') continue;
       if (result.status === 'needs_confirmation' && confirmedPairs.has(pairKey(a.actionLibraryId, b.actionLibraryId))) result = { status: 'compatible', reason: 'para potwierdzona wcześniej przez użytkownika', setupKey: 'confirmed' };
-      // 727: as Speediance counts the wire rests — in every round A rests 1 s (transition) and B the recovery rest (90 s
+      // 727: as Speediance counts the wire rests — in every round A rests 1 s (transition) and B keeps its own rest (742; was: 90 s
       // serializer default) instead of their own rests (the estimator sessionWorkSeconds counts the same).
-      const savedSeconds = Math.max(0, a.sets.reduce((sum, set, i) => sum + (set?.restSeconds ?? 90) + (b.sets[i]?.restSeconds ?? 90) - 1 - 90, 0));
+      const savedSeconds = Math.max(0, a.sets.reduce((sum, set, i) => sum + (set?.restSeconds ?? 90) - 1, 0));
       pairs.push({ a, b, result, savedSeconds });
     }
     pairs.sort((x, y) => (x.result.status === 'compatible' ? 0 : 1) - (y.result.status === 'compatible' ? 0 : 1) || y.savedSeconds - x.savedSeconds);
@@ -94,4 +94,38 @@ export function applySupersetSuggestions(input) {
     applied.push({ suggestion: id, templateId: m[1], entries: [Number(m[2]), Number(m[3])] });
   }
   return { input: { ...input, templates }, applied, notApplied };
+}
+
+/** Treat setup keys as labels. Verify the physical configuration for every pair. */
+export async function assertSupersetSetupCompatibility(blocks, exercises, lookup) {
+  const membersByEntry = new Map(exercises.map(exercise => [exercise.entryId, exercise]));
+  const setups = new Map();
+  for (const [index, block] of blocks.entries()) {
+    const members = [];
+    for (const member of block.members) {
+      const exercise = membersByEntry.get(member.exerciseId);
+      if (!exercise) throw new Error('Superseria wskazuje nieznaną pozycję planu.');
+      if (!setups.has(exercise.actionLibraryId)) {
+        setups.set(exercise.actionLibraryId, await lookup(exercise));
+      }
+      members.push(setups.get(exercise.actionLibraryId));
+    }
+    for (let i = 0; i < members.length; i++) {
+      for (let j = i + 1; j < members.length; j++) {
+        const a = members[i], b = members[j];
+        const sameSetup = a && b &&
+          [a, b].every(row => [0, 1].includes(row.isUseDevice) && typeof row.accessories === 'string') &&
+          (a.isUseDevice === b.isUseDevice ||
+            [a, b].some(row => row.isUseDevice === 0 && !row.accessories && !row.foldingStoolAngle));
+        const result = sameSetup
+          ? supersetPairCompatibility(a, b)
+          : { status: 'needs_confirmation', reason: 'brak zgodności sprzętu lub danych katalogowych' };
+        const bothNonCable = sameSetup && a.isUseDevice === 0 && b.isUseDevice === 0;
+        if (result.status !== 'compatible' || (bothNonCable &&
+          (a.accessories !== b.accessories || a.foldingStoolAngle !== b.foldingStoolAngle))) {
+          throw Object.assign(new Error(`Superseria ${index + 1}: ${bothNonCable ? 'różne ustawienia sprzętu' : result.reason}. Użyj serii osobnych lub zgodnej pary.`), {guardCode: 'superset_setup_mismatch'});
+        }
+      }
+    }
+  }
 }

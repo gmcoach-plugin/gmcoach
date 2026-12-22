@@ -4,7 +4,7 @@ import {compareSavedExecution,reconcileSavedSourceRecord,reconstructPortableSour
 import {importPortablePlan} from '../plugin/portable-plan-codec.mjs';
 
 // Sent wire (record.expectedPayload) of live W1 GA 6aef9501…, 4 representative rows.
-const sent=()=>({id:1423071,code:'6aef9501e4b04f0c79a5780e',name:'HYP GM1 W1 DA',actionLibraryList:[
+const sent=()=>({id:1000071,code:'5f9ae3b106862e375c532e9c',name:'ABC GM1 W1 DA',actionLibraryList:[
  {groupId:426056816001025,actionLibraryId:426057105408001,templatePresetId:-1,setsAndReps:'45,45',breakTime:'1,10',breakTime2:'1,10',sportMode:'1,1',leftRight:'1,2',completionMethod:'2,2',countType:'2,2',weights:'0,0',counterweight:'',counterweight2:'',level:'0,0'},
  {groupId:57,actionLibraryId:427629910687745,templatePresetId:-1,setsAndReps:'8,8',breakTime:'60,60',breakTime2:'60,60',sportMode:'1,1',leftRight:'0,0',completionMethod:'1,1',countType:'1,1',weights:'79.2,79.2',counterweight:'',counterweight2:'',level:'0,0'},
  {groupId:448,actionLibraryId:426008469897217,templatePresetId:1,setsAndReps:'10,10,10',breakTime:'120,120,120',breakTime2:'120,120,120',sportMode:'1,1,1',leftRight:'0,0,0',completionMethod:'1,1,1',countType:'1,1,1',weights:'3.5,3.5,3.5',counterweight:'13,13,13',counterweight2:'13,13,13',level:'0,0,0'},
@@ -36,7 +36,7 @@ test('foreign account record is stale',()=>{assert.equal(reconcileSavedSourceRec
 test('edited record uses approved final wire as reference',()=>{const fin=sent();fin.actionLibraryList[1].breakTime2='90,90';const l=live();l.actionLibraryList[1].breakTime2='90,90';
  assert.equal(reconcileSavedSourceRecord({record:{accountFingerprint:fp,expectedPayload:sent(),savedEdit:{finalWirePayload:fin}},identityStatus:'stale',currentWire:l,accountFingerprint:fp}).status,'matched');});
 test('fallback reconstructs an importable source from the account template',()=>{
- const out=reconstructPortableSourceFromAccountTemplate({currentWire:live(),templateCode:'6aef9501e4b04f0c79a5780e',name:'HYP GM1 W1 DA',reason:'saved-template-changed-since-review'});
+ const out=reconstructPortableSourceFromAccountTemplate({currentWire:live(),templateCode:'5f9ae3b106862e375c532e9c',name:'ABC GM1 W1 DA',reason:'saved-template-changed-since-review'});
  assert.equal(out.status,'exported-reconstructed-source');assert.equal(out.origin,'reconstructed-from-account-template');
  assert.equal(out.originVerified,false);assert.equal(out.requiresFreshScientificReview,true);assert.equal(out.writeReady,false);
  for(const f of ['rirTarget','sourceRmSelector','evidence','static weight unit'])assert.ok(out.omissions.some(o=>o.field===f),f);
@@ -49,7 +49,7 @@ test('fallback reconstructs an importable source from the account template',()=>
 test('fallback refuses unknown RM preset',()=>{const l=live();l.actionLibraryList[2].templatePresetId=9;assert.equal(reconstructPortableSourceFromAccountTemplate({currentWire:l,templateCode:'X'}).status,'unavailable');});
 test('W6: kg account gets kg Customize loads and an importable non-empty referenceClientJson',()=>{
  const l=live();l.actionLibraryList[1].weights='118.8,110';l.actionLibraryList[1].title='Incline Barbell Bench Press';l.actionLibraryList[2].templatePresetId=-1;l.actionLibraryList[2].weights='85.8,85.8,85.8';
- const out=reconstructPortableSourceFromAccountTemplate({currentWire:l,templateCode:'W6',name:'HYP GM1 W6',reason:'record-missing',staticWeightUnit:'lb',accountUnit:'kg'});
+ const out=reconstructPortableSourceFromAccountTemplate({currentWire:l,templateCode:'W6',name:'ABC GM1 W6',reason:'record-missing',staticWeightUnit:'lb',accountUnit:'kg'});
  assert.equal(out.status,'exported-reconstructed-source');
  const ex=out.sourceArchive.prescription.exercises;
  assert.deepEqual(ex[1].sets.map(s=>[s.weight,s.weightUnit]),[[54,'kg'],[50,'kg']]);assert.equal(ex[2].sets[0].weight,39);

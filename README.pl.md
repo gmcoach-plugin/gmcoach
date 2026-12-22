@@ -80,6 +80,18 @@ Gdy plan jest gotowy, GM Coach pokazuje cały trening, wyjaśnia swoje wybory i 
   <img src="docs/gm-coach-plan-approval.png" alt="GM Coach pokazuje kompletny sobotni trening z trybem Eccentric, gotowy do zatwierdzenia" width="640">
 </p>
 
+## Nowości w 1.0.744
+
+- **Kopia przed usunięciem:** zanim zniknie zapisany trening albo termin w kalendarzu, GM Coach zapisuje lokalną kopię treningu z terminami i potrafi ją później odtworzyć. Gdy kopii nie da się zrobić, nic nie jest usuwane.
+- **Korekta po treningu:** porównuje plan z wykonaniem i proponuje zmianę ciężaru i powtórzeń na następny raz.
+- **Opuszczony trening:** znajduje pominiętą sesję i proponuje jej przeniesienie, połączenie albo pominięcie.
+- **Szybka zamiana ćwiczenia:** na jeden dzień, w całym treningu albo w całym planie. Podgląd mówi, których terminów to dotyczy.
+- **Zmiana samej przerwy** w ćwiczeniu z drop setem znów działa i nie rusza ciężarów.
+- **Poprawki:** ćwiczenia na powtórzenia nie zapisują się już jako czasowe, seria dodana przed drop setem dostaje normalną przerwę, podgląd pokazuje różne przerwy seria po serii, a wolne miejsce na dysku jest sprawdzane przed długim zapisem.
+- **Od 1.0.736:** ćwiczenia domyślnie zmieniają się między blokami, zapisany plan można bezpiecznie podmienić, długie plany zapisują się w całości, a plany z wiosłowaniem i nartami działają na kontach z wieloma szablonami.
+
+Pełna lista zmian: [wydania](https://github.com/gmcoach-plugin/gmcoach/releases).
+
 ## Nowości w 1.0.736
 
 - **Przerwany zapis cyklu można dokończyć:** gdy zapis wielotygodniowego cyklu zatrzyma się w połowie, można go wznowić bez fałszywego błędu „zmieniła się preskrypcja cyklu”.
@@ -90,8 +102,6 @@ Gdy plan jest gotowy, GM Coach pokazuje cały trening, wyjaśnia swoje wybory i 
 - **Pełny plan w tabelach przed zgodą** na zapis.
 - **Nowe skille:** korekcja postawy i żywienie; lokalne pomiary ciała i raport postępów.
 - **Czytelne nazwy szablonów** po polsku lub angielsku oraz szacunek czasu sesji według modelu Speediance.
-
-Pełna lista zmian: [wydania](https://github.com/gmcoach-plugin/gmcoach/releases).
 
 ## Nowości w 1.0.694
 

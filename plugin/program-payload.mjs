@@ -261,7 +261,13 @@ export function addCardioIntensityTags(name, exercises) {
     }
     tags.push(`${icon}${exercise.sets.map((set) => set.intensity).join(',')}`);
   }
-  const taggedName = tags.length ? `${name.trim()} · ${tags.join(' ')}` : name.trim();
+  if (!tags.length) { if (name.trim().length > 80) throw new RangeError('Nazwa wraz z tagami intensywności cardio przekracza limit 80 znaków; skróć nazwę planu przed podglądem.'); return name.trim(); }
+  // 742 (public report: Row/Ski plans could not be created on accounts with a capped template list): the unique [GM-…] mark stays
+  // last (readback and pending-write checks look for it there), the tags are never added twice, a marked name is shortened to fit.
+  const mark = /\s\[GM-[a-f0-9]{24}\]$/i.exec(name.trim())?.[0] ?? '', label = ` · ${tags.join(' ')}`;
+  let base = name.trim().slice(0, name.trim().length - mark.length).replace(/ · (?:🚣|⛷)\d+(?:,\d+)*(?: (?:🚣|⛷)\d+(?:,\d+)*)*$/u, '').trimEnd();
+  if (mark) base = base.slice(0, Math.max(1, 80 - mark.length - label.length)).trimEnd();
+  const taggedName = `${base}${label}${mark}`;
   if (taggedName.length > 80) throw new RangeError('Nazwa wraz z tagami intensywności cardio przekracza limit 80 znaków; skróć nazwę planu przed podglądem.');
   return taggedName;
 }

@@ -1698,7 +1698,7 @@ export function acceptEquivalentReadbackDifferences(result, expectedPayload, rea
   const sameCells = (a, b) => { const x = cells(a), y = cells(b); const n = Math.max(x.length, y.length); for (let i = 0; i < n; i++) if ((x.length === 1 ? x[0] : x[i]) !== (y.length === 1 ? y[0] : y[i])) return false; return true; };
   const timedEquivalent = index => { const e = cells(expected[index]?.completionMethod), a = cells(actual[index]?.completionMethod); return a.every(cell => cell === '0') && e.every(cell => cell === '2') && sameCells(expected[index]?.countType, actual[index]?.countType); };
   const accepted = [];
-  // 724 (real GET 2026-12-18, HYP2 Gora A, Arm Circles on an Incline Bench 1x45 s): a timed no-load warmup/stretch row
+  // 724 (real GET 2026-12-18, ABC9 Session A, Arm Circles on an Incline Bench 1x45 s): a timed no-load warmup/stretch row
   // sent with weights 0 and completionMethod 2 came back with the device default load (2.0 kg) and a rep-coded
   // completionMethod while the app still shows the 45 s timed set. Only that exact shape is equivalent: same IDs,
   // static preset, identical setsAndReps, every sent set timed, no sent load, GET load a small default (<=5) and

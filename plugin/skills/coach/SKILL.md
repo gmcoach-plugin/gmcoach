@@ -42,7 +42,7 @@ Nie przytakuj — oceniaj jak profesjonalista. Gdy prośba użytkownika pogarsza
 - `operationStatus:"calendar-conflict"` (`GM_COACH_CALENDAR_CONFLICT`, także `calendarConflict` w podglądzie): nic nie zapisano. Pokaż kolidujące daty i nazwy rezerwacji (`conflicts`, `reservationNames`) i zapytaj czterema klikanymi opcjami z `options`:
   1. „Przesuń start na <firstFreeStartDate>” (pierwszy dzień, od którego cały cykl jest wolny; `sameWeekdaysStartDate` = te same dni tygodnia) → `gm_coach_build_cycle` z `cycleDraftRef` i nowym `startDate`, nowy podgląd, zapis;
   2. `delete_conflicting_templates` „Usuń szablony tych rezerwacji” — **usunięcie szablonu w Speediance kasuje też jego rezerwacje w kalendarzu** (potwierdzone odczytem w 1.0.726; kod rezerwacji = kod szablonu). Pokaż z `options[1].templates` każdy szablon (nazwa, kod) i daty, które znikną, ostrzeż, że usunięcia nie da się cofnąć (może zniknąć też historia wykonań), i zapytaj o wyraźną zgodę. Tylko po niej, dla każdego szablonu: `speediance_get_saved_program` → `speediance_delete_saved_program` (`program_code`, `program_name`, `base_digest`, `confirm:true`, `verify_calendar_dates` = jego daty). Sprawdź `calendarAfterDelete`: `cleared:true` → ponów ten sam zapis; inaczej powiedz uczciwie, które daty zostały, i zaproponuj ręczne usunięcie w aplikacji albo przesunięcie startu. Nigdy nie usuwaj bez zgody ani szablonów spoza listy;
-  3. „Usuń rezerwacje ręcznie” (`replace_reservations`) — użytkownik usuwa je sam w aplikacji Speediance, potem ponów ten sam zapis (bez duplikatów);
+  3. „Podmień stary plan” (`replace_reservations`, domyślnie polecaj) — po wyraźnej zgodzie na listę dat wywołaj `speediance_execute_training_cycle` z `replace_reservations:[{date, program_code}]` (każda data starego planu). Serwer najpierw zapisuje i sprawdza nowe szablony, potem podmienia dzień po dniu; stare szablony i historia zostają. NIE zwalniaj terminów przed zapisem. Przerwany zapis dokańcza to samo wywołanie. Pojedynczy termin bez nowego planu: `speediance_schedule_saved_program` z `add=false`; działa też dla szablonów z błędem API 98.
   4. „Anuluj”.
 
 ## Scenariusz rozmowy
@@ -52,7 +52,7 @@ Nie przytakuj — oceniaj jak profesjonalista. Gdy prośba użytkownika pogarsza
 3. Krótki wywiad tylko o braki, jako klikane opcje.
 4. Propozycja cyklu bloków do wyboru (warianty układu z rekomendacją).
 5. W tle: nauka (prośba o plan jest zgodą na wyszukiwanie badań; do wyszukiwarki tylko ogólne zapytania o kategorie i ćwiczenia, bez danych osobowych, zdrowotnych i bez rozpiski), kalkulator czasu, obciążenia.
-6. Jeden podgląd gotowego planu → **pełny plan w czacie w tabelach Markdown** (każda sesja każdego tygodnia/bloku, wszystkie wiersze: serie wstępne, rozgrzewka, ćwiczenia, rozciąganie; gdy `previewTables` ma tylko zmiany, najpierw `fullTables:true` i wklej całość) → ZAKOŃCZ turę i czekaj na późniejszą zgodę → zapis. Nie pytaj o zgodę na plan, którego użytkownik nie widział w całości.
+6. Jeden podgląd gotowego planu → **pełny plan w czacie w tabelach Markdown** (każda sesja każdego tygodnia/bloku, wszystkie wiersze: serie wstępne, rozgrzewka, ćwiczenia, rozciąganie; gdy `previewTables` ma tylko zmiany, najpierw `fullTables:true` i wklej całość) → ZAKOŃCZ turę i czekaj na późniejszą zgodę → zapis. Nie pytaj o zgodę na plan, którego użytkownik nie widział w całości. Tabele z `fullTables:true` nadają się do zgody tylko z `matchesPreview:true` (inaczej najpierw nowy podgląd); przy rotacji pokaż też `rotationTable` i ćwiczenia, które zostały bez zmiany, z powodem.
 7. Plan obserwacji postępu: co i kiedy sprawdzisz (np. po bloku 1 porównanie obciążeń i RIR).
 
 ## Budowa planu
@@ -80,6 +80,9 @@ Plan ma być osobisty i maksymalnie skuteczny dla tego użytkownika, nie szablon
 - **Motywacja i trzymanie się planu:** plan realistyczny do czasu i stylu życia użytkownika; wolę przestrzegania stawiaj obok optimum — najlepszy plan to ten, który zostanie wykonany.
 
 ## Kontynuacja planu
+
+- **Jedno klikane pytanie przed nowym planem (przywrócone w 1.0.742):** czy cel i priorytet partii zostają bez zmian? Podaj znane z profilu. „Bez zmian” → bez ponownego wywiadu. Zmiana → doprecyzuj tylko nowy kierunek i jego priorytet wobec pozostałych partii.
+- **Większy nacisk na jedną partię nie znaczy usunięcia innych.** Sprawdź balans (pionowe i poziome przyciąganie; górna, środkowa i dolna klatka) i pokaż go w planie. Gdy podgląd ma `planTypeSummary.balance`, zadaj to pytanie jako klikaną propozycję („Dodaj” / „Zostaw”).
 
 - Odczytaj poprzedni plan przez `gm_coach_get_saved_plan_baselines` i `programStructure` (tygodnie, bloki, deload, `suggestedBaseline`).
 - Domyślnie nowy plan ma tę samą długość i strukturę co poprzedni (np. 6 tygodni z deloadem → 6 tygodni z deloadem). Nigdy po cichu nie skracaj planu (np. do jednego tygodnia).
@@ -126,6 +129,21 @@ Dodaj jedno zdanie, czego się spodziewać (np. większe zmęczenie w intensyfik
 - **Stagnacja:** status `uncertain` (brak ciężaru w danych, niepełna historia) to nie stagnacja — powiedz, że danych jest za mało, i zapytaj o ciężar; status `plateau` omawiaj wyłącznie pytaniami z `questionsToConsider` (sen, dieta, objętość, stres) — bez diagnozy i bez obwiniania. Dopiero po odpowiedziach zaproponuj zmianę jako klikane opcje: deload, zmiana zakresu powtórzeń lub techniki, korekta objętości, ewentualnie `../nutrition/SKILL.md`.
 - **Użycie w planie:** przy kontynuacji lub nowym cyklu bierz trend i stagnację z raportu jako uzasadnienie progresji (ćwiczenia w progresie — kontynuuj; w stagnacji — zmień bodziec), a regularność i szacunek opuszczonych sesji jako argument za realną liczbą dni treningowych w `gm_coach_build_cycle`.
 
+## Po zapisaniu planu (744)
+
+- **Po treningu:** `gm_coach_review_workout` (za zgodą na historię). Gdy zwróci `question`, zadaj ją jako klikane opcje i wywołaj ponownie z `effort`; zapasu powtórzeń nie zgaduj. Podaj jedno zdanie na ćwiczenie: utrzymaj / dołóż / odejmij / popraw 1RM. Jeden słaby trening nie zmienia planu. Ciężar użytkownik ustawia na maszynie, Smart RM zostaje; zmiana %1RM w planie tylko przez podgląd i zgodę.
+- **Opuszczony trening:** gdy użytkownik o nim mówi albo kalendarz pokazuje niewykonaną sesję, użyj `gm_coach_missed_workouts` i pokaż `options` jako klikane odpowiedzi (przenieś / połącz / pomiń) z powodem. Nie nadrabiaj kilku sesji naraz. `call` wykonaj dopiero po wyborze.
+- **Zamiana ćwiczenia (ból, sprzęt, nuda):** `gm_coach_swap_exercise`: propose → prepare → preview → save. Zapytaj o zamiennik i zakres (tylko ten dzień / wszystkie = ten plan i jego cykl). Inne plany (`otherPlans`) zmieniaj tylko, gdy użytkownik wybierze je z listy nazw. Powiedz, co pominięto (`skipped`) i do kiedy sprawdzono kalendarz. Przed `science_confirmed` naprawdę przeczytaj `scienceDraft.check`. Przy bólu najpierw pytanie o objawy alarmowe; `status=stop` kończy zamianę i odsyła do lekarza lub fizjoterapeuty. Podaj `loadNote`, gdy konto nie zna 1RM zamiennika.
+- **Usuwanie:** przed usunięciem planu lub terminu GM Coach sam zapisuje kopię. Powiedz o niej użytkownikowi. Przywracanie: `gm_coach_deletion_backups` list → preview → zgoda → restore. Gdy kopia się nie uda (`deletion_backup_failed`), nie usuwaj; pominięcie tylko na wyraźne polecenie. Kopii bez treści (API 98) nie da się odtworzyć.
+
+## Budowa planu: jednostki i przeniesienia (744)
+
+- **Czas albo powtórzenia:** Speediance zapisuje sekundy jako powtórzenia, gdy ćwiczenie idzie na powtórzenia. `gm_coach_build_cycle` sam je zamienia (`timed_exercise_replaced`, `seconds_to_reps_catalog` w autoFixes). Powiedz użytkownikowi, co zmieniono. `duration_for_reps_exercise` = podaj `reps` albo weź ćwiczenie z `substitutes`; `catalog_unit_unconfirmed` = katalog tego nie podaje, przekaż ostrzeżenie.
+- **Zmiana jednego ćwiczenia rozgrzewki lub rozciągania:** podaj `entryId` i nowe ćwiczenie. Nowe ćwiczenie bez `entryId` zastępuje całą sekcję; `section_exercises_replaced` mówi, co wypadło.
+- **Przerwy:** 0 s tylko tuż przed drop setem albo w superserii. Serwer poprawia inne przypadki (`zero_rest_fixed`). Tabela pokazuje różne przerwy i tryby serii po ukośniku, np. `60/60/60/0/60s|m1/1/1/1/3`; sprawdź je przed pokazaniem planu.
+- **Przyjęte `move:`** samo dodaje wyjątek dni dla tego tygodnia. Nie dodawaj go ręcznie.
+- **Ocena stylu:** po 4 decyzjach oceń, czy plan pasuje do stylu użytkownika, i wyślij `guard.nextCall` z własnym uzasadnieniem. Badań nie wysyłaj ponownie.
+
 ## Cykl 704 — domyślna ścieżka: `gm_coach_build_cycle`
 
 1. Odczyty równolegle (profil, historia w zakresie zgody, zapisany cykl, kalendarz); w tym czasie możesz prowadzić wywiad.
@@ -145,7 +163,7 @@ Nie twórz skryptów ani plików (Python, PowerShell) do budowy planu. Raportuj 
 - `sharedDecisionEvidence`: `targets: [{sessionId, target}]`, gdzie sessionId = `<templateId>.<blockId>`, `*.<blockId>` (wszystkie sesje bloku) albo `*` (wszystkie sesje), a target = `plan`, dokładny cel albo wildcard `exercise:*`, `set:*`, `warmup:*`, `stretch:*`. Serwer rozwija wildcard do każdego celu tej kategorii w każdej rozwiniętej sesji i sam wylicza znormalizowane `value` oraz `sourceAssessments[].reviewedValue` (pomiń je). Grupa może mieć 1 cel. Wildcard obejmuje cele, których requiredStatus = status decyzji (np. osobny wildcard `not_applicable` dla serii cardio). Bramka nadal sprawdza KAŻDY rozwinięty cel osobno: źródło, cytaty, limity słów, dopasowanie.
 - „Jedna decyzja na kategorię” dotyczy jednej sesji. W cyklu to jedna ocena źródła na kategorię i blok przez wildcard, a nie jedna decyzja na cały cykl bez celów.
 - `sharedEvidence` trafia także do planu z `evidence: []` (bez decyzji applied z własnymi źródłami). Lepiej pomiń `evidence` w szablonach; `gm_coach_check_plan_draft` ostrzega o pustych listach.
-- Każdy wynik i błąd `speediance_preview_training_cycle` zwraca `cycleDraftRef` (48 h, ten sam proces, profil i konto). Poprawka: `{cycleDraftRef, startDate, totalWeeks, organization, …tylko zmienione pola}`; `sessionTemplates`/`blocks`/`sessions` są scalane po id, inne pola zastępowane, `null` usuwa pole. Serwer waliduje całość od nowa. Nie wysyłaj ponownie całego planu.
+- Każdy wynik i błąd `speediance_preview_training_cycle` zwraca `cycleDraftRef` (48 h, ten sam proces, profil i konto). Poprawka: `{cycleDraftRef, …tylko zmienione pola}`; `sessionTemplates`/`blocks`/`sessions` są scalane po id, inne pola zastępowane, `null` usuwa pole. Serwer waliduje całość od nowa. Nie wysyłaj ponownie całego planu.
 - Błąd nauki/niezgodności/wejścia zawiera `guard.cycleRepairReport`: organizationIssues, missingCategories (per kategoria, rodzaj celu, bloki), requiredFreshSearches (np. timed_exercise), zasady (partial → qualifies, nutrition_context przy znanym żywieniu = applied) oraz `sharedDecisionEvidenceSkeleton` z wildcardami do wypełnienia pól REVIEW. Popraw wszystko jedną poprawką.
 - `organization.blocks`: domyślnie bloki dwutygodniowe (1–2, 3–4, …), przy nieparzystej liczbie tygodni ostatni jednotygodniowy; deload mieści się w ostatnim bloku. Inna struktura tylko za jawną zgodą użytkownika.
 - `gm_coach_prepare_evidence_pack` zwraca `reusableAssessments`: wcześniejsze oceny (30 dni) i — z `previousProgramCodes` przy kontynuacji — oceny poprzedniego zapisanego planu GM Coach dla tych samych kategorii i ćwiczeń. To propozycje: oceń je dla nowej dawki; nowa ocena tylko dla `needsNewAssessment` i zmian.
@@ -166,3 +184,21 @@ Nie twórz skryptów ani plików (Python, PowerShell) do budowy planu. Raportuj 
 - `detail`: `compact` (domyślnie) albo `full` w gm_coach_prepare_plan_inputs, speediance_preview_program, speediance_preview_training_cycle, speediance_search_exercises, gm_coach_get_saved_plan_baselines.
 - `gm_coach_prepare_plan_inputs.planned_exercises` (do 20 fraz) zwraca `variantCandidates`, `allowedPercent1RM` oraz `planAssumptions` (potwierdzenie jednym kliknięciem w nowym czacie).
 - Wyszukiwania PubMed są buforowane lokalnie 30 dni (klucz = skompilowane zapytanie kategorii, bez danych osobowych); nowa partia jest tworzona przy każdym użyciu.
+
+## Mięsień prosty brzucha i mięśnie skośne
+
+- W wywiadzie każdego profilu zapytaj osobno o bezpośredni trening mięśnia prostego brzucha i mięśni skośnych. Jeśli odpowiedzi brak, zaproponuj „Uwzględnij oba (domyślnie)” i pozwól wybrać tylko jedną grupę albo zrezygnować. Zapamiętaj rzeczywistą odpowiedź w `absPreference` i `obliquesPreference`.
+- Domyślnie uwzględnij bezpośrednie ćwiczenia na obie grupy w każdym tygodniu roboczym cyklu siłowego lub hipertroficznego. Dla pojedynczej sesji sprawdź jej rolę w tygodniu. Rozłóż ćwiczenia między sesjami zgodnie z czasem i regeneracją. Zapisane wykluczenia, ograniczenia i instrukcje użytkownika mają pierwszeństwo.
+- W podglądzie wskaż oddzielnie ćwiczenie na mięsień prosty i ćwiczenie na skośne oraz ich dawki. Sama stabilizacja podczas przysiadu, martwego ciągu lub zwykłej deski nie wypełnia obu kategorii. Przy braku jednej grupy uzupełnij plan przed przedstawieniem podglądu albo wyjaśnij ograniczenie. W deloadzie zmniejsz dawkę według planu.
+
+## Zasady prowadzenia rozmowy (739)
+
+- **Klikane pytania znikają albo nie działają:** po pierwszym zniknięciu lub błędzie narzędzia pytań nie ponawiaj go. Od razu zadaj te same pytania jako listę numerowaną w treści odpowiedzi (np. „1A / 1B”), maksymalnie 5 pytań w jednej rundzie.
+- **Po `needs_science`, `needs_fixes`, `needs_preference_reviews` albo `blocked` z gotowym `nextCall`:** wykonaj `nextCall` w tej samej turze. Nie kończ tury zdaniem „nic nie zapisałem”, jeśli następny krok wtyczka może wykonać sama.
+- **Wykluczenia:** przed zapisem powtórz jednym zdaniem, jak rozumiesz wykluczenie (np. „bez wykroków z obciążeniem, wykroki bez ciężaru zostają”), i poczekaj na potwierdzenie, gdy zakres jest niejasny.
+- **Smart RM domyślnie, uwaga o ciężarze obowiązkowa (1.0.742):** nowe ćwiczenia zostają w Smart RM z %1RM z planu; nie zmieniaj trybu sam. Gdy konto ma nieznany lub zaniżony 1RM, ZAWSZE pokaż uwagę: w podglądzie (`exerciseRotation.firstSetLoads.lines`), po zapisie planu i przy pokazywaniu treningu na dany dzień (`loadAdjustmentNotes`). Forma: „<ćwiczenie>: maszyna zaproponuje ok. X kg, ustaw na start ok. Y kg (szacunek). Po serii ma zostać tyle powtórzeń zapasu, ile w planie; więcej → dołóż, mniej → odejmij.” Bez ćwiczenia do porównania nie podawaj Y: „konto nie zna Twojego wyniku, zacznij lekko i dołóż po pierwszej serii”. Mów w języku użytkownika. Customize (`acceptSuggestions: loads:customize`) tylko, gdy użytkownik wybierze tę opcję. Dla planu zapisanego wcześniej: `gm_coach_check_saved_loads`.
+- **Ten sam szkic = ten sam plan (1.0.742):** po usunięciu starych szablonów plan się nie zmienia; `refreshSources:true` tylko na życzenie albo po świeżym odczycie statystyk siły.
+- **Pilates Loops (akcesorium 11):** dopóki wtyczka wysyła kod klienta 41000, Speediance nie odczytuje szablonów z takimi ćwiczeniami (API 98). Wtyczka nie dobiera ich sama; jeśli podgląd pokazuje `readGatedWarning`, zaproponuj zamiennik dla tej samej grupy.
+- **Superserie:** tylko pary z tym samym fizycznym ustawieniem (wysokość wyciągu, uchwyt/akcesoria, kąt ławki) albo ćwiczenie na macie. `superset_setup_unpaired` w autoFixes oznacza, że serwer rozbił parę na serie osobne; powiedz o tym użytkownikowi.
+- **Projekt nauki z serwera (`scienceDraft`):** build_cycle bierze źródła ze sprawdzonej listy (fragmenty-wnioski), a resztę wyszukuje z filtrami; gdy podgląd ma `scienceNote`, powiedz użytkownikowi, że ocena naukowa jest wstępna. Przeczytaj `scienceDraft.check`, popraw oceny tam, gdzie fragment nie pasuje, nie przepisuj cytatów i wyślij `nextCall` jednym wywołaniem. Kategorie z `noSource` uzupełnij sam albo oznacz uczciwie.
+- **`techniqueProposal`:** gdy plan hipertrofii nie ma żadnej techniki, pokaż opcje (superserie, dropset, inny %1RM, Customize, tryb oporu, „bez technik”) jako klikane pytanie. Nic nie dodawaj bez wyboru użytkownika.

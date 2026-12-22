@@ -528,7 +528,7 @@ async function enrichMainMuscleMetadata(exercises, fetchExerciseDetails, dataSta
     }
 
     observeCatalogVariants(chunk,response);
-    const byId = new Map(), setupById = new Map();
+    const byId = new Map(), setupById = new Map(), sidesById = new Map();
     const conflicts = new Set();
     for (const detail of response.data) {
       if (!detail || typeof detail !== 'object' || Array.isArray(detail)) continue;
@@ -538,6 +538,8 @@ async function enrichMainMuscleMetadata(exercises, fetchExerciseDetails, dataSta
       // 726: cable setup from the catalog detail (outPositionAiCourse = the arm position saved templates show as outPositionShow).
       const setup = cableSetupOf(detail);
       if (setup) setupById.set(id, setup);
+      // 740: one-/two-sided work of the group (isLeftRight) — the block rotation keeps it without extra reads; conflicting rows = unknown.
+      if ([0, 1].includes(detail.isLeftRight)) sidesById.set(id, sidesById.has(id) && sidesById.get(id) !== (detail.isLeftRight === 1) ? null : detail.isLeftRight === 1);
       const name = typeof detail.mainMuscleGroupName === 'string' ? detail.mainMuscleGroupName.trim() : '';
       if (!name) continue;
       const existing = byId.get(id);
@@ -551,6 +553,7 @@ async function enrichMainMuscleMetadata(exercises, fetchExerciseDetails, dataSta
 
     for (const exercise of chunk) {
       if (setupById.has(exercise.id)) exercise.cableSetup = setupById.get(exercise.id);
+      if (typeof sidesById.get(exercise.id) === 'boolean') exercise.catalogUnilateral = sidesById.get(exercise.id);
       if (conflicts.has(exercise.id)) {
         exercise.mainMuscleGroupStatus = 'conflict';
         continue;

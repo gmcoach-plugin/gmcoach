@@ -107,3 +107,33 @@ test('identity view returns deduplicated variant pairs without set payload or gu
   assert.equal(result.identities[0].sets,undefined);
   assert.equal(result.readOnly,true);
 });
+
+test('audit isolates API 98, preserves strict reads and aborts on account errors',async()=>{
+  let changed=false;
+  const deps={
+    cycleExactKeys:()=>{}, resolveProfile:async()=> 'synthetic',
+    readProfileConfig:async()=>({config:{deviceType:1}}),
+    assertUnitMemoryAccountBinding:()=>({}),speedianceApiRequest:()=>{},
+    readSavedCustomTemplatesForRead:async()=>({templates:[]}),
+    getSavedTemplateByCode:async(_p,_d,code)=>{
+      if(code==='bad')throw Object.assign(Error('upgrade'),{code:'SPEEDIANCE_APP_VERSION_REQUIRED'});
+      if(code==='other')throw Error('transport');
+      return {code,name:code};
+    },
+    assertUnitMemoryAccountCurrent:async()=>{if(changed)throw Error('account');},
+    buildReadableSavedTemplate:async()=>({exercises:[]}),savedTemplateDigest:()=> 'a'.repeat(64)
+  };
+  const dispatch=new Function(...Object.keys(deps),`return async (args)=>{switch('gm_coach_get_saved_plan_baselines'){${branch}}}`)(...Object.values(deps));
+  const audit=(...program_codes)=>dispatch({output_view:'audit',program_codes});
+  const result=await audit('bad','good');
+  assert.deepEqual(result.programs.map(row=>row.code),['good']);
+  assert.equal(result.unavailable[0].apiCode,98);
+  assert.equal(result.readComplete,false);
+  assert.equal(result.verified,false);
+  assert.equal(result.writeAuthorized,false);
+  assert.equal((await audit('good')).readComplete,true);
+  await assert.rejects(dispatch({program_codes:['bad','good']}),/upgrade/);
+  await assert.rejects(audit('other'),/transport/);
+  changed=true;
+  await assert.rejects(audit('bad'),/account/);
+});

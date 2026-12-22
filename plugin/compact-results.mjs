@@ -27,6 +27,18 @@ function compactSearchExercise(exercise) {
   return out;
 }
 
+/** 740 (live: 50 KB, over the chat limit): session rows once, without provenance blocks; only calendar days with a plan; no per-field dates. */
+function compactPlanInputs(result, omitted) {
+  const session = row => isObj(row) ? Object.fromEntries(['training_id', 'trainingId', 'title', 'date', 'kind', 'type', 'duration_secs', 'volume'].filter(key => row[key] !== undefined && row[key] !== '').map(key => [key, row[key]])) : row;
+  const history = isObj(result.athlete?.history) ? result.athlete.history : null;
+  if (history) for (const key of ['mobileSessions', 'calendarCompletedSessions', 'unsupportedCalendarSessions']) if (Array.isArray(history[key]) && history[key].length) omit(history, key, list => list.map(session), omitted);
+  if (history) for (const key of ['dateInterpretation', 'mobileHistoryCoverage', 'calendarCompletedHistoryCoverage']) if (isObj(history[key])) omit(history, key, value => Object.fromEntries(Object.entries(value).filter(([, v]) => v === null || typeof v === 'boolean' || typeof v === 'number' || (typeof v === 'string' && v.length <= 60))), omitted);
+  // the keys for gm_coach_get_completed_session_details: the newest 12 (all are in history with the same id and date)
+  if (Array.isArray(result.completedSessionDetailKeys) && result.completedSessionDetailKeys.length > 12) { const count = result.completedSessionDetailKeys.length; omit(result, 'completedSessionDetailKeys', list => list.slice(0, 12), omitted); result.completedSessionDetailKeysOmitted = count - 12; }
+  if (Array.isArray(result.calendar?.calendar)) omit(result.calendar, 'calendar', list => list.filter(day => !isObj(day) || (Array.isArray(day.trainingPlanList) && day.trainingPlanList.length)).map(day => isObj(day) ? { ...day, trainingPlanList: day.trainingPlanList.map(plan => isObj(plan) ? Object.fromEntries(Object.entries(plan).filter(([key, v]) => !/img|color/i.test(key) && v !== null)) : plan) } : day), omitted);
+  if (isObj(result.trainingProfile)) { omit(result.trainingProfile, 'fieldUpdatedAt', undefined, omitted); omit(result.trainingProfile, 'storage', undefined, omitted); }
+}
+
 export function compactToolResult(name, value) {
   if (!COMPACT_RESULT_TOOLS.has(name) || !isObj(value)) return value;
   const result = JSON.parse(JSON.stringify(value));
@@ -44,6 +56,7 @@ export function compactToolResult(name, value) {
   }
   if (name === 'gm_coach_prepare_plan_inputs') {
     if (isObj(result.athlete)) omit(result.athlete, 'rawHistory', undefined, omitted);
+    compactPlanInputs(result, omitted);
     if (isObj(result.baselines)) result.baselines = compactBaselines(result.baselines);
     if (isObj(result.recentSessionDetails)) omit(result, 'recentSessionDetails', compactRecentSessionDetails, omitted);
   }

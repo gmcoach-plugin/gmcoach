@@ -4,7 +4,7 @@
 // read, so the deload was the only candidate. Now: calendar entries newest first (the 12-code cap keeps the latest), and
 // for every deload program its working twin from the saved list (same name without the deload word and week number,
 // the latest earlier week) is read too.
-import { parseTemplateName } from './cycle-template-names.mjs';
+import { parseTemplateName, splitCopyDate } from './cycle-template-names.mjs';
 export const DELOAD_NAME = /deload|odci[aą][zż]|roztrenow|regenerac/i;
 const CODE = /^[A-Za-z0-9._-]{1,128}$/;
 const weekOf = name => { const hit = /(?:^|[^A-Za-z])(?:W|T|week|tydz(?:ień)?\.?)\s*(\d{1,2})(?![0-9])/i.exec(String(name ?? '')); return hit ? Number(hit[1]) : null; };
@@ -39,7 +39,7 @@ export function baselineSets(row) {
 /** 726: from saved templates named by the cycle scheme (any language, also legacy week names): the newest cycle (by the
  * highest template id) and in it the last working week (deload skipped), one template per session. [] when no names parse. */
 export function previousCycleByName(savedPrograms, { excludeTags = new Set() } = {}) {
-  const rows = (Array.isArray(savedPrograms) ? savedPrograms : []).map(row => ({ row, parsed: parseTemplateName(row?.name) })).filter(({ row, parsed }) => parsed && row && typeof row.code === 'string' && !excludeTags.has(parsed.cycleTag));
+  const rows = (Array.isArray(savedPrograms) ? savedPrograms : []).map(row => ({ row, parsed: parseTemplateName(row?.name) })).filter(({ row, parsed }) => parsed && !parsed.copyDate && row && typeof row.code === 'string' && !excludeTags.has(parsed.cycleTag));
   if (!rows.length) return [];
   const newest = [...rows].sort((a, b) => (Number(b.row.id) || 0) - (Number(a.row.id) || 0))[0];
   const cycle = rows.filter(({ parsed }) => parsed.cycleTag === newest.parsed.cycleTag && !parsed.deload);
@@ -72,14 +72,19 @@ export async function loadPreviousCyclePrograms({ startDate, profile, dispatch, 
   for (const month of months) { try { walk((await dispatch('speediance_get_training_calendar', { profile, month }))?.calendar, null); } catch { /* month unavailable */ } }
   // Newest first, only before the start date; the cap keeps the latest codes (1.0.709 kept the oldest).
   const before = entries.filter(row => !row.date || row.date < start).sort((a, b) => b.date.localeCompare(a.date));
-  const calendarCodes = [...new Set(before.filter(row => !tagExcluded(row.title)).map(row => row.code))].filter(code => !excluded.has(code));
+  let calendarCodes = [...new Set(before.filter(row => !tagExcluded(row.title)).map(row => row.code))].filter(code => !excluded.has(code));
   const titles = new Map(before.filter(row => row.title).map(row => [row.code, row.title]));
   let twins = [], source = 'calendar';
   // 725 (live 1.0.724): once the last reservation before startDate was done/removed the calendar held no template code, so
   // the continuation silently lost its previous plan (no ramp-up, no %1RM carry-over). Fallback: the newest saved templates
   // (by id, deterministic), never those of the cycle being written now, plus working twins of their deload weeks.
   let saved = null;
-  const savedList = async () => { if (saved === null) { try { saved = ((await dispatch('speediance_list_saved_programs', { profile }))?.programs ?? []).filter(row => row && typeof row.code === 'string' && CODE.test(row.code) && !excluded.has(row.code) && !tagExcluded(row.name)); } catch { saved = []; } } return saved; };
+  const savedList = async () => { if (saved === null) { try { saved = ((await dispatch('speediance_list_saved_programs', { profile }))?.programs ?? []).filter(row => row && typeof row.code === 'string' && CODE.test(row.code) && !excluded.has(row.code) && !tagExcluded(row.name)); const names = new Set(saved.map(row => splitCopyDate(row.name)).filter(row => !row.copyDate).map(row => row.base)); saved = saved.filter(row => { const { base, copyDate } = splitCopyDate(row.name); return !copyDate || !(parseTemplateName(row.name) || names.has(base)); }); } catch { saved = []; } } return saved; };
+  // 744: a one-day copy (exercise swap, name ending with a date) never stands for the plan of the cycle
+  if (calendarCodes.some(code => splitCopyDate(titles.get(code)).copyDate)) {
+    const names = new Set([...(await savedList()).map(row => String(row.name ?? '').trim()), ...titles.values()].map(name => splitCopyDate(name)).filter(row => !row.copyDate).map(row => row.base));
+    calendarCodes = calendarCodes.filter(code => { const title = titles.get(code), { base, copyDate } = splitCopyDate(title); return !copyDate || !(parseTemplateName(title) || names.has(base)); });
+  }
   if (!calendarCodes.length) {
     // 726: by name first — the last working week of the newest named cycle, one template per session.
     const named = previousCycleByName(await savedList(), { excludeTags: tags });
@@ -92,6 +97,19 @@ export async function loadPreviousCyclePrograms({ startDate, profile, dispatch, 
   }
   if (calendarCodes.some(code => DELOAD_NAME.test(titles.get(code) ?? ''))) {
     twins = workingTwins(calendarCodes.filter(code => DELOAD_NAME.test(titles.get(code) ?? '')).map(code => ({ code, name: titles.get(code) })), await savedList()).filter(row => !calendarCodes.includes(row.code));
+  }
+  // 740 (live 1.0.739: the week before startDate held only "Dół A" of the saved cycle, so the other three sessions had no
+  // previous plan: no kg, no %1RM, no ramp-up): the missing sessions of the same cycle and week range come from the saved list.
+  if (source === 'calendar' && calendarCodes.length) {
+    const named = calendarCodes.map(code => parseTemplateName(titles.get(code))).filter(parsed => parsed?.scheme === 'gm-726' && !parsed.deload);
+    const newest = named[0];
+    if (newest) {
+      const present = new Set(named.filter(parsed => parsed.cycleTag === newest.cycleTag && parsed.weekTo === newest.weekTo).map(parsed => parsed.session));
+      const siblings = (await savedList()).map(row => ({ row, parsed: parseTemplateName(row.name) })).filter(({ row, parsed }) => parsed && !parsed.deload && parsed.cycleTag === newest.cycleTag && parsed.weekTo === newest.weekTo && !present.has(parsed.session) && !calendarCodes.includes(row.code)).sort((a, b) => (Number(b.row.id) || 0) - (Number(a.row.id) || 0));
+      const at = calendarCodes.findIndex(code => parseTemplateName(titles.get(code))?.cycleTag === newest.cycleTag) + 1;
+      const add = []; for (const { row, parsed } of siblings) { if (present.has(parsed.session)) continue; present.add(parsed.session); titles.set(row.code, row.name); add.push(row.code); }
+      if (add.length) { calendarCodes.splice(at, 0, ...add); source = 'calendar+saved-siblings'; }
+    }
   }
   // Calendar order (newest first), each working twin right after its deload program; at most 12 codes.
   const list = [];

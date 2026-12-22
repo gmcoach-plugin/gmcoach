@@ -818,7 +818,7 @@ function findUnserializedTechniqueMention(value, { supersetsSerialized = false, 
 }
 
 function unserializedTechniqueError(field, technique) {
-  return new Error(`Plan zablokowany — ${field} zawiera wykonawczą wzmiankę o ${technique}. Zapisany program GM nie ma pola do zakodowania superserii ani tej techniki; usuń ją z wykonywalnego planu. Wyjaśnienie naukowe bez instrukcji wykonania jest dozwolone.`);
+  return new Error(`Plan zablokowany — ${field} zawiera wykonawczą wzmiankę o ${technique}. Zapisany program GM nie ma pola do zakodowania superserii ani tej techniki; usuń ją z wykonywalnego planu. Wyjaśnienie naukowe bez instrukcji wykonania jest dozwolone. Gotowe zamienne sformułowanie: „Badania opisują tę technikę jako sposób na skrócenie sesji; w tym planie serie są wykonywane osobno.”`);
 }
 
 function normalizeDecisionSourceAssessments(value, prefix, reviewedValue, status, relationship, evidenceIds) {

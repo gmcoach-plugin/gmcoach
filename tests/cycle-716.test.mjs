@@ -79,7 +79,9 @@ function bigPlan() {
       T('GB', 3, [L('Incline Dual-Handle Chest Press', 8), L('Floor Seated Dual-Handle Row'), L('Seated Barbell Shoulder Press', 8), L('Incline Dual-Handle Low-to-High Chest Fly', 12), L('Standing Single-Arm Rear Delt Fly', 12), L('Kneeling Tricep Rope Hammer Curl', 12), L('Kneeling Tricep Rope Crunch', 12), S('Plank with Hip Drop', 40)]),
       T('DB', 4, [L('Dual-Handle Romanian Deadlift'), L('Belt Squat', 8), L('Standing Barbell Calf Raise', 12), L('Standing Leg Curl', 12), L('Barbell Hip Thrust', 8), L('Alternating Oblique Crunch', 15), S('Side Plank', 45), S('Bodyweight Plank', 50)])],
     blocks: [{ blockId: 'B1', weeks: [1, 2], changes: [] }, { blockId: 'B2', weeks: [3, 4], changes: [] }, { blockId: 'B3', weeks: [5, 6], changes: [] }],
-    acceptSuggestions: ['prog:B2', 'prog:B3'] };
+    acceptSuggestions: ['prog:B2', 'prog:B3'],
+    // 739: this test measures lossless compaction of DOSE progression; default rotation (737) changes every row on purpose and is tested in fix-737 R1.
+    exerciseRotation: { all: 'kept', reason: 'test tabel' } };
 }
 function deps() {
   const store = new Map(); let n = 0;

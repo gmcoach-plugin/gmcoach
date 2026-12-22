@@ -46,7 +46,7 @@ function fixture(quickTestFastPath, { strictVerified = false, responseCode = 'ne
 
 test('new QuickTest uses machine-managed readback and exact create response code', async () => {
   const f = fixture(true);
-  const result = await f.run('example-profile', 1, {}, null, { name: 'Test three' }, {}, { quickTestFastPath: true });
+  const result = await f.run('athlete', 1, {}, null, { name: 'Test three' }, {}, { quickTestFastPath: true });
   assert.equal(result.templateCode, 'new-code');
   assert.equal(result.identitySource, 'create-response-code-plus-exact-detail-readback');
   assert.deepEqual(f.calls, [['detail', 'new-code', 'new-code'], ['quick', 'new-code']]);
@@ -54,16 +54,16 @@ test('new QuickTest uses machine-managed readback and exact create response code
 
 test('ordinary plan keeps strict readback', async () => {
   const f = fixture(false);
-  await assert.rejects(f.run('example-profile', 1, {}, [], { name: 'Normal' }, {}, { quickTestFastPath: false }), /nie potwierdził go w odczycie/);
+  await assert.rejects(f.run('athlete', 1, {}, [], { name: 'Normal' }, {}, { quickTestFastPath: false }), /nie potwierdził go w odczycie/);
   assert.deepEqual(f.calls, [['detail', 'new-code', 'new-code'], ['strict', undefined]]);
 });
 
 test('ordinary anomalous list requires a create response code and exact readback', async () => {
   const missing = fixture(false, { responseCode: null });
-  await assert.rejects(missing.run('example-profile', 1, {}, null, { name: 'Normal [GM-aaaaaaaaaaaaaaaaaaaaaaaa]' }, {}, { directCodeRequired: true }), /bez jednoznacznego kodu/);
+  await assert.rejects(missing.run('athlete', 1, {}, null, { name: 'Normal [GM-aaaaaaaaaaaaaaaaaaaaaaaa]' }, {}, { directCodeRequired: true }), /bez jednoznacznego kodu/);
   assert.deepEqual(missing.calls, []);
   const verified = fixture(false, { strictVerified: true });
-  const result = await verified.run('example-profile', 1, {}, null, { name: 'Normal [GM-aaaaaaaaaaaaaaaaaaaaaaaa]' }, {}, { directCodeRequired: true });
+  const result = await verified.run('athlete', 1, {}, null, { name: 'Normal [GM-aaaaaaaaaaaaaaaaaaaaaaaa]' }, {}, { directCodeRequired: true });
   assert.equal(result.templateCode, 'new-code');
   assert.equal(result.templateCount, null);
   assert.deepEqual(verified.calls, [['detail', 'new-code', 'new-code'], ['strict', 'new-code']]);
@@ -164,20 +164,20 @@ const extractEnd = source.indexOf('\n}', extractStart) + 2;
 const extractUniqueCreateResponseCode = vm.runInNewContext(`(${source.slice(extractStart, extractEnd).trim()})`);
 
 test('678: kod szablonu jako string w data obok statusu code 0', () => {
-  assert.equal(extractUniqueCreateResponseCode({ code: 0, data: '6af4a7dee4b04f0c79a5dea3' }), '6af4a7dee4b04f0c79a5dea3');
+  assert.equal(extractUniqueCreateResponseCode({ code: 0, data: '5f69af80c5f109736cb4bc33' }), '5f69af80c5f109736cb4bc33');
   assert.equal(extractUniqueCreateResponseCode({ code: '0', message: 'success', data: '6AF4280AE4B04F0C8153A8A5' }), '6AF4280AE4B04F0C8153A8A5');
   assert.equal(extractUniqueCreateResponseCode({ code: 0, data: 'OK' }), null);
   assert.equal(extractUniqueCreateResponseCode({ code: 0, data: '6af4a7dee4b04f0c79a5dea' }), null);
-  assert.throws(() => extractUniqueCreateResponseCode({ code: 0, data: '6af4a7dee4b04f0c79a5dea3', templateCode: '6af4280ae4b04f0c8153a8a5' }), /sprzeczne kody/);
+  assert.throws(() => extractUniqueCreateResponseCode({ code: 0, data: '5f69af80c5f109736cb4bc33', templateCode: '5fe32581dd8299aba5a42264' }), /sprzeczne kody/);
   assert.equal(extractUniqueCreateResponseCode({ data: { code: 'abc' } }), 'abc');
-  assert.equal(extractUniqueCreateResponseCode({ code: 0, data: '6af4a7dee4b04f0c79a5dea3', templateCode: '6af4a7dee4b04f0c79a5dea3' }), '6af4a7dee4b04f0c79a5dea3');
+  assert.equal(extractUniqueCreateResponseCode({ code: 0, data: '5f69af80c5f109736cb4bc33', templateCode: '5f69af80c5f109736cb4bc33' }), '5f69af80c5f109736cb4bc33');
   assert.throws(() => extractUniqueCreateResponseCode({ code: 0, data: { templateCode: 'bad code!' } }), /nieprawidłowy kod/);
 });
 
 test('678: getter na data nie jest wywoływany przy odczycie kodu z poziomu głównego', () => {
   let called = 0;
   const response = { code: 0 };
-  Object.defineProperty(response, 'data', { enumerable: true, get() { called++; return '6af4a7dee4b04f0c79a5dea3'; } });
+  Object.defineProperty(response, 'data', { enumerable: true, get() { called++; return '5f69af80c5f109736cb4bc33'; } });
   assert.equal(extractUniqueCreateResponseCode(response), null);
   assert.ok(called <= 1, 'nowa reguła nie wywołuje gettera');
 });

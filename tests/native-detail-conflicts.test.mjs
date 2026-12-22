@@ -18,7 +18,7 @@ test('explicit unknown set unit identifies its own provenance separately from se
 });
 
 test('actual normalized conflicting identities withhold every numeric planning anchor and pair',async()=>{
- const {annotateTimedWorkoutOutput}=await import('file:///C:/TQ3D/07-Pluginy/GM%20Coach/aktualna/workout-data.mjs');
+ const {annotateTimedWorkoutOutput}=await import('../plugin/workout-data.mjs');
  const a={actionLibraryId:901,weights:[28,28],leftWeights:[10,20],rightWeights:[20,10],leftTimestamps:[100,200],rightTimestamps:[100,200]};
  for(const mode of ['containers','variant']){
  const rawSet={finishedCount:2,targetCount:2,leftRight:0,trainingInfoDetail:a,...(mode==='containers'?{training_info_detail:{action_library_id:902,weights:[61,61],left_weights:[30,40],right_weights:[40,30],left_timestamps:[100,200],right_timestamps:[100,200]}}:{})};

@@ -5,7 +5,7 @@
 // TAG = 4 characters [A-Z2-9], stable per cycle (hash of start date, goal and template ids), language independent.
 // Polish diacritics are kept: the account API stores and returns them unchanged (saved names such as
 // "GM1 · Hipertrofia F3 · Góra A · Poniedziałek" in the live 709 fixture). The parser also reads the older names
-// ("HYP GM1 W5 DB", "HYP2 Gora A", "GM1 · Deload · Dół B · 06.11 [GM-<24 hex>]").
+// ("ABC GM1 W5 DB", "ABC9 Session A", "GM1 · Deload · Dół B · 06.11 [GM-<24 hex>]").
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import os from 'node:os';
@@ -74,8 +74,14 @@ export function sessionTemplateName(base, weeks, { deload = false } = {}) {
   return label ? `${base} · ${label}` : base;
 }
 
+// 744: a copy of a template for one day (exercise swap) keeps the name and adds the date at the end
+const COPY_DATE = /\s*·\s*(\d{4}-\d{2}-\d{2})$/;
+/** → { base, copyDate } (copyDate null = not a one-day copy). */
+export function splitCopyDate(name) { const text = String(name ?? '').replace(/\s*\[GM-[a-f0-9]{24}\]\s*$/i, '').trim(), hit = COPY_DATE.exec(text); return hit && hit.index > 0 ? { base: text.slice(0, hit.index).trim(), copyDate: hit[1] } : { base: text, copyDate: null }; }
 /** Parse a template name of any supported language, and the older names. Unknown → null. */
 export function parseTemplateName(rawName) {
+  const { base, copyDate } = splitCopyDate(rawName);
+  if (copyDate) { const parsed = parseTemplateName(base), gmTag = /\[GM-([a-f0-9]{24})\]\s*$/i.exec(String(rawName))?.[1]; return parsed && { ...parsed, copyDate, ...(gmTag ? { gmTag } : {}) }; }
   const name = String(rawName ?? '').trim();
   const gmTag = /\[GM-([a-f0-9]{24})\]\s*$/i.exec(name)?.[1] ?? null;
   const text = name.replace(/\s*\[GM-[a-f0-9]{24}\]\s*$/i, '').trim();
@@ -84,13 +90,13 @@ export function parseTemplateName(rawName) {
     const { key, language } = GOAL_TO_KEY[m[1]];
     return { scheme: 'gm-726', language, goal: key, cycleTag: m[2], session: m[3], ...(m[5] ? { weekFrom: Number(m[5]), weekTo: Number(m[6] ?? m[5]) } : {}), deload: Boolean(m[7]), ...(gmTag ? { gmTag } : {}) };
   }
-  // 1.0.70x: "HYP GM1 W5 DB", "HYP 6tyg W1 Gora A"
+  // 1.0.70x: "ABC GM1 W5 DB", "ABC 6tyg W1 Gora A"
   let old = /^([A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż]{2,6})\s+(GM\d+|\d+tyg)\s+W(\d+)\s+(.+)$/.exec(text);
   if (old) return { scheme: 'legacy-week', goal: goalKey(old[1]), cycleTag: old[2], weekFrom: Number(old[3]), weekTo: Number(old[3]), session: old[4], deload: /deload/i.test(old[4]), ...(gmTag ? { gmTag } : {}) };
   // "GM1 · Deload · Dół B · 06.11", "GM1 · Hipertrofia F3 · Góra A · Poniedziałek"
   old = /^(GM\d+) · (.+?) · (.+?)(?: · .+)?$/.exec(text);
   if (old) return { scheme: 'legacy-dot', goal: goalKey(old[2]), cycleTag: old[1], session: old[3], deload: /deload/i.test(old[2]), ...(gmTag ? { gmTag } : {}) };
-  // "HYP2 Gora A"
+  // "ABC9 Session A"
   old = /^([A-Za-z]{2,6})(\d+)\s+(.+)$/.exec(text);
   if (old) return { scheme: 'legacy-short', goal: goalKey(old[1]), cycleTag: old[1] + old[2], session: old[3], deload: /deload/i.test(old[3]), ...(gmTag ? { gmTag } : {}) };
   return null;
@@ -110,7 +116,7 @@ export function uniqueCycleTag(seed, existingNames = []) {
 /** 726: identity of a named template: cycle tag + session + week range (or deload); null for unparsed names. */
 export function templateNameKey(name) {
   const p = parseTemplateName(name);
-  return p ? [p.cycleTag, p.session, p.deload ? 'deload' : `${p.weekFrom ?? ''}-${p.weekTo ?? ''}`].join('|') : null;
+  return p ? [p.cycleTag, p.session, p.deload ? 'deload' : `${p.weekFrom ?? ''}-${p.weekTo ?? ''}`, ...(p.copyDate ? [p.copyDate] : [])].join('|') : null;
 }
 /** 726: planned session names → saved programs with the same tag+session+week (resume/reconcile by name). */
 export function matchTemplatesByName(planned, savedPrograms) {

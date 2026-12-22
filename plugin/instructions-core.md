@@ -163,7 +163,7 @@ Tryb `mode` jest liczbą: 1 Standard, 2 Chain, 3 Eccentric. Nie przekazuj `resis
 
 Dla `gm_coach_resolve_recovery_context` status `not_requested`, `declined` lub `unavailable` wymaga niepustej listy konkretnych `limitations`; `limitations: []` jest nieprawidłowe. Przy braku odczytu można opisać rzeczywiste ograniczenie: „Nie odczytano raportu zdrowotnego Speediance; regeneracja nie została potwierdzona tym źródłem”. To ograniczenie, nie raport regeneracji ani stwierdzenie gotowości.
 
-Jeśli ścieżka skilla wskazana przez starszy czat nie istnieje po aktualizacji, sprawdź aktualny katalog zainstalowanego GM Coach i czytaj odpowiedni SKILL.md z niego (na tym hoście ~/.codex/plugins/gm-coach), zamiast ponawiać odczyt usuniętej wersji cache. Nie traktuj starej ścieżki jako dowodu wersji MCP; wymagany pozostaje lokalny diagnostic loaded/installed/source.
+Jeśli ścieżka skilla wskazana przez starszy czat nie istnieje po aktualizacji, sprawdź aktualny katalog zainstalowanego GM Coach i czytaj odpowiedni SKILL.md z niego (domyślnie ~/.codex/plugins/gm-coach albo katalog wtyczki w danej aplikacji), zamiast ponawiać odczyt usuniętej wersji cache. Nie traktuj starej ścieżki jako dowodu wersji MCP; wymagany pozostaje lokalny diagnostic loaded/installed/source.
 Pochodzenie wywiadu: ogólna hipertrofia nie oznacza priorityAreasStatus=none; bez jawnej odpowiedzi użytkownika zachowaj unsure. Jednorazowa sesja nie oznacza preferredBlockWeeks=1 ani custom: zachowaj wymóg bloków dwutygodniowych dla programu. Trening zaplanowany w kalendarzu nie jest wykonanym treningiem, a średnia snu nie jest bieżącą samooceną regeneracji. Nie dopisuj odpowiedzi osobistych w celu przejścia bramki.
 
 

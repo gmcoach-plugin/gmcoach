@@ -68,7 +68,7 @@ test('package and installers include every local module imported by the MCP serv
     const imports = source.matchAll(/(?:from\s*|import\()\s*['"](\.\/[^'"]+\.mjs)['"]/g);
     for (const match of imports) {
       const dependency = path.posix.normalize(path.posix.join(path.posix.dirname(current), match[1]));
-      assert.ok(!dependency.startsWith('../plugin/'), `${current} import stays within the plugin`);
+      assert.ok(!dependency.startsWith('../'), `${current} import stays within the plugin`);
       assert.ok(manifest.includes(dependency), `canonical package includes ${dependency}`);
       pending.push(dependency);
     }
@@ -300,21 +300,21 @@ test('actual session invalidation clears composite catalog keys for exact profil
   assert.ok(start > 0 && end > start);
   const construct = new Function('credentialStore', 'unlink', 'writeApprovals', 'exerciseLibraryCache', 'accessoryCatalogCache', source.slice(start, end) + '; return invalidateLocalSession;');
   for (const fail of [false, true]) {
-    const exercise = new Map([['patryk:EU:1', 'old1'], ['patryk:Global:2', 'old2'], ['patryk2:EU:1', 'other'], ['patryk-extra:EU:1', 'other2']]);
-    const accessory = new Map([['patryk:EU', 'old'], ['patryk2:EU', 'other']]);
-    const approvals = new Map([['old', {profile:'patryk'}], ['other', {profile:'patryk2'}]]);
+    const exercise = new Map([['athlete:EU:1', 'old1'], ['athlete:Global:2', 'old2'], ['athlete2:EU:1', 'other'], ['athlete-extra:EU:1', 'other2']]);
+    const accessory = new Map([['athlete:EU', 'old'], ['athlete2:EU', 'other']]);
+    const approvals = new Map([['old', {profile:'athlete'}], ['other', {profile:'athlete2'}]]);
     let secret = 'old-session'; let unlinks = 0;
     const invalidate = construct({getSecret:async()=>secret, deleteSecret:async()=>{if(!fail)secret=null;}}, async()=>{unlinks++;}, approvals, exercise, accessory);
     if (fail) {
-      await assert.rejects(invalidate({profile:'patryk',token:'synthetic-token'}), /unieważnić starej sesji/);
+      await assert.rejects(invalidate({profile:'athlete',token:'synthetic-token'}), /unieważnić starej sesji/);
       assert.equal(exercise.size, 4); assert.equal(accessory.size, 2); assert.equal(unlinks, 0);
     } else {
-      await invalidate({profile:'patryk',token:'synthetic-token'});
-      assert.equal(exercise.has('patryk:EU:1'), false); assert.equal(exercise.has('patryk:Global:2'), false);
-      assert.equal(accessory.has('patryk:EU'), false);
-      assert.equal(exercise.get('patryk2:EU:1'), 'other'); assert.equal(exercise.get('patryk-extra:EU:1'), 'other2'); assert.equal(accessory.get('patryk2:EU'), 'other');
+      await invalidate({profile:'athlete',token:'synthetic-token'});
+      assert.equal(exercise.has('athlete:EU:1'), false); assert.equal(exercise.has('athlete:Global:2'), false);
+      assert.equal(accessory.has('athlete:EU'), false);
+      assert.equal(exercise.get('athlete2:EU:1'), 'other'); assert.equal(exercise.get('athlete-extra:EU:1'), 'other2'); assert.equal(accessory.get('athlete2:EU'), 'other');
       assert.equal(approvals.has('old'), false); assert.equal(approvals.has('other'), true); assert.equal(unlinks, 1);
-      exercise.set('patryk:EU:1', 'fresh-after-drift'); assert.equal(exercise.get('patryk:EU:1'), 'fresh-after-drift');
+      exercise.set('athlete:EU:1', 'fresh-after-drift'); assert.equal(exercise.get('athlete:EU:1'), 'fresh-after-drift');
     }
   }
 });
@@ -322,7 +322,7 @@ test('actual session invalidation clears composite catalog keys for exact profil
 
 test('bounded extracted saved-edit fixture inventory declares imported policy dependency before compilation', async () => {
   const production=await readProjectFile('mcp_server.mjs');
-  const fixture=await readProjectFile('tests/scientific-saved-edit.test.mjs');
+  const fixture=await readProjectFile('../tests/scientific-saved-edit.test.mjs');
   const start=production.indexOf('        const baseline = buildSavedTemplateUpdatePayload(current, staticLoadContext);',production.indexOf("case 'speediance_update_saved_program':"));
   const end=production.indexOf('        let result;',start);
   assert.ok(start>0&&end>start,'actual gate boundary');

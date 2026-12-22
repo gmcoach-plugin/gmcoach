@@ -370,7 +370,7 @@ export function createTemplateReservationExecutor({ journalPath, isRequestNotSen
   }
 
   const active = activeCalendarPreparations;
-  const execute = async function executeTemplateReservation({ profile, date, templateCode, deviceType, add = true, send, readCalendar, beforeDispatch = null }) {
+  const execute = async function executeTemplateReservation({ profile, date, templateCode, deviceType, add = true, send, readCalendar, beforeDispatch = null, retryUncertain = false, retryUncertainAfterMs = 60_000 }) {
     if (typeof profile !== 'string' || !profile || typeof send !== 'function' || typeof readCalendar !== 'function') {
       throw new Error('Brakuje lokalnego klucza operacji lub funkcji API kalendarza.');
     }
@@ -393,6 +393,21 @@ export function createTemplateReservationExecutor({ journalPath, isRequestNotSen
       calendarReadbackNote: 'Mutacja nie ma jeszcze potwierdzonego odczytu zwrotnego.'
     };
 
+    // 742: an uncertain operation of a consented swap is settled by a fresh read: done → recorded as done; verifiably not done and
+    // older than a minute → may be sent again (the same day and code; adding or removing twice gives the same calendar).
+    if (retryUncertain) {
+      const previous = (await withCalendarJournalLock(() => readCalendarReservationJournal(journalPath))).operations[key];
+      if (previous && !['readback_verified', 'preparing'].includes(previous.state)) {
+        const calendar = await readCalendar(), done = inspectTemplateReservationReadback(calendar, { date, templateCode, deviceType, add: previous.add }), undone = inspectTemplateReservationReadback(calendar, { date, templateCode, deviceType, add: !previous.add });
+        const old = Date.now() - (Date.parse(previous.startedAt ?? '') || Date.now()) >= retryUncertainAfterMs;
+        if (done.verified || (undone.verified && old)) await withCalendarJournalLock(async () => {
+          const journal = await readCalendarReservationJournal(journalPath), latest = journal.operations[key];
+          if (latest?.dispatchOwner !== previous.dispatchOwner || latest.state !== previous.state) throw new Error('Dziennik rezerwacji zmienił się podczas odczytu; ponowienie zostało zablokowane.');
+          journal.operations[key] = { ...latest, add: done.verified ? previous.add : !previous.add, state: 'readback_verified', updatedAt: new Date().toISOString(), calendarReadbackVerified: true, calendarReadbackStatus: 'settled_by_fresh_read', calendarReadbackNote: done.verified ? 'Świeży odczyt potwierdził wcześniejszą operację.' : 'Świeży odczyt pokazał, że wcześniejsza operacja się nie wykonała.' };
+          await writeCalendarReservationJournal(journalPath, journal);
+        });
+      }
+    }
     const reservation = await withCalendarJournalLock(async () => {
       const journal = await readCalendarReservationJournal(journalPath);
       const previous = journal.operations[key];
@@ -589,6 +604,13 @@ export function foreignCalendarReservations(planList, ownCode = null) {
   const foreign = rows.filter(row => row.entry.code !== ownCode);
   return (foreign.length ? foreign : rows).map(row => ({ code: row.entry.code, name: reservationName(row.plan) }));
 }
+/** 741: exactly one custom reservation on that date with that name (and code, when given); anything ambiguous → null. */
+export function reservationForRemoval(calendarData, { date, name, code } = {}) {
+  const day = (Array.isArray(calendarData) ? calendarData : []).filter(row => row?.date === date);
+  if (day.length !== 1 || typeof name !== 'string' || !name) return null;
+  const rows = foreignCalendarReservations(day[0].trainingPlanList).filter(row => row.code && row.name === name && (code === undefined || row.code === code));
+  return rows.length === 1 ? rows[0] : null;
+}
 const shiftDate = (date, days) => { const d = new Date(date + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10); };
 /**
  * 735 (live 1.0.726, confirmed by calendar readback: deleting a custom template also deletes its calendar reservations).
@@ -636,7 +658,7 @@ export function planCalendarConflicts(rows, dayList, ownCodeFor = () => null, { 
   const options = [
     { id: 'shift_start', label: firstFreeStartDate ? `Przesuń start na ${firstFreeStartDate} (pierwszy wolny dzień)` : 'Przesuń start (brak wolnego terminu w ' + maxShiftDays + ' dniach — wybierz datę)', startDate: firstFreeStartDate, ...(sameWeekdays && sameWeekdays !== firstFreeStartDate ? { sameWeekdaysStartDate: sameWeekdays, sameWeekdaysLabel: `albo ${sameWeekdays} (te same dni tygodnia)` } : {}), how: 'gm_coach_build_cycle z cycleDraftRef i startDate, nowy podgląd, potem zapis.' },
     { id: 'delete_conflicting_templates', label: 'Usuń szablony tych rezerwacji (nieodwracalne, tylko za wyraźną zgodą)', requiresExplicitConsent: true, irreversible: true, templates: conflictingTemplates, how: conflictingTemplatesHow(conflictingTemplates) },
-    { id: 'replace_reservations', label: 'Zastąp istniejące rezerwacje (tylko za wyraźną zgodą)', requiresExplicitConsent: true, how: 'GM Coach nie usuwa rezerwacji z kalendarza. Za zgodą użytkownik usuwa w aplikacji Speediance rezerwacje z dat: ' + dates.join(', ') + ', potem ponów ten sam zapis (dziennik wznowi bez duplikatów).' },
+    { id: 'replace_reservations', label: 'Zwolnij terminy: usuń same rezerwacje, szablony i historia zostają (tylko za wyraźną zgodą)', requiresExplicitConsent: true, how: 'Bez kasowania szablonów i historii: pokaż listę, uzyskaj wyraźną zgodę, potem speediance_execute_training_cycle z replace_reservations=' + JSON.stringify(conflicts.flatMap(row => row.reservations.filter(r => r.code).map(r => ({ date: row.date, program_code: r.code })))) + ' (dopisz pozostałe daty starego planu): najpierw powstają nowe szablony, potem każda data jest podmieniana i sprawdzana. Gdy trzeba zwolnić pojedynczy termin bez nowego planu: speediance_schedule_saved_program z add=false, confirm=true, program_code, program_name i date z kalendarza (działa też dla szablonów z błędem API 98). Przerwany zapis dokończysz tym samym wywołaniem (dziennik wznowi bez duplikatów).' },
     { id: 'cancel', label: 'Anuluj zapis', how: 'Nic nie zapisano; szkic zostaje do późniejszej decyzji.' }
   ];
   const message = `Kalendarz ma już rezerwacje w dniach cyklu: ${conflicts.slice(0, 12).map(row => row.date + ' (' + row.reservations.map(r => r.name ?? r.code).join(', ') + ')').join('; ')}${conflicts.length > 12 ? ` i ${conflicts.length - 12} więcej` : ''}. Nic nie nadpisano ani nie zapisano. Zapytaj klikanymi opcjami: 1) ${options[0].label}${options[0].sameWeekdaysLabel ? ' ' + options[0].sameWeekdaysLabel : ''}; 2) ${options[1].label}: ${conflictingTemplates.map(t => (t.name ?? t.code) + ' [' + t.code + '] ' + t.dates.join(', ')).join('; ')}; 3) ${options[2].label}; 4) ${options[3].label}. Następny krok dla 2): speediance_get_saved_program dla każdego kodu, pokaż nazwę, kod i daty, które znikną, ostrzeż, że usunięcia nie da się cofnąć, i po wyraźnej zgodzie speediance_delete_saved_program z verify_calendar_dates; potem ponów ten sam zapis.`;

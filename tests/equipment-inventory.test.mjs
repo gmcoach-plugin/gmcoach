@@ -145,7 +145,7 @@ test('does not turn null, blank, or malformed inventory fields into a known empt
   for (const fieldValue of [null, '', [null], {}]) {
     assert.equal(findAccountAccessorySelection({ ownedAccessories: fieldValue }, catalog), null);
   }
-  assert.equal(findAccountAccessorySelection({ user: { profile: { name: 'example-profile' } } }, catalog), null);
+  assert.equal(findAccountAccessorySelection({ user: { profile: { name: 'Athlete' } } }, catalog), null);
 });
 
 test('does not treat ownership flags without an accessory identity as an empty inventory', () => {

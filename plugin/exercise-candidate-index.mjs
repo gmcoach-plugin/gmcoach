@@ -1,4 +1,5 @@
 import { expandTerm, impliedMuscles } from './exercise-aliases.mjs';
+import { isReadGatedRow } from './read-gated-accessories.mjs';
 // Catalog titles may carry invisible characters (zero-width space, soft hyphen); match and return them clean (NFC).
 const text = value => typeof value === 'string' ? value.normalize('NFC').replace(/[\u200b-\u200d\ufeff\u00ad]/gu, '').trim() : '';
 const key = value => text(value).toLocaleLowerCase('en-US');
@@ -12,6 +13,8 @@ function sectionHint(row) {
 }
 
 function equipmentStatus(row, inventory) {
+  // 739: Pilates Loops (id 11) exercises cannot be read back (API 98 at client code ≤41000): never offered as ready.
+  if (isReadGatedRow(row)) return 'read-gated';
   if (row.equipmentMetadataAvailable !== true || !['valid-empty','valid-ids'].includes(row.equipmentMetadataStatus)) return 'requirements-unknown';
   const ids = Array.isArray(row.requiredAccessoryIds) ? row.requiredAccessoryIds : [];
   if (!ids.every(id => Number.isSafeInteger(id) && id > 0)) return 'requirements-unknown';

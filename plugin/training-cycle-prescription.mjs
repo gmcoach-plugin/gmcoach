@@ -366,3 +366,12 @@ export function deriveCycleAccessoryRotation(facts, sessions) {
   const scopeDigest = boundedCycleDigest(projection,8_000_000);
   return {...projection,scopeDigest,scientificAssessmentRequirement:'Review the exact progression_rotation binding and actual block accessory observations; justify stability or rotation for the goal and preferences. More accessories is not evidence of benefit.'};
 }
+
+// 739: deload guard per EXERCISE (catalogId + variant, main work): entries of one exercise may be regrouped (3+1+1 → 3+1) without
+// counting as more work. Returns the catalogIds whose total prescribed sets in the target week are ≤ the baseline week.
+export function deloadExerciseSetTotalsNotIncreased(beforeRows, afterRows) {
+  const totals = rows => { const map = new Map(); for (const row of rows ?? []) for (const exercise of row.exercisePrescriptions ?? []) { if (exercise.section !== 'main') continue; const key = JSON.stringify([exercise.catalogId, exercise.actionLibraryId]); map.set(key, (map.get(key) ?? 0) + (exercise.localPrescribedSets ?? exercise.sets?.length ?? 0)); } return map; };
+  const before = totals(beforeRows), after = totals(afterRows), out = new Set();
+  for (const [key, count] of after) { const was = before.get(key); if (was !== undefined && count <= was) out.add(JSON.parse(key)[0]); }
+  return out;
+}

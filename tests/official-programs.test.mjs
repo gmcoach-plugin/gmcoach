@@ -41,7 +41,7 @@ test('detail uses positive exact identity and only supported bounded weekList fi
 test('validates identifiers/query before any API call', async () => {
   let calls = 0;
   const apiRead = async () => { calls++; return []; };
-  for (const programId of [0, -1, true, 1.5, '../plugin/77', '77/evil', Number.MAX_SAFE_INTEGER + 1]) {
+  for (const programId of [0, -1, true, 1.5, '../77', '77/evil', Number.MAX_SAFE_INTEGER + 1]) {
     await assert.rejects(read({ programId, apiRead }), TypeError);
   }
   await assert.rejects(read({ query: 'x'.repeat(201), apiRead }), TypeError);

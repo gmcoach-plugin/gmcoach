@@ -5,7 +5,7 @@ import {readCompletedSessionBatch} from '../plugin/completed-session-batch.mjs';
 
 const key=(training_id,date)=>({training_id,type:'program',date});
 const rows=[key('101','2026-11-01'),key('102','2026-11-02'),key('103','2026-11-03')];
-const base={profile:'example-profile',sessions:rows,consent_to_read_history:true};
+const base={profile:'athlete',sessions:rows,consent_to_read_history:true};
 
 test('bounded exact history batch reads planning details concurrently and keeps partial errors',async()=>{
   let release;const gate=new Promise(resolve=>release=resolve);let active=0,peak=0;

@@ -12,9 +12,19 @@ import { inferSmartRmPresetName } from './goal-preset-routing.mjs';
 import { expandCycleTemplatesCollect, checkPlanDraft, groupDraftIssues, dropSetLoadCheck, dropSetHint, effectivePercent1RM, sessionWorkSeconds, withUnilateralLookup, currentUnilateralLookup } from './cycle-session-templates.mjs';
 import { deriveExpectedEvidenceBindings, normalizeTrainingEvidence, TRAINING_EVIDENCE_CATEGORIES, countExcerptWords, EXCERPT_MIN_WORDS, EXCERPT_MAX_WORDS } from './training-evidence.mjs';
 import { normalizeSupersetBlocks } from './superset-serialization.mjs';
-import { proposeSupersets, applySupersetSuggestions } from './superset-pairing.mjs';
-import { cycleTag, cycleBaseName, resolveNameLanguage } from './cycle-template-names.mjs';
+import { proposeSupersets, applySupersetSuggestions, supersetPairCompatibility } from './superset-pairing.mjs';
+import { cycleTag, cycleBaseName, resolveNameLanguage, cycleTagOfArgs } from './cycle-template-names.mjs';
 import { holidayConflicts } from './polish-holidays.mjs';
+import { nutritionContextEvidenceRequirement } from './coaching-profile.mjs';
+import { autoDraftScience, DRAFT_MARK } from './science-autodraft.mjs';
+import { exerciseTraits, rotationExclusions, pickReplacement, titleKey } from './exercise-rotation.mjs';
+import { supersetRests } from './superset-serialization.mjs';
+import { createBuildBasis } from './cycle-build-basis.mjs';
+import { lowAgainstPlan, relatedOneRepMax, implausiblyLow, statedOneRm, floorKg, ESTIMATE_SOURCE, SMART_RM_LEGEND } from './rotation-loads.mjs';
+import { loadNoteLines } from './load-adjustment-notes.mjs';
+import { addWorkSets, seriesLabel } from './set-rests.mjs'; // 744
+import { catalogUnit, unitUnconfirmed, timedSubstitutes, repsInsteadOfSeconds } from './catalog-units.mjs'; // 744
+import { isReadGatedRow, readGatedExercises, readGatedWarning } from './read-gated-accessories.mjs';
 
 export const BUILD_RESULT_MAX_BYTES = 24_000;
 // 707: first needs_fixes and the preview result stay under 12 KB, continuation results under 8 KB; verbose:true up to 48 KB.
@@ -22,6 +32,8 @@ export const BUILD_FIRST_RESULT_MAX_BYTES = 12_000;
 // 718 (eval 1.0.717: call 1 ~23 KB): the needs_science result (steps + one ready call) is bounded to 14 KB.
 export const BUILD_SCIENCE_RESULT_MAX_BYTES = 14_000;
 export const BUILD_CONTINUATION_MAX_BYTES = 8_000;
+// 740: preview of a rotated plan (each block has its own exercises, so fewer rows repeat)
+export const BUILD_ROTATED_RESULT_MAX_BYTES = 18_000;
 export const BUILD_VERBOSE_MAX_BYTES = 48_000;
 const ID = /^[A-Za-z0-9._-]{1,60}$/;
 const PRESET_GOAL = { 'Gain Muscle': 'hypertrophy', Strength: 'strength', Stamina: 'endurance' };
@@ -96,7 +108,11 @@ export function createCatalogResolver(catalogExercises = []) {
     for (const variant of variants) {
       if (!Number.isSafeInteger(variant?.id)) continue;
       const row = { actionLibraryId: variant.id, id: record.id, title: variant.title ?? variant.name ?? record.title, groupTitle: record.title, ...(record.kind !== undefined ? { kind: record.kind } : {}), loadTypeHint: record.loadTypeHint ?? catalogLoadType(record.kind),
-        ...(record.dataStatTypeStatus === 'available' && Number.isSafeInteger(record.dataStatType) ? { dataStatType: record.dataStatType } : {}) };
+        ...(record.dataStatTypeStatus === 'available' && Number.isSafeInteger(record.dataStatType) ? { dataStatType: record.dataStatType } : {}), ...(record.dataStatTypeStatus !== undefined ? { dataStatTypeStatus: record.dataStatTypeStatus } : {}),
+        ...(typeof record.mainMuscleGroupName === 'string' ? { muscleGroup: record.mainMuscleGroupName } : {}),
+        ...(record.equipmentMetadataAvailable === true && Array.isArray(record.requiredAccessoryIds) ? { requiredAccessoryIds: record.requiredAccessoryIds } : {}),
+        // 740: what the block rotation compares (category, one-/two-sided work, cable setup)
+        ...(typeof record.category === 'string' ? { category: record.category } : {}), ...(typeof record.catalogUnilateral === 'boolean' ? { unilateral: record.catalogUnilateral } : {}), ...(isObj(record.cableSetup) ? { cableSetup: record.cableSetup } : {}) };
       if (String(record.kind ?? '').toLowerCase() === 'recovery') recoveryRows.push(row);
       byVariant.set(variant.id, [...(byVariant.get(variant.id) ?? []), row]);
       for (const key of new Set([norm(row.title), norm(record.title)])) if (key) byTitle.set(key, [...(byTitle.get(key) ?? []), row]);
@@ -119,6 +135,8 @@ export function createCatalogResolver(catalogExercises = []) {
     return { status: 'unknown', candidates: near.filter((row, i, all) => all.findIndex(other => other.actionLibraryId === row.actionLibraryId) === i).slice(0, 5) };
   };
   resolve.recoveryRows = recoveryRows;
+  // 737: every catalog variant once (accessory rotation between blocks picks alternatives from here).
+  resolve.rows = () => { const seen = new Set(), out = []; for (const rows of byVariant.values()) for (const row of rows) if (!seen.has(row.actionLibraryId)) { seen.add(row.actionLibraryId); out.push(row); } return out; };
   return resolve;
 }
 
@@ -237,12 +255,23 @@ function oneRmRows(list, source) {
     if (!(value > 0 && value <= 1000) || (raw.unit ?? a.unit ?? 'kg') !== 'kg') continue;
     const ref = a.exercise ?? a.exerciseName ?? a.name;
     const numeric = Number.isSafeInteger(ref) ? ref : typeof ref === 'string' && /^\d{1,18}$/.test(ref.trim()) && Number.isSafeInteger(Number(ref)) ? Number(ref) : null;
-    rows.push({ groupId: Number.isSafeInteger(a.groupId) ? a.groupId : null, actionLibraryId: Number.isSafeInteger(a.actionLibraryId) ? a.actionLibraryId : null, anyId: numeric, name: numeric === null && typeof ref === 'string' && ref.trim() ? norm(ref) : typeof a.exerciseName === 'string' ? norm(a.exerciseName) : null, value, source });
+    rows.push({ ...(a.estimate === true || /szac|estimat|poprzedni|z planu|previous plan/i.test(String(a.source ?? '')) || raw.kind === 'estimated' || /estimated/.test(String(a.source ?? '')) ? { estimate: true } : {}), groupId: Number.isSafeInteger(a.groupId) ? a.groupId : null, actionLibraryId: Number.isSafeInteger(a.actionLibraryId) ? a.actionLibraryId : null, anyId: numeric, name: numeric === null && typeof ref === 'string' && ref.trim() ? norm(ref) : typeof a.exerciseName === 'string' ? norm(a.exerciseName) : null, value, source });
   }
   return rows;
 }
-export function oneRepMaxLayers({ input, profileData, observed } = {}) {
-  return [oneRmRows(input?.oneRepMaxes, 'oneRepMaxes'), oneRmRows(input?.intakeAnswers?.strengthAnchors, 'intakeAnswers.strengthAnchors'), oneRmRows(profileData?.strengthAnchors, 'profile.strengthAnchors'), oneRmRows(observed, 'account-statistics')];
+export function oneRepMaxLayers({ input, profileData, observed, previousMain, savedCycle } = {}) {
+  return [oneRmRows(input?.oneRepMaxes, 'oneRepMaxes'), oneRmRows(input?.intakeAnswers?.strengthAnchors, 'intakeAnswers.strengthAnchors'), oneRmRows(profileData?.strengthAnchors, 'profile.strengthAnchors'), oneRmRows(observed, 'account-statistics'), previousPlanOneRms(previousMain), ...(savedCycle?.length ? [oneRmRows(savedCycle, 'saved-cycle-estimate')] : [])];
+}
+/** 740: last source — kg ÷ %1RM of the same exercise in the previous plan (Smart RM rows of the saved templates). Always marked as an estimate. */
+function previousPlanOneRms(previousMain) {
+  const best = new Map();
+  for (const plan of Array.isArray(previousMain) ? previousMain : []) for (const row of Array.isArray(plan?.main) ? plan.main : []) {
+    const kg = /kg/.test(String(row?.load ?? '')) ? parseFloat(row.load) : NaN;
+    if (!(kg > 0) || !(row.percent1RM > 0) || !Number.isSafeInteger(row.actionLibraryId)) continue;
+    const value = Math.round(kg * 1000 / row.percent1RM) / 10;
+    if (!(best.get(row.actionLibraryId) >= value)) best.set(row.actionLibraryId, value);
+  }
+  return [...best].map(([actionLibraryId, value]) => ({ groupId: null, actionLibraryId, anyId: null, name: null, value, source: 'previous-plan-estimate', estimate: true }));
 }
 function oneRepMaxOf(ctx, m) {
   if (!m) return null;
@@ -253,7 +282,7 @@ function oneRepMaxOf(ctx, m) {
       const hit = pick(layer.filter(row => row.actionLibraryId === m.actionLibraryId || row.anyId === m.actionLibraryId))
         ?? pick(layer.filter(row => row.actionLibraryId === null && (row.groupId === m.id || row.anyId === m.id)))
         ?? pick(layer.filter(row => row.groupId === null && row.actionLibraryId === null && row.anyId === null && row.name && names.has(row.name)));
-      if (hit) return { value: hit.value, source: hit.source };
+      if (hit) return { value: hit.value, source: hit.source, ...(hit.estimate ? { estimate: true } : {}) };
     }
   }
   const legacy = ctx?.oneRepMaxes instanceof Map ? ctx.oneRepMaxes.get(m.id) : undefined;
@@ -261,7 +290,7 @@ function oneRepMaxOf(ctx, m) {
 }
 function oneRepMaxHint(m) {
   const name = String(m?.title ?? 'ćwiczenie').replace(/'/g, '');
-  return 'Rampa wymaga 1RM w kg; nie znaleziono go w: ' + ONE_RM_SOURCE_ORDER.join(' → ') + '. Podaj go w gm_coach_build_cycle (z cycleDraftRef): oneRepMaxes:[{exercise:' + (Number.isSafeInteger(m?.actionLibraryId) ? m.actionLibraryId : "'" + name + "'") + ', oneRepMax:100, unit:\'kg\'}] albo intakeAnswers.strengthAnchors:[{groupId:' + (Number.isSafeInteger(m?.id) ? m.id : '<groupId>') + ", exerciseName:'" + name + "', unit:'kg', source:'user-confirmed', oneRepMax:100}], albo odczytaj statystyki konta (gm_coach_get_strength_profile z refresh_speediance_data:true, consent_to_read_speediance:true) i powtórz build. Inaczej: rampa w rows (kg) albo rampOmittedReason.";
+  return 'Rampa wymaga 1RM w kg; nie znaleziono go w: ' + ONE_RM_SOURCE_ORDER.join(' → ') + ' ani w poprzednim planie (szacunek kg ÷ %1RM). Podaj go w gm_coach_build_cycle (z cycleDraftRef): oneRepMaxes:[{exercise:' + (Number.isSafeInteger(m?.actionLibraryId) ? m.actionLibraryId : "'" + name + "'") + ', oneRepMax:100, unit:\'kg\'}] albo intakeAnswers.strengthAnchors:[{groupId:' + (Number.isSafeInteger(m?.id) ? m.id : '<groupId>') + ", exerciseName:'" + name + "', unit:'kg', source:'user-confirmed', oneRepMax:100}], albo odczytaj statystyki konta (gm_coach_get_strength_profile z ' + (Number.isSafeInteger(m?.id) ? 'exercise_ids:[' + m.id + '], ' : '') + 'refresh_speediance_data:true, consent_to_read_speediance:true) i powtórz build. Inaczej: rampa w rows (kg) albo rampOmittedReason.";
 }
 /** 731: a ramp set heavier than the limit (> 90% C or ≥ C) in kg or %1RM. */
 export function rampSetTooHeavy(set, { workKg = null, workPercent = null } = {}) {
@@ -288,13 +317,15 @@ function normalizeRampUps({ exercises, warmupItems, autoFixes, templateId, ctx, 
     if (!m) continue;
     const where = { templateId, exercise: w.entryId, title: w.title };
     const work = (m.sets ?? []).filter(set => set.dropSet !== true);
-    const oneRm = oneRepMaxOf(ctx, m)?.value;
+    const oneRm = oneRepMaxOf(ctx, m)?.value, estimated = oneRepMaxOf(ctx, m)?.estimate === true;
     let workKg = null, workPercent = null, unit = 'kg';
     if (m.loadType === 'customize-manual' && Number.isFinite(work[0]?.weight)) { workKg = work[0].weight; unit = work[0].weightUnit ?? 'kg'; if (oneRm > 0 && unit === 'kg') workPercent = workKg / oneRm * 100; }
     else if (m.loadType === 'smart-rm' && Number.isFinite(work[0]?.percent1RM)) { workPercent = work[0].percent1RM; if (oneRm > 0) workKg = oneRm * workPercent / 100; }
     const reason = text(item.raw?.rampReason) ? item.raw.rampReason.trim() : '';
     const heavy = w.sets.filter(set => rampSetTooHeavy(set, w.loadType === 'smart-rm' ? { workPercent, workKg: null } : { workKg: unit === (set.weightUnit ?? 'kg') ? workKg : null }));
     if (reason && (!heavy.length || /^user:/i.test(reason))) { if (heavy.length) autoFixes.push({ code: 'warmup_ramp_user_override', ...where, sets: heavy.length, rampReason: reason.slice(0, 160) }); continue; }
+    // 740: an estimated 1RM only adds a missing ramp or stops a too heavy one; a given ramp within the limit stays as it is
+    if (estimated && m.loadType === 'smart-rm' && w.loadType === 'customize-manual' && !heavy.length) continue;
     const from = w.sets.map(set => Number.isFinite(set.weight) ? set.weight + (set.weightUnit ?? 'kg') : Number.isFinite(set.percent1RM) ? set.percent1RM + '%1RM' : '?').join('/');
     const why = kind === 'none' ? (input?.deload === true ? 'deload' : 'wytrzymałość') : m !== firstCompound ? 'nie pierwsze ćwiczenie wielostawowe' : null;
     // the only warm-up item of the session stays (warmup_missing otherwise), still by the table and the limit
@@ -340,7 +371,7 @@ function normalizeRampUps({ exercises, warmupItems, autoFixes, templateId, ctx, 
         sets: steps.map(step => ({ unit: 'reps', reps: step.reps, rirTarget: 4, mode: work[0]?.mode ?? 1, restSeconds: 60, weight: step.weight, weightUnit: unit })) };
       exercises.push(exercise);
       warmupItems.push({ raw: {}, exercise, dosage: `${steps.map(s => s.reps).join('/')} powt. × ${steps.map(s => s.weight).join('/')} ${unit}`, auto: true });
-      autoFixes.push({ code: 'warmup_ramp_added', ...where, exercise: entryId, kind, ...(oneRepMaxOf(ctx, m) ? { oneRepMaxSource: oneRepMaxOf(ctx, m).source } : {}), to: steps.map(s => `${s.weight}${unit}×${s.reps}`).join('/'), workKg: Math.round(workKg * 10) / 10, ...(Number.isFinite(workPercent) ? { workPercent: Math.round(workPercent) } : {}), note: 'Serie wstępne (731, ≤90% C). Bez: rampOmittedReason.' });
+      autoFixes.push({ code: 'warmup_ramp_added', ...where, exercise: entryId, kind, ...(oneRepMaxOf(ctx, m) ? { oneRepMaxSource: oneRepMaxOf(ctx, m).source, ...(oneRepMaxOf(ctx, m).estimate ? { estimate: true } : {}) } : {}), to: steps.map(s => `${s.weight}${unit}×${s.reps}`).join('/'), workKg: Math.round(workKg * 10) / 10, ...(Number.isFinite(workPercent) ? { workPercent: Math.round(workPercent) } : {}), note: 'Serie wstępne (731, ≤90% C). Bez: rampOmittedReason.' });
     } else if (m.loadType === 'smart-rm') autoFixes.push({ code: 'warmup_ramp_needs_1rm', ...where, kind, actionLibraryId: m.actionLibraryId, groupId: m.id, checkedSources: ONE_RM_SOURCE_ORDER, note: oneRepMaxHint(m) });
   }
   if (!remove.size) return;
@@ -353,7 +384,7 @@ function compileTemplate(input, tIndex, ctx) {
   const issues = [], autoFixes = [], refs = new Map();
   const templateId = input.templateId;
   const exercises = [], supersetGroups = new Map(), warmupItems = [], stretchItems = [];
-  const mainByAction = new Map();
+  const mainByAction = new Map(), unitPicks = new Set();
   // 715 (live 1.0.714: rir_missing ×8): ramp-up sets given in the main part — an entry with kg and no RIR followed in the same
   // template by work sets of the same exercise (RIR given, or a load not lighter) — are warm-up ramp-up sets, not work sets:
   // section warmup (RIR 4, ramp_up_set, untouched by deload/progression), reported once (ramp_up_section).
@@ -392,6 +423,34 @@ function compileTemplate(input, tIndex, ctx) {
       return;
     }
     if (resolved.status !== 'resolved') { issues.push({ code: 'exercise_unknown', ...where, query: raw.exercise, hint: 'Nie znaleziono tego ćwiczenia (nazwy ani ID wariantu) w katalogu konta; wybierz z candidates albo speediance_search_exercises. ID grupy nie zastępuje ID wariantu.', candidates: (resolved.candidates ?? []).map(row => ({ actionLibraryId: row.actionLibraryId, groupId: row.id, title: row.title })) }); return; }
+    // 744 (live 1.0.742: "Alternating Arm Circles on an Incline Bench" 45 s saved as 45 repetitions × 2 kg): seconds for an exercise
+    // the catalog runs on repetitions. Warm-up/stretching → a timed exercise of the same region; main → repetitions.
+    const secondsGiven = Number.isSafeInteger(raw.durationSec) || (Array.isArray(raw.rows) && raw.rows.some(row => Number.isSafeInteger(row?.durationSec)));
+    if (secondsGiven && unitUnconfirmed(resolved)) autoFixes.push({ code: 'catalog_unit_unconfirmed', title: resolved.groupTitle ?? resolved.title });
+    if (secondsGiven && catalogUnit(resolved) === 'reps') {
+      const title = resolved.groupTitle ?? resolved.title, part = raw.section ?? 'main';
+      if (part !== 'main') {
+        const others = rawList.filter((_, i) => i !== index).map(item => isObj(item) ? ctx.resolveExercise(item.exercise) : null).filter(row => row?.status === 'resolved');
+        const [pick] = typeof ctx.resolveExercise.rows === 'function' ? timedSubstitutes({ row: resolved, section: part, rows: ctx.resolveExercise.rows(), usedIds: new Set([...others.map(row => row.actionLibraryId), ...unitPicks]), usedKeys: new Set(others.map(row => titleKey(row.groupTitle ?? row.title))), allowedAccessories: new Set(resolved.requiredAccessoryIds ?? []), exclusions: ctx.unitExclusions ?? [], limit: 1 }) : [];
+        if (!pick) { issues.push({ code: 'duration_for_reps_exercise', ...where, title, section: part, hint: 'Speediance prowadzi to ćwiczenie na powtórzenia, a sekundy zapisałyby się jako powtórzenia. Katalog nie ma pewnego zamiennika na czas: podaj reps albo inne ćwiczenie (speediance_search_exercises).' }); return; }
+        const { weight: _w, weightUnit: _u, loadType: _l, ...rest } = raw;
+        raw = { ...rest, exercise: pick.actionLibraryId, ...(Array.isArray(raw.rows) ? { rows: raw.rows.map(({ weight: _rw, weightUnit: _ru, ...row }) => row) } : {}) };
+        if (pick.unilateral !== true) { delete raw.unilateral; delete raw.sideTransitionSec; delete raw.sideTransitionRationale; }
+        resolved = { status: 'resolved', ...pick }; unitPicks.add(pick.actionLibraryId);
+        autoFixes.push({ code: 'timed_exercise_replaced', ...where, section: part, from: title, to: pick.groupTitle ?? pick.title, actionLibraryId: pick.actionLibraryId, note: 'Speediance prowadzi pierwsze ćwiczenie na powtórzenia, więc sekundy zapisałyby się źle. Zamiennik na czas z tej samej okolicy ciała; powiedz o tym użytkownikowi.' });
+      } else {
+        const all = ctx.previousMain instanceof Map ? [...ctx.previousMain.values()] : [], own = ctx.previousMain?.get?.(templateId);
+        const before = [own, ...all].flatMap(plan => plan?.main ?? []).filter(row => row.actionLibraryId === resolved.actionLibraryId && Number.isSafeInteger(row.reps));
+        const pattern = movementPattern(title), isolation = ISOLATION_PATTERNS.has(pattern.pattern) || pattern.side === 'core';
+        const found = repsInsteadOfSeconds({ previousReps: (before.find(row => Number.isFinite(row.percent1RM)) ?? before.at(-1))?.reps, goal: goalClass(ctx.primaryGoal), isolation });
+        if (!found) { issues.push({ code: 'duration_for_reps_exercise', ...where, title, section: part, hint: 'Speediance prowadzi to ćwiczenie na powtórzenia, a sekundy zapisałyby się jako powtórzenia. Podaj reps (np. 10) zamiast durationSec albo cel planu (goal).' }); return; }
+        const seconds = Array.isArray(raw.rows) && raw.rows.length ? raw.rows.map(row => row?.durationSec ?? raw.durationSec) : raw.durationSec;
+        const strip = ({ durationSec: _d, ...row }) => row;
+        raw = { ...strip(raw), ...(raw.reps === undefined ? { reps: found.reps } : {}), ...(Array.isArray(raw.rows) ? { rows: raw.rows.map(row => isObj(row) ? { ...strip(row), reps: Number.isSafeInteger(row.reps) ? row.reps : found.reps } : row) } : {}) };
+        if (raw.superset !== undefined && !Number.isSafeInteger(raw.rir)) raw.rir = isolation ? 1 : 2;
+        autoFixes.push({ code: 'seconds_to_reps_catalog', ...where, title, fromSeconds: seconds, reps: found.reps, source: found.source, note: 'Speediance prowadzi to ćwiczenie na powtórzenia (sekundy zapisałyby się jako powtórzenia). Inna liczba = podaj reps.' });
+      }
+    }
     // 720 (live 1.0.717: rir_missing ×89 + reps_or_durationSec_required ×5 when the chat sent names only): a main exercise
     // without reps/durationSec, restSec or RIR takes them from the same exercise of the previous working plan (this template,
     // then any template), otherwise a default by role (compound RIR 2, rest 150 s ≤8 reps / 120 s; isolation RIR 1, 75 s;
@@ -403,7 +462,7 @@ function compileTemplate(input, tIndex, ctx) {
       const work = prevRows.find(row => Number.isFinite(row.percent1RM)) ?? prevRows.filter(row => !/kg/.test(String(row.load ?? '')) || Number.isFinite(row.percent1RM)).at(-1) ?? null;
       const title = resolved.groupTitle ?? resolved.title ?? '';
       const mp = movementPattern(title);
-      const bodyweight = resolved.loadTypeHint === 'bodyweight';
+      const bodyweight = resolved.loadTypeHint === 'bodyweight' && catalogUnit(resolved) !== 'reps'; // 744: no default seconds for a repetitions exercise
       const fromPrev = [], byRole = [];
       const patch = {};
       const rowList = Array.isArray(raw.rows) && raw.rows.length ? raw.rows : null;
@@ -411,7 +470,7 @@ function compileTemplate(input, tIndex, ctx) {
       if (!hasAmount) {
         const ladderFits = Array.isArray(ctx.timedLadder) && ctx.timedLadder.length >= 2 && bodyweight && (!ctx.timedLadder.core || mp.side === 'core');
         if (ladderFits && (Number.isSafeInteger(work?.durationSec) || mp.side === 'core')) { patch.durationSec = ctx.timedLadder[0]; byRole.push('durationSec'); }
-        else if (Number.isSafeInteger(work?.durationSec)) { patch.durationSec = work.durationSec; fromPrev.push('durationSec'); }
+        else if (Number.isSafeInteger(work?.durationSec) && catalogUnit(resolved) !== 'reps') { patch.durationSec = work.durationSec; fromPrev.push('durationSec'); }
         else if (Number.isSafeInteger(work?.reps)) { patch.reps = work.reps; fromPrev.push('reps'); }
         else if (bodyweight && (mp.side === 'core' || /plank|hold|isometric|wall sit/i.test(title))) { patch.durationSec = Array.isArray(ctx.timedLadder) && ctx.timedLadder.length ? ctx.timedLadder[0] : 30; byRole.push('durationSec'); }
         else if (bodyweight && /bulgarian|split squat|lunge|step/i.test(title) && !RESISTED.has(raw.loadType)) { patch.durationSec = 45; byRole.push('durationSec'); }
@@ -500,9 +559,9 @@ function compileTemplate(input, tIndex, ctx) {
       ctx.extraApplied?.set?.(key, extra);
     }
     if (extra > 0) {
-      const work = rows.filter(row => row.technique !== 'dropSet' && row.dropSet !== true);
-      const base = work.at(-1) ?? rows.at(-1);
-      rows.splice(rows.indexOf(base) + 1, 0, ...Array.from({ length: extra }, () => ({ ...base })));
+      // 744 (live 1.0.742: 60/60/0/0/60 s): the new set gets the usual rest and stands before the technique of the last sets
+      const added = addWorkSets(rows, extra); rows = added.sets;
+      ctx.extraAt?.set?.(templateId + ':' + entryId, { at: added.at, count: extra });
       autoFixes.push({ code: 'suggestion_accepted', ...where, suggestion: 'add_set:' + templateId + ':' + entryId + (extra > 1 ? ':' + extra : ''), sets: rows.length });
     }
     // 710 (live 1.0.709): kg only on the drop rows after Smart RM work sets (copied "4,5 kg" from the previous plan) made the
@@ -681,11 +740,23 @@ function compileTemplate(input, tIndex, ctx) {
   return { template: { templateId, ...(Number.isSafeInteger(input.dayOffset) ? { dayOffset: input.dayOffset } : {}), plan }, issues, autoFixes, refs };
 }
 
+/** 740: week ranges of the user's own layout (e.g. 2+3), the deload week inside the last block; null = the default two-week blocks. */
+function ownBlockRanges(input) {
+  const total = input.totalWeeks, deloadWeek = input.deload?.week;
+  const rows = (Array.isArray(input.blocks) ? input.blocks : []).filter(isObj).map(block => (Array.isArray(block.weeks) ? block.weeks : []).filter(week => week !== deloadWeek)).filter(weeks => weeks.length).map(weeks => [Math.min(...weeks), Math.max(...weeks)]).sort((a, b) => a[0] - b[0]);
+  if (!rows.length) return null;
+  if (Number.isSafeInteger(deloadWeek) && deloadWeek === rows.at(-1)[1] + 1) rows.at(-1)[1] = deloadWeek;
+  const whole = rows[0][0] === 1 && rows.at(-1)[1] === total && rows.every((row, i) => !i || row[0] === rows[i - 1][1] + 1);
+  const standard = rows.length === Math.ceil(total / 2) && rows.every(([from, to], i) => from === i * 2 + 1 && to === Math.min(i * 2 + 2, total));
+  return whole && !standard ? rows : null;
+}
 function defaultOrganization(input) {
   const total = input.totalWeeks;
   const deloadWeek = input.deload?.week;
-  const blocks = Array.from({ length: Math.ceil(total / 2) }, (_, i) => {
-    const startWeek = i * 2 + 1, endWeek = Math.min(i * 2 + 2, total);
+  // the user's own layout only with his recorded choice (organization.userCustomAuthorized + customStructureReason)
+  const own = input.organization?.userCustomAuthorized === true ? ownBlockRanges(input) : null;
+  const ranges = own ?? Array.from({ length: Math.ceil(total / 2) }, (_, i) => [i * 2 + 1, Math.min(i * 2 + 2, total)]);
+  const blocks = ranges.map(([startWeek, endWeek], i) => {
     const texts = (input.blocks ?? []).filter(block => (block.weeks ?? []).some(week => week >= startWeek && week <= endWeek));
     const progression = texts.map(block => block.progression).filter(text).join(' ') || `Tygodnie ${startWeek}–${endWeek}: ${texts.map(block => `${block.blockId} (${(block.changes ?? []).length} zmian dawki)`).join(', ') || 'bez zmian'}${deloadWeek >= startWeek && deloadWeek <= endWeek ? `; deload w tygodniu ${deloadWeek}` : ''}.`;
     const rotation = texts.map(block => block.rotation).filter(text).join(' ') || 'Bez rotacji ćwiczeń, aby porównać dawki.';
@@ -858,13 +929,18 @@ export function deloadPrecheck(args) {
     if (!to) { if (from) reduced = true; continue; }
     if (!from) { increased.push({ templateId: template, problem: 'session_added' }); continue; }
     const fromMain = new Map(from.exercises.filter(e => e.section === 'main').map(e => [e.entryId, e]));
+    // 739 (live: biceps/triceps split into alternating entries blocked the deload): sets are compared per exercise (sum of its entries).
+    const totals = plan => { const map = new Map(); for (const e of plan.exercises) if (e.section === 'main') map.set(e.actionLibraryId ?? e.id, (map.get(e.actionLibraryId ?? e.id) ?? 0) + (e.sets?.length ?? 0)); return map; };
+    const fromTotals = totals(from), toTotals = totals(to);
+    for (const [key, count] of toTotals) { const before = fromTotals.get(key); if (before !== undefined && count < before) reduced = true; }
     for (const exercise of to.exercises.filter(e => e.section === 'main')) {
       const old = fromMain.get(exercise.entryId);
       const where = { templateId: template, exercise: exercise.entryId };
       if (!old) { increased.push({ ...where, problem: 'exercise_added' }); continue; }
       fromMain.delete(exercise.entryId);
       if (exercise.sets.length < old.sets.length) reduced = true;
-      if (exercise.sets.length > old.sets.length) increased.push({ ...where, problem: 'more_sets', from: old.sets.length, to: exercise.sets.length });
+      const exKey = exercise.actionLibraryId ?? exercise.id;
+      if (exercise.sets.length > old.sets.length && (toTotals.get(exKey) ?? 0) > (fromTotals.get(old.actionLibraryId ?? old.id) ?? 0)) increased.push({ ...where, problem: 'more_sets', from: fromTotals.get(old.actionLibraryId ?? old.id), to: toTotals.get(exKey) });
       if ((exercise.smartRmPresetName ?? null) !== (old.smartRmPresetName ?? null)) increased.push({ ...where, problem: 'preset_changed' });
       exercise.sets.slice(0, old.sets.length).forEach((set, i) => {
         const prev = old.sets[i];
@@ -1204,7 +1280,7 @@ export function compileBuildCycle(input, ctx = {}) {
   const pinnedPreset = new Map();
   // 707: balance suggestions accepted by the user (acceptSuggestions: ["add_set:<templateId>:<entryId>"]).
   // 710: "add_set:T:E:2" = a second extra set of the same exercise (push:pull deficit larger than the pull exercises).
-  const extraSets = new Map(), extraApplied = new Map();
+  const extraSets = new Map(), extraApplied = new Map(), extraAt = new Map();
   if (ctx.appliedOut) for (const key of Object.keys(ctx.appliedOut)) delete ctx.appliedOut[key];
   for (const id of Array.isArray(input.acceptSuggestions) ? input.acceptSuggestions : []) {
     const hit = typeof id === 'string' ? /^add_set:([A-Za-z0-9._-]{1,60}):(\d{1,9})(?::([2-3]))?$/.exec(id) : null;
@@ -1220,7 +1296,7 @@ export function compileBuildCycle(input, ctx = {}) {
   const naming = input.keepTitles === true || !Array.isArray(input.templates) ? {} : { nameTag: currentCycleTag(input, ctx), nameLanguage: resolveNameLanguage(input.language, ctx.nameLanguage) };
   (Array.isArray(input.templates) ? input.templates : []).forEach((raw, index) => {
     if (!isObj(raw) || !ID.test(raw.templateId ?? '')) { issues.push({ code: 'build_template_invalid', index, problem: 'templateId' }); return; }
-    const out = compileTemplate(raw, index, { ...ctx, ...naming, preferredActionIds, preferredSource, primaryGoal: input.goal ?? ctx.primaryGoal, rampOmittedReason: text(input.rampOmittedReason) ? input.rampOmittedReason : null, extraSets, extraApplied, rirLight, rirAlign });
+    const out = compileTemplate(raw, index, { ...ctx, ...naming, preferredActionIds, preferredSource, primaryGoal: input.goal ?? ctx.primaryGoal, rampOmittedReason: text(input.rampOmittedReason) ? input.rampOmittedReason : null, extraSets, extraApplied, extraAt, rirLight, rirAlign });
     (raw.exercises ?? []).forEach((row, i) => { if (isObj(row) && row.preset) pinnedPreset.set(raw.templateId + '|' + (Number.isSafeInteger(row.entryId) ? row.entryId : (index + 1) * 100 + i + 1), row.preset); });
     issues.push(...out.issues); autoFixes.push(...out.autoFixes);
     templates.push(out.template); refsByTemplate.set(raw.templateId, out.refs);
@@ -1283,6 +1359,11 @@ export function compileBuildCycle(input, ctx = {}) {
   });
   // 707: accepted balance suggestions (+1 work set) also raise explicit block set counts of that exercise.
   if (extraSets.size) for (const block of blocks) {
+    // 744: set numbers of a block change keep pointing at the same sets (e.g. the drop set) after a set was added before them
+    block.changes = (block.changes ?? []).map(change => {
+      const added = isObj(change) && change.templateId && Array.isArray(change.setIndexes) && change.sets === undefined ? extraAt.get(change.templateId + ':' + change.exercise) : null;
+      return added ? { ...change, setIndexes: change.setIndexes.map(index => index > added.at ? index + added.count : index) } : change;
+    });
     if (input.deload && (block.weeks ?? []).includes(input.deload.week)) continue;
     for (const change of block.changes ?? []) if (isObj(change) && Number.isSafeInteger(change.sets) && change.templateId && extraApplied.get(change.templateId + ':' + change.exercise) > 0) change.sets += extraApplied.get(change.templateId + ':' + change.exercise);
   }
@@ -1360,7 +1441,12 @@ export function compileBuildCycle(input, ctx = {}) {
   const deloadSettings = deload ? { setsFactor: deload.setsFactor ?? 0.5, rir: deload.rir ?? 4 } : null;
   const baselineWeek = deload ? deload.baselineWeek ?? deload.week - 1 : null;
   if (deload && Number.isSafeInteger(deload.week) && deload.generate !== false && !blocks.some(block => (block.weeks ?? []).includes(deload.week))) {
-    blocks.push({ blockId: uniqueBlockId(blocks, 'deload'), weeks: [deload.week], changes: deloadFromBaseline(templates, blocks, baselineWeek, deload, input.startDate, input.goal ?? ctx.primaryGoal ?? '') });
+    // 739 (live: deload_increases_work session_added + same_day_twice in week 6): the generated deload block had no templateIds,
+    // so it expanded ALL templates although the baseline block used its own subset. Deload = the same sessions as the baseline week.
+    const baselineBlock = blocks.find(block => (block?.weeks ?? []).includes(baselineWeek));
+    const baselineIds = Array.isArray(baselineBlock?.templateIds) && baselineBlock.templateIds.length ? [...baselineBlock.templateIds] : null;
+    const scope = baselineIds ? templates.filter(t => baselineIds.includes(t.templateId)) : templates;
+    blocks.push({ blockId: uniqueBlockId(blocks, 'deload'), weeks: [deload.week], ...(baselineIds ? { templateIds: baselineIds } : {}), changes: deloadFromBaseline(scope, blocks, baselineWeek, deload, input.startDate, input.goal ?? ctx.primaryGoal ?? '') });
     autoFixes.push({ code: 'deload_block_generated', week: deload.week, baselineWeek, ...deloadSettings });
   } else if (deload && Number.isSafeInteger(deload.week)) {
     const own = blocks.find(block => (block.weeks ?? []).includes(deload.week));
@@ -1499,10 +1585,16 @@ export function compileBuildCycle(input, ctx = {}) {
     const row = { ...rest, where: [where], hint: 'Podaj exercise = actionLibraryId wariantu (recommended albo inny; lista: verbose:true) we wszystkich miejscach where.' };
     grouped.set(key, row); merged.push(row);
   }
+  // 744: rests of 0 s corrected in the expanded plan (the same expansion makes the preview, the tables and the write)
+  { const seen = new Map(); for (const row of (() => { try { return expandCycleTemplatesCollect(args).restFixes ?? []; } catch { return []; } })()) { const key = row.templateId + ':' + row.entryId + ':' + JSON.stringify(row.sets), hit = seen.get(key); if (hit) hit.blocks.push(row.blockId); else seen.set(key, { exercise: row.templateId + ':' + row.entryId + ' ' + row.title, blocks: [row.blockId], sets: row.sets.map(set => set.set), to: row.sets[0].to }); }
+    if (seen.size) autoFixes.push({ code: 'zero_rest_fixed', count: seen.size, rows: [...seen.values()].slice(0, 12), note: 'Przerwa 0 s jest możliwa tylko tuż przed drop setem albo w superserii; wpisano zwykłą przerwę ćwiczenia.' }); }
+  // 744: one row for all exercises whose unit the catalog does not settle
+  const unsure = autoFixes.filter(fix => fix.code === 'catalog_unit_unconfirmed');
+  if (unsure.length) { for (const fix of unsure) autoFixes.splice(autoFixes.indexOf(fix), 1); autoFixes.push({ code: 'catalog_unit_unconfirmed', exercises: [...new Set(unsure.map(fix => fix.title))].slice(0, 12), note: 'Ostrzeżenie: katalog nie podaje, czy te ćwiczenia idą na czas, czy na powtórzenia. Sekundy zostały; po zapisie serwer sprawdzi odczyt.' }); }
   // 717: accepted holiday moves (move:<sessionId>:<date>) → explicit occurrences with the moved dates.
   let outArgs = args;
   if (!merged.length && accepted717.some(id => /^(move|skip):/.test(id))) {
-    const moved = applyHolidayMoves(args, accepted717);
+    const moved = applyHolidayMoves(args, accepted717, { preferredWeekdays: ctx.preferredWeekdays });
     outArgs = moved.args;
     autoFixes.push(...moved.notApplied, ...moved.applied.map(id => ({ code: 'suggestion_accepted', suggestion: id })),
       ...(moved.skipped ?? []).map(row => ({ code: 'holiday_skipped_by_user', sessionId: row.sessionId, date: row.date, week: row.week, holiday: row.holiday, note: `Sesja ${row.sessionId} (${row.date}, ${row.holiday ?? 'święto'}) POMINIĘTA na życzenie użytkownika — wycięta z harmonogramu, bez przesunięcia; tydzień ${row.week} ma jawny wyjątek frequency (scheduleExceptions), bez userOverride.` })));
@@ -1531,6 +1623,13 @@ export function markScienceCoverage(skeleton, provided = []) {
 }
 // 708: decision values the server can derive deterministically from the compiled plan (REVIEW rows only, target plan).
 const NUTRITION_EXAMPLE = 'Brak danych o żywieniu w planie; bez zaleceń dietetycznych.';
+/** 740: known nutrition data of the profile/interview → the value is written from them (live: "Brak danych" next to 3500 kcal). */
+function nutritionValue(profileData, intake) {
+  const data = { ...(isObj(profileData) ? profileData : {}), ...(isObj(intake) ? intake : {}) };
+  const balance = { surplus: 'nadwyżka', deficit: 'deficyt', maintenance: 'utrzymanie' }[data.energyBalance] ?? null;
+  const facts = [Number.isFinite(data.averageCaloriesKcal) ? 'ok. ' + data.averageCaloriesKcal + ' kcal/dzień' : null, balance ? 'bilans: ' + balance : null, !Number.isFinite(data.averageCaloriesKcal) && text(data.nutritionContext) ? clipWords(data.nutritionContext, 140) : null].filter(Boolean);
+  return facts.length ? 'Żywienie z profilu: ' + facts.join(', ') + '; dawka treningu bez zmian, bez zaleceń dietetycznych.' : null;
+}
 export function deriveDecisionValue(category, args, input = {}) {
   const templates = args?.sessionTemplates ?? [];
   const exercises = templates.flatMap(t => t.plan?.exercises ?? []);
@@ -1558,10 +1657,11 @@ export function deriveDecisionValue(category, args, input = {}) {
   return out ? out().slice(0, 300) : null;
 }
 /** Every category of the whole cycle with requiredStatus, wildcard targets and value preview; nothing is approved. */
-export function buildScienceSkeleton(args, { preflight = plan => plan.exercises, recoveryContext = null, provided = [], library = null } = {}) {
+export function buildScienceSkeleton(args, { preflight = plan => plan.exercises, recoveryContext = null, provided = [], library = null, nutritionKnown = null } = {}) {
   const expanded = expandCycleTemplatesCollect(args);
   const sessions = Array.isArray(expanded.args?.sessions) ? expanded.args.sessions : [];
   const rows = new Map();
+  const nutritionProvided = (Array.isArray(provided) ? provided : []).some(item => isObj(item) && item.category === 'nutrition_context' && (item.status === 'applied' || (item.status === undefined && Array.isArray(item.evidenceIds) && item.evidenceIds.length > 0)));
   for (const session of sessions) {
     let bindings = [];
     try { const exercises = preflight(session.plan); bindings = deriveExpectedEvidenceBindings(exercises, session.plan.warmup, session.plan.postWorkoutStretching, normalizeSupersetBlocks(session.plan.supersetBlocks, exercises), recoveryContext ?? args.recoveryContext ?? null); } catch (error) {
@@ -1575,7 +1675,8 @@ export function buildScienceSkeleton(args, { preflight = plan => plan.exercises,
     }
     for (const binding of bindings) {
       const kind = binding.target === 'plan' ? 'plan' : binding.target.split(':')[0] + ':*';
-      const status = binding.requiredStatus ?? 'applied';
+      // 739 (live: missing contained nutrition_context:applied with no calorie data): unknown nutrition context = not_applicable.
+      const status = binding.category === 'nutrition_context' && nutritionKnown === false && !nutritionProvided ? 'not_applicable' : binding.requiredStatus ?? 'applied';
       const key = `${binding.category}|${kind}|${status}`;
       const row = rows.get(key) ?? { category: binding.category, target: kind, status, sessions: new Set(), values: new Set() };
       row.sessions.add(session.sessionId);
@@ -1810,12 +1911,14 @@ export function normalizeSharedSources(sources, decisions, batches = []) {
   }
   let outDecisions = null;
   const valid = id => typeof id === 'string' && /^e(?:[1-9]|1[0-2])$/.test(id);
-  if (list.length <= 12 && list.some(source => isObj(source) && !valid(source.id) && /^e\d{1,4}$/.test(String(source.id)))) {
+  // 739 (live: ids "ecc", "del" → shared_evidence_invalid field:id): any short id outside e1–e12 is renumbered too.
+  const renamable = id => typeof id === 'string' && /^[A-Za-z0-9_.:-]{1,40}$/.test(id);
+  if (list.length <= 12 && list.some(source => isObj(source) && !valid(source.id) && renamable(source.id))) {
     const taken = new Set(list.filter(source => isObj(source) && valid(source.id)).map(source => source.id));
     const rename = new Map();
     let n = 1;
     for (const source of list) {
-      if (!isObj(source) || valid(source.id) || !/^e\d{1,4}$/.test(String(source.id)) || rename.has(source.id)) continue;
+      if (!isObj(source) || valid(source.id) || !renamable(source.id) || rename.has(source.id)) continue;
       while (taken.has('e' + n)) n++;
       rename.set(source.id, 'e' + n); taken.add('e' + n);
     }
@@ -1961,7 +2064,7 @@ export function applySuggestionRejections(input) {
  */
 export class BuildPatchError extends Error { constructor(message, details) { super(message); this.code = 'build_patch_exercises_partial'; this.details = details; } }
 const exerciseKey = row => norm(typeof row?.exercise === 'number' ? String(row.exercise) : String(row?.exercise ?? '')) + '|' + (row?.section ?? 'main');
-export function mergeTemplateExercises(stored, tIndex, patch) {
+export function mergeTemplateExercises(stored, tIndex, patch, notes = []) {
   const old = stored.exercises.map((row, i) => isObj(row) && !Number.isSafeInteger(row.entryId) ? { ...row, entryId: (tIndex + 1) * 100 + i + 1 } : row);
   const incoming = patch.exercises;
   let next = Math.max(0, ...old.map(row => Number.isSafeInteger(row?.entryId) ? row.entryId : 0)) + 1;
@@ -1983,7 +2086,14 @@ export function mergeTemplateExercises(stored, tIndex, patch) {
   // A list without warm-up/stretching items replaces only the sections it contains (the server-added sections stay).
   const sectionOf = row => row?.section ?? 'main';
   const given = new Set(incoming.filter(isObj).map(sectionOf));
-  const kept = patch.replaceExercises === true ? [] : old.filter(row => isObj(row) && !given.has(sectionOf(row)));
+  // 744 (live 1.0.742: one warm-up exercise in a patch replaced the whole warm-up without a word): a warm-up/stretching exercise
+  // the template already has changes only itself; ramp-up sets of a main lift stay; anything really removed is reported.
+  const mainKeys = new Set(old.filter(row => isObj(row) && sectionOf(row) === 'main').map(row => exerciseKey(row).split('|')[0])), nameOf = row => exerciseKey(row).split('|')[0];
+  const incomingKeys = new Set(incoming.filter(isObj).map(exerciseKey));
+  const partial = section => section !== 'main' && patch.replaceExercises !== true && incoming.filter(row => sectionOf(row) === section).length < old.filter(row => sectionOf(row) === section).length
+    && incoming.filter(row => sectionOf(row) === section).every(row => old.some(other => isObj(other) && exerciseKey(other) === exerciseKey(row)));
+  const stays = row => !given.has(sectionOf(row)) || (sectionOf(row) !== 'main' && !incomingKeys.has(exerciseKey(row)) && (partial(sectionOf(row)) || (sectionOf(row) === 'warmup' && mainKeys.has(nameOf(row)) && Number.isFinite(row.weight ?? row.rows?.[0]?.weight))));
+  const kept = patch.replaceExercises === true ? [] : old.filter(row => isObj(row) && stays(row));
   const oldIn = old.filter(row => !kept.includes(row));
   const oldKeys = new Set(oldIn.filter(isObj).map(exerciseKey));
   // a shorter list made only of exercises already in the template = an edit of some of them (the 732 bug), not a new list
@@ -1999,11 +2109,13 @@ export function mergeTemplateExercises(stored, tIndex, patch) {
     if (match) { used.add(match.entryId); return { ...item, entryId: match.entryId }; }
     return item;
   });
+  const gone = patch.replaceExercises === true ? [] : oldIn.filter(row => isObj(row) && sectionOf(row) !== 'main' && !used.has(row.entryId));
+  if (gone.length) notes.push({ code: 'section_exercises_replaced', templateId: stored.templateId, removed: gone.map(row => ({ entryId: row.entryId, exercise: row.exercise, section: sectionOf(row) })), note: 'Ta lista zastąpiła całą sekcję. Powiedz użytkownikowi, co wypadło. Zmiana jednego ćwiczenia: {entryId:N, exercise:<nowe>}; dodanie: {entryId:<nowy numer>, exercise, section}.' });
   const order = { warmup: 0, main: 1, stretching: 2 };
   const out = [...kept, ...out0].map((row, i) => [row, i]).sort(([x, i], [y, j]) => (order[sectionOf(x)] ?? 1) - (order[sectionOf(y)] ?? 1) || i - j).map(([row]) => row);
   return out.map(item => isObj(item) && !Number.isSafeInteger(item.entryId) ? { ...item, entryId: (() => { while (used.has(next)) next++; used.add(next); return next++; })() } : item);
 }
-export function mergeBuildPatch(base, patch) {
+export function mergeBuildPatch(base, patch, notes = []) {
   const out = clone(base);
   const replace = patch?.replace === true;
   for (const [key, value] of Object.entries(patch ?? {})) {
@@ -2019,7 +2131,7 @@ export function mergeBuildPatch(base, patch) {
         if (index < 0) merged.push(item);
         else if (Object.keys(item).length === 1) merged.splice(index, 1);
         else {
-          const next = key === 'templates' && Array.isArray(item.exercises) && Array.isArray(merged[index]?.exercises) ? { ...item, exercises: mergeTemplateExercises(merged[index], index, item) } : item;
+          const next = key === 'templates' && Array.isArray(item.exercises) && Array.isArray(merged[index]?.exercises) ? { ...item, exercises: mergeTemplateExercises(merged[index], index, item, notes) } : item;
           const { replaceExercises: _re, ...rest } = next;
           merged[index] = Object.fromEntries(Object.entries({ ...merged[index], ...rest }).filter(([, field]) => field !== null));
         }
@@ -2045,6 +2157,9 @@ function bounded(result, max = BUILD_RESULT_MAX_BYTES) {
       out = holder === out ? copy : { ...out, scienceSkeleton: copy };
     }
   }
+  // 739: rotation details (737) before any table: the summary (planTypeSummary.rotation) names every swap block by block.
+  if (size() > max && isObj(out.exerciseRotation)) { const { applied: _a, skipped: _s, ...rest } = out.exerciseRotation; out = { ...out, exerciseRotation: { ...rest, ...(Array.isArray(_a) ? { applied: _a.slice(0, 2), appliedCount: out.exerciseRotation.appliedCount ?? _a.length } : {}), detailsNote: 'Pełna lista zamian: verbose:true.' } }; }
+  if (size() > max && isObj(out.planTypeSummary) && typeof out.planTypeSummary.rotation === 'string' && isObj(out.exerciseRotation) && typeof out.exerciseRotation.summary === 'string') out = { ...out, exerciseRotation: (({ summary: _x, ...rest }) => rest)(out.exerciseRotation) };
   if (size() > max && out.scienceSkeleton) out = { ...out, scienceSkeleton: { ...out.scienceSkeleton, skeleton: out.scienceSkeleton.skeleton?.map(({ category, status, targets }) => ({ category, status, targets })) } };
   // 706: hard cap — keep the essentials (status, issues, missing, research calls); the rest is available with verbose:true.
   if (size() > max && out.scienceSkeleton) out = { ...out, scienceSkeleton: { digest: out.scienceSkeleton.digest, missing: out.scienceSkeleton.missing, truncated: true, note: 'Pełny scienceSkeleton: verbose:true.' } };
@@ -2056,6 +2171,14 @@ function bounded(result, max = BUILD_RESULT_MAX_BYTES) {
   // rest stays counted in autoFixCounts; full list: verbose:true), then 2 others are dropped too.
   // 718: proposals stay (id + proposal); their reasons go first (the proposal text names the problem).
   if (size() > max && isObj(out.needsAttention) && Array.isArray(out.needsAttention.suggestions)) out = { ...out, needsAttention: { ...out.needsAttention, suggestions: out.needsAttention.suggestions.map(({ reason: _r, ...row }) => row) } };
+  // 739: a user-chosen "no rotation" note and the science-skip note go before autoFixes (both are repeated elsewhere).
+  if (size() > max && out.techniqueProposal) out = { ...out, techniqueProposal: { id: out.techniqueProposal.id, options: out.techniqueProposal.options.map(row => row.id) } };
+  if (size() > max && out.exerciseRotation?.kept === 'user') out = (({ exerciseRotation: _e, ...rest }) => rest)(out);
+  if (size() > max && isObj(out.planTypeSummary) && /^ćwiczenia bez rotacji \(powód: /.test(out.planTypeSummary.rotation ?? '')) out = { ...out, planTypeSummary: (({ rotation: _r, ...rest }) => rest)(out.planTypeSummary) };
+  // 740: the long legend goes before results are cut (the technique offer now always stays)
+  if (size() > max && typeof out.previewTablesNote === 'string' && out.previewTablesNote.length > 200) out = { ...out, previewTablesNote: 'Wiersz: sekcja|ćwiczenie|serie×dawka|RIR %1RM|przerwa|tryb[|kg]; bez kg = Smart RM; ' + (/1s SS/.test(out.previewTablesNote) ? '1s SS = od razu dalej; ' : '') + 'dalsze bloki: zmienione wiersze vs (puste lub brakujące końcowe pole = jak w vs); min = czas wg Speediance. Pełne: fullTables:true.' };
+  // 742: the balance question is optional (skills/coach/SKILL.md asks for it anyway): it goes before results are cut
+  if (size() > max && isObj(out.planTypeSummary) && out.planTypeSummary.balance) out = { ...out, planTypeSummary: (({ balance: _b, ...rest }) => rest)(out.planTypeSummary) };
   for (const keepOthers of [2, 0]) {
     if (size() <= max || !Array.isArray(out.autoFixesNew)) break;
     const kept = fix => typeof fix?.suggestion === 'string'; // results of accepted proposals (prog:*, add_set:*) always stay
@@ -2068,6 +2191,9 @@ function bounded(result, max = BUILD_RESULT_MAX_BYTES) {
   if (size() > max && out.coachingQuality) out = { ...out, coachingQuality: { gross: out.coachingQuality.gross, warnings: (out.coachingQuality.warnings ?? []).map(row => typeof row === 'string' ? row : Object.fromEntries(Object.entries({ code: row.code, muscle: row.muscle, blocks: row.blocks }).filter(([, v]) => v !== undefined))) } };
   if (size() > max && Array.isArray(out.issueGroups)) { const { issueGroups: _g, ...rest } = out; out = rest; }
   if (size() > max && isObj(out.previewResult)) out = { ...out, previewResult: Object.fromEntries(Object.entries(out.previewResult).filter(([key]) => /preference|status|guard/i.test(key))) };
+  // 739: before the tables shrink — rotation details to a count (planTypeSummary.rotation keeps the swaps) and shorter notes.
+  if (size() > max && isObj(out.exerciseRotation)) { const { applied: _a, skipped: _s, summary: _m, ...rest } = out.exerciseRotation; out = { ...out, exerciseRotation: { ...rest, ...(Array.isArray(_a) ? { applied: _a.slice(0, 1), appliedCount: out.exerciseRotation.appliedCount ?? _a.length } : {}), detailsNote: 'verbose:true' } }; }
+  if (size() > max && isObj(out.needsAttention) && typeof out.needsAttention.timedDosesNote === 'string') out = { ...out, needsAttention: (({ timedDosesNote: _t, ...rest }) => rest)(out.needsAttention) };
   if (size() > max && Array.isArray(out.previewTables)) out = { ...out, previewTables: out.previewTables.map(row => row.rows ? { sessionId: row.sessionId, min: row.min, rows: row.rows } : { sessionId: row.sessionId, min: row.min, vs: row.vs, changedCount: row.changed?.length ?? 0 }) };
   if (size() > max) out = { ...out, truncated: true, fullResult: 'verbose:true' };
   return out;
@@ -2199,6 +2325,18 @@ export function oneRepMaxesFrom(profileData) {
 }
 /** 717: full tables ≤12 KB — a warm-up/stretching row equal to the same row of the template's previous session is "=" (lossless). */
 // 735 (live 1.0.734: the user never saw the plan before the write): before any consent question the whole plan goes into the chat.
+/** 742: a plan that differs from a finished cycle with the same tag is a new cycle: it gets the next free tag (names only; the training is unchanged). */
+export function retagChangedCycle(args, completed, digest) {
+  const base = cycleTagOfArgs(args);
+  if (!base || !Array.isArray(completed) || !completed.some(row => row?.cycleTag === base)) return null;
+  let tag = base;
+  for (let n = 1; n <= 200; n++) { const same = completed.filter(row => row.cycleTag === tag); if (!same.length || same.some(row => row.planDigest === digest)) break; tag = cycleTag(base + ':' + n); }
+  if (tag === base) return null;
+  const rename = holder => isObj(holder?.plan) && typeof holder.plan.name === 'string' ? { ...holder, plan: { ...holder.plan, name: holder.plan.name.replace(' ' + base + ' · ', ' ' + tag + ' · ') } } : holder;
+  return { args: { ...args, ...(Array.isArray(args.sessionTemplates) ? { sessionTemplates: args.sessionTemplates.map(rename) } : {}) }, from: base, tag };
+}
+const hasSupersets = args => (args?.sessionTemplates ?? []).some(t => t?.plan?.supersetBlocks?.length);
+const REST_LEGEND = 'Superseria: „1s SS” = od razu następne ćwiczenie, „60s po rundzie” = przerwa po rundzie (tak się zapisze).';
 export const FULL_PLAN_BEFORE_CONSENT = 'Przed zgodą wklej PEŁNY plan w tabelach Markdown: każda sesja i blok, serie wstępne, rozgrzewka, ćwiczenia, rozciąganie (fullTables:true).';
 export function fullTablesOf(sessions) {
   const last = new Map();
@@ -2209,13 +2347,19 @@ export function fullTablesOf(sessions) {
     return previous ? { ...session, rows: session.rows.map((row, i) => /^[ws]\|/.test(row) && previous.rows[i] === row ? '=' : row) } : session;
   });
 }
+/** 742: entryId → "1s SS" (go straight to the next exercise) or "60s po rundzie". */
+export function supersetRestLabels(plan) {
+  const out = new Map();
+  for (const block of Array.isArray(plan?.supersetBlocks) ? plan.supersetBlocks : []) { const { transition, recovery } = supersetRests(block, plan.exercises ?? []), members = block?.members ?? []; if (members.length > 1) members.forEach((member, i) => out.set(member.exerciseId, i === members.length - 1 ? recovery + 's po rundzie' : transition + 's SS')); }
+  return out;
+}
 /** 733: warm-up positions that are ramp-up sets of a main exercise (same catalog variant, loaded rep sets). */
 export function rampPositions(plan) {
   const list = plan?.exercises ?? [], main = new Set(list.filter(e => (e.section ?? 'main') === 'main').map(e => e.actionLibraryId));
   const refs = new Set((plan?.warmup?.items ?? []).filter(item => item?.kind === 'ramp_up_set').map(item => item.executionRef));
   return new Set(list.filter(e => e.section === 'warmup' && (refs.has(e.entryId) || (main.has(e.actionLibraryId) && e.loadType !== 'bodyweight' && e.sets?.[0]?.unit === 'reps'))));
 }
-export function compactPreviewTables(previewArgs, { verbose = false, previousMain = [], oneRepMaxes = new Map() } = {}) {
+export function compactPreviewTables(previewArgs, { verbose = false, previousMain = [], oneRepMaxes = new Map(), estimated = new Map() } = {}) {
   const expanded = expandCycleTemplatesCollect(previewArgs);
   // 715 (live 1.0.714: "Smart RM" in every work row although the previous plan had kg): previous rows per template+exercise
   // with reps, %1RM and kg. Same reps (and %1RM) → "poprz. X kg"; a Smart RM row with %1RM and kg gives a 1RM estimate
@@ -2235,9 +2379,11 @@ export function compactPreviewTables(previewArgs, { verbose = false, previousMai
   // 714 (live 1.0.713: no kg in any table, also fullTables): explicit kg; else kg of the previous plan (poprz.); else for Smart RM
   // an estimate 1RM × %1RM when the profile knows the 1RM ("~X kg szac."), otherwise "Smart RM" (the machine sets the load).
   const kgOf = (templateId, exercise, set) => {
-    if (Number.isFinite(set?.weight)) return `|${set.weight}${set.weightUnit ?? 'kg'}`;
+    if (Number.isFinite(set?.weight)) return `|${set.weight}${set.weightUnit ?? 'kg'}${estimated.has(templateId + '|' + exercise.entryId) ? ' Customize, szacunek' : ''}`;
     if (set?.unit !== 'reps') return '';
     const percent = percentOf(exercise, set);
+    const expected = estimated.get(templateId + '|' + exercise.entryId);
+    if (expected > 0 && Number.isFinite(percent)) return `|~${floorKg(expected * percent / 100)}kg szacunek`;
     const rows = previousRows.get(templateId + ':' + exercise.actionLibraryId) ?? previousRows.get('*:' + exercise.actionLibraryId) ?? [];
     const smart = exercise.loadType === 'smart-rm';
     const same = rows.filter(row => row.reps === set.reps && (smart ? row.percent1RM === percent : !Number.isFinite(row.percent1RM)));
@@ -2256,6 +2402,11 @@ export function compactPreviewTables(previewArgs, { verbose = false, previousMai
   const percentOf = (exercise, set) => Number.isFinite(set?.percent1RM) ? set.percent1RM : exercise.loadType === 'smart-rm' && set?.unit === 'reps' ? effectivePercent1RM(set, exercise.smartRmPresetName ?? inferSmartRmPresetName(goal) ?? 'Gain Muscle')?.percent1RM : undefined;
   // 733: a loaded warm-up position of a main exercise (ramp) is shown as "Serie wstępne: <ćwiczenie>" (also separate in Smart RM).
   let rampIds = new Set();
+  // 742: rests of superset members as they are written (short transition, then the rest after the round)
+  let restIn = new Map();
+  const restOf = (exercise, set) => { const own = restIn.get(exercise.entryId); return own ? own + '' : seriesLabel((exercise.sets?.length ? exercise.sets : [set]).map(row => row.restSeconds ?? '-')) + 's'; };
+  // 744: different rests and modes inside one exercise are visible (60/60/60/0/60s, m1/1/1/1/3)
+  const modeOf = exercise => 'm' + seriesLabel((exercise.sets?.length ? exercise.sets : [{}]).map(set => set.mode ?? 1));
   const label = exercise => rampIds.has(exercise) ? 'Serie wstępne: ' + exercise.title : exercise.title;
   const rowOf = (exercise, templateId) => {
     const first = exercise.sets?.[0] ?? {};
@@ -2263,18 +2414,19 @@ export function compactPreviewTables(previewArgs, { verbose = false, previousMai
     const dose = first.unit === 'sec' ? `${first.durationSeconds}s` : `${first.reps}`;
     // 717: graded ramp-up rows show every step (reps and kg), e.g. 3×8/5/3|…|26/40/53kg.
     const steps = exercise.section === 'warmup' && first.unit === 'reps' && (exercise.sets ?? []).some(set => set.weight !== first.weight) && exercise.sets.every(set => Number.isFinite(set.weight));
-    if (steps) return `w|${label(exercise)}|${exercise.sets.length}×${exercise.sets.map(set => set.reps).join('/')}|RIR ${first.rirTarget ?? '-'}|${first.restSeconds ?? '-'}s|m${first.mode ?? 1}|${exercise.sets.map(set => set.weight).join('/')}${first.weightUnit ?? 'kg'}`;
+    if (steps) return `w|${label(exercise)}|${exercise.sets.length}×${exercise.sets.map(set => set.reps).join('/')}|RIR ${first.rirTarget ?? '-'}|${restOf(exercise, first)}|${modeOf(exercise)}|${exercise.sets.map(set => set.weight).join('/')}${first.weightUnit ?? 'kg'}`;
     const mixed = (exercise.sets ?? []).some(set => JSON.stringify([set.reps, set.durationSeconds, set.rirTarget, set.percent1RM]) !== JSON.stringify([first.reps, first.durationSeconds, first.rirTarget, first.percent1RM]));
-    return `${exercise.section?.[0] ?? 'm'}|${label(exercise)}|${exercise.sets?.length ?? 0}×${dose}${mixed ? '*' : ''}|RIR ${first.rirTarget ?? '-'}${Number.isFinite(percent) ? ' ' + percent + '%1RM' : ''}|${first.restSeconds ?? '-'}s|m${first.mode ?? 1}${exercise.sets?.some(set => set.dropSet) ? '|drop' : ''}${kgOf(templateId, exercise, first)}`;
+    return `${exercise.section?.[0] ?? 'm'}|${label(exercise)}|${exercise.sets?.length ?? 0}×${dose}${mixed ? '*' : ''}|RIR ${first.rirTarget ?? '-'}${Number.isFinite(percent) ? ' ' + percent + '%1RM' : ''}|${restOf(exercise, first)}|${modeOf(exercise)}${exercise.sets?.some(set => set.dropSet) ? '|drop' : ''}${kgOf(templateId, exercise, first)}`;
   };
-  const sessions = (expanded.args?.sessions ?? []).map(session => { const templateId = session.sessionId.slice(0, session.sessionId.lastIndexOf('.')); return { sessionId: session.sessionId, min: Math.ceil(sessionWorkSeconds(session.plan) / 60), rows: (rampIds = rampPositions(session.plan), (session.plan.exercises ?? []).map(exercise => rowOf(exercise, templateId))) }; });
+  const sessions = (expanded.args?.sessions ?? []).map(session => { const templateId = session.sessionId.slice(0, session.sessionId.lastIndexOf('.')); return { sessionId: session.sessionId, min: Math.ceil(sessionWorkSeconds(session.plan) / 60), rows: (rampIds = rampPositions(session.plan), restIn = supersetRestLabels(session.plan), (session.plan.exercises ?? []).map(exercise => rowOf(exercise, templateId))) }; });
   if (verbose) return sessions;
-  const last = new Map();
+  const last = new Map(), bases = new Set(baseTemplatesOf(previewArgs?.sessionTemplates ?? []).map(t => t.templateId));
   return sessions.map(session => {
-    const template = session.sessionId.slice(0, session.sessionId.lastIndexOf('.'));
+    // 740: a rotated copy (GA-r2) is compared with the previous session of its base template
+    const own = session.sessionId.slice(0, session.sessionId.lastIndexOf('.')), stem = own.replace(/-r\d+(?:-\d+)?$/, ''), template = bases.has(stem) ? stem : own;
     const previous = last.get(template);
     last.set(template, session);
-    if (!previous) return session;
+    if (!previous || session.rows.length !== previous.rows.length) return session;
     // 716: a changed row of the same exercise keeps only the columns that differ (empty column = as in vs) — lossless.
     const changed = session.rows.map((row, i) => [row, previous.rows[i]]).filter(([row, was]) => row !== was).map(([row, was]) => { const a = row.split('|'), b = typeof was === 'string' ? was.split('|') : []; return a.length === b.length && a[1] === b[1] ? a.map((value, i) => i < 2 || value !== b[i] ? value : '').join('|').replace(/\|+$/, '') : row; });
     return { sessionId: session.sessionId, min: session.min, vs: previous.sessionId, changed, ...(session.rows.length !== previous.rows.length ? { rowCount: session.rows.length } : {}) };
@@ -2340,9 +2492,484 @@ const range = values => values.length ? (Math.min(...values) === Math.max(...val
  * 719 (audit point 12): what kind of plan this is, how it works and why — derived only from the compiled plan (main work
  * sets: reps/time, %1RM, RIR, sets per week, blocks, deload) and the given goal/profile/previous plan. No invented facts.
  */
-// 736 (live 1.0.735: "sesje/tydz.: 6" and an old previous plan "HYP GM1 W5"): sessions per week come from the weekly
+// 736 (live 1.0.735: "sesje/tydz.: 6" and an old previous plan "ABC GM1 W5"): sessions per week come from the weekly
 // template set of a working block (blocks[].templateIds), not from all session templates (deload/alternate variants);
 // previous plans are named newest first (calendar rank 0 = newest), not in template order.
+// ---------- 737: exercise rotation between working blocks ----------
+// Live 1.0.736: a saved hypertrophy cycle had identical exercises in every block (only dose changed) although the
+// organization declared rotation: the server copied the same templates to each block; exerciseRotation was only text.
+// User rule (1.0.737): rotation is the default for EVERY exercise — main lifts, accessories, warm-up and stretching — while
+// progress is kept. Each next working block gets its own template copy with a close variant:
+//  740: what counts as a good replacement is in exercise-rotation.mjs (family, region, load kind, sides, category, equipment
+//  of the plan, user exclusions). Variants of one catalog group are only other coach videos, never a rotation. Smart RM %1RM is
+//  relative to the new exercise's own RM, so the dose and the block progression carry over; kg need both 1RM.
+// Deload repeats the exercises of the preceding block. Opt-out: exerciseRotation {all|anchors|accessories|warmup|stretching:"kept", reason}.
+export const ACCESSORY_PATTERNS = new Set(['biceps', 'triceps', 'lateral_delt', 'rear_delt', 'core', 'calves', 'chest_isolation', 'knee_extension', 'knee_flexion']);
+export const ROTATED_PATTERNS = ACCESSORY_PATTERNS; // 737 compatibility name
+const ROTATABLE_LOAD = new Set(['smart-rm', 'profile-auto', 'bodyweight', 'customize-manual']);
+const TEMPLATE_ID = /^[A-Za-z0-9._-]{1,60}$/;
+const ROTATION_PARTS = ['anchors', 'accessories', 'warmup', 'stretching'];
+export function rotationPreference(input) {
+  const own = isObj(input?.exerciseRotation) ? input.exerciseRotation : {};
+  const accepted = Array.isArray(input?.acceptSuggestions) && input.acceptSuggestions.some(id => id === 'rotation:all' || id === 'rotation:accessories');
+  const parts = Object.fromEntries(ROTATION_PARTS.map(part => [part, accepted || ((own[part] ?? own.all) !== 'kept')]));
+  const rotate = ROTATION_PARTS.some(part => parts[part]);
+  return { rotate, parts, kept: ROTATION_PARTS.filter(part => !parts[part]), reason: text(own.reason) ? own.reason : null };
+}
+const partOf = exercise => exercise.section === 'warmup' ? 'warmup' : exercise.section === 'stretching' ? 'stretching' : ACCESSORY_PATTERNS.has(movementPattern(exercise.title).pattern) ? 'accessories' : 'anchors';
+const kgOf740 = set => set?.weight !== undefined || set?.weightKg !== undefined;
+/**
+ * 737/740: rotated copy of the compiled plan. The rules of a replacement live in exercise-rotation.mjs; here: which positions
+ * rotate, one choice per block (zero repeats in a session), ramp-up rows and kg follow the new 1RM, side fields follow the
+ * new exercise. `reverted` (Map "template|entryId" → reason) = positions the preview refused: they keep their exercise.
+ */
+export function applyAccessoryRotation(args, { resolveExercise = null, preference = rotationPreference({}), exclusions = [], oneRepMaxOf: oneRm = () => null, preferredIds = null, reverted = new Map(), goal = '', pins = null, customizeLoads = false } = {}) {
+  const parts = preference.parts ?? Object.fromEntries(ROTATION_PARTS.map(part => [part, preference.rotate !== false]));
+  const report = { applied: [], skipped: [], blocks: [], loads: [], pins: [] };
+  if (!isObj(args) || !Array.isArray(args.sessionTemplates) || !Array.isArray(args.blocks) || !ROTATION_PARTS.some(part => parts[part])) return { args, report: { ...report, disabled: true } };
+  const catalog = typeof resolveExercise?.rows === 'function' ? resolveExercise.rows() : [];
+  if (!catalog.length) return { args, report: { ...report, unavailable: 'catalog' } };
+  const byVariant = new Map(catalog.map(row => [row.actionLibraryId, row]));
+  const deloadWeek = args.deload?.week ?? args.organization?.deloadPolicy?.week;
+  const allIds = args.sessionTemplates.map(t => t.templateId);
+  const sorted = args.blocks.map((block, index) => ({ block, index, start: Math.min(...(Array.isArray(block?.weeks) && block.weeks.length ? block.weeks : [99])) })).sort((x, y) => x.start - y.start);
+  const isDeload = block => Array.isArray(block?.weeks) && block.weeks.length > 0 && block.weeks.every(week => week === deloadWeek);
+  const working = sorted.filter(row => !isDeload(row.block));
+  if (working.length < 2) return { args, report: { ...report, unavailable: 'single_working_block' } };
+  const out = JSON.parse(JSON.stringify(args));
+  const locked = new Set();
+  for (const block of out.blocks) for (const change of block.changes ?? []) if (isObj(change) && change.weight !== undefined) locked.add((change.templateId ?? '*') + '|' + change.exercise);
+  const inSuperset = (template, entryId) => (template.plan.supersetBlocks ?? []).some(group => (group?.members ?? []).some(member => member?.exerciseId === entryId));
+  // equipment of the whole plan: the user has it and the preview already checked it
+  const planAccessories = new Set(args.sessionTemplates.flatMap(t => (t.plan?.exercises ?? []).flatMap(e => byVariant.get(e.actionLibraryId)?.requiredAccessoryIds ?? [])));
+  const candidateRows = new Map(ROTATION_PARTS.map(part => [part, null]));
+  const sectionOf = exercise => exercise.section === 'warmup' || exercise.section === 'stretching' ? exercise.section : 'main';
+  const candidatesFor = section => {
+    if (!candidateRows.get(section)) candidateRows.set(section, catalog.filter(row => !isReadGatedRow(row) && Array.isArray(row.requiredAccessoryIds)).map(row => ({ row, traits: exerciseTraits(row, section) })).filter(item => item.traits.family));
+    return candidateRows.get(section);
+  };
+  const rmOf = row => { const hit = oneRm({ id: row.id, actionLibraryId: row.actionLibraryId, title: row.title, groupTitle: row.groupTitle }); return hit?.value > 0 ? hit : null; };
+  const rampRowsOf = (template, exercise) => template.plan.exercises.filter(other => other.entryId !== exercise.entryId && other.section === 'warmup' && other.actionLibraryId === exercise.actionLibraryId);
+  /** null = moves with its lift; {skip} = stays; otherwise {ramps: [...]} */
+  const rotatable = (template, exercise) => {
+    const part = partOf(exercise);
+    if (sectionOf(exercise) !== 'main' && template.plan.exercises.some(other => other.entryId !== exercise.entryId && other.section === 'main' && other.actionLibraryId === exercise.actionLibraryId)) return null;
+    if (!parts[part]) return { skip: 'preferencja: bez rotacji (' + part + ')' };
+    const back = reverted.get(template.templateId + '|' + exercise.entryId);
+    if (back) return { skip: 'podgląd odrzucił zamiennik: ' + back, rejected: true };
+    if (exercise.unilateralPrescription === 'explicit-sides') return { skip: 'serie rozpisane osobno na strony' };
+    if (sectionOf(exercise) !== 'main') return (exercise.sets ?? []).some(kgOf740) ? { skip: 'pozycja z kg' } : { ramps: [] };
+    if (!ROTATABLE_LOAD.has(exercise.loadType)) return { skip: 'nieznany typ obciążenia' };
+    if (template.plan.exercises.some(other => other.entryId !== exercise.entryId && other.section === 'main' && other.actionLibraryId === exercise.actionLibraryId)) return { skip: 'to samo ćwiczenie kilka razy w sesji' };
+    const kg = (exercise.sets ?? []).some(kgOf740);
+    if (kg && (locked.has('*|' + exercise.entryId) || locked.has(template.templateId + '|' + exercise.entryId))) return { skip: 'progresja bloku w kg' };
+    if (kg && !(exercise.sets.every(set => (set.weightUnit ?? 'kg') === 'kg' && Number.isFinite(set.weight)) && rmOf(byVariant.get(exercise.actionLibraryId) ?? exercise))) return { skip: 'dawka w kg, a 1RM tego ćwiczenia nieznane (nie ma z czego przeliczyć nowego ciężaru)' };
+    return { ramps: rampRowsOf(template, exercise), kg, superset: !!exercise.superset || inSuperset(template, exercise.entryId) };
+  };
+  const roundKg = kg => { const step = kg <= 10 ? 0.5 : 1; return Math.floor(kg / step + 1e-9) * step; };
+  /** ramp-up rows of the new lift: from its own 1RM (table 731); without it 85% of the old ramp (same implement only), marked as an estimate */
+  const moveRamps = (copy, ramps, exercise, sameImplement, rm) => {
+    if (!ramps.length) return null;
+    if (!rm && !sameImplement) {
+      // another implement and no 1RM: the old kg say nothing about the new exercise → no kg ramp (never the only warm-up: checked before)
+      const drop = new Set(ramps.map(ramp => ramp.entryId));
+      copy.plan.exercises = copy.plan.exercises.filter(e => !drop.has(e.entryId));
+      if (Array.isArray(copy.plan.warmup?.items)) copy.plan.warmup.items = copy.plan.warmup.items.filter(item => !drop.has(item?.executionRef));
+      return 'bez serii wstępnych w kg: 1RM nowego ćwiczenia nieznane (podaj oneRepMaxes albo odczytaj statystyki)';
+    }
+    const first = exercise.sets.find(set => set.dropSet !== true) ?? exercise.sets[0];
+    const percent = Number.isFinite(first?.percent1RM) ? first.percent1RM : exercise.loadType === 'smart-rm' ? effectivePercent1RM(first, exercise.smartRmPresetName ?? inferSmartRmPresetName(goal) ?? 'Gain Muscle')?.percent1RM ?? null : null;
+    const workKg = Number.isFinite(first?.weight) ? first.weight : rm && Number.isFinite(percent) ? rm.value * percent / 100 : null;
+    const kind = rampKind(goal);
+    const steps = workKg > 0 ? rampSteps(workKg, kind === 'none' ? 'hypertrophy' : kind, percent) : null;
+    for (const source of ramps) {
+      const ramp = copy.plan.exercises.find(e => e.entryId === source.entryId); if (!ramp) continue;
+      if (ramps.length === 1 && steps?.length) ramp.sets = steps.map(step => ({ ...source.sets[0], reps: step.reps, weight: step.weight, weightUnit: 'kg' }));
+      else ramp.sets = source.sets.map(set => Number.isFinite(set.weight) ? { ...set, weight: roundKg(set.weight * 0.85) } : set);
+      const item = (copy.plan.warmup?.items ?? []).find(row => isObj(row) && row.executionRef === ramp.entryId);
+      if (item && typeof item.dosage === 'string') item.dosage = `${ramp.sets.map(set => set.reps).join('/')} powt. × ${ramp.sets.map(set => set.weight).join('/')} kg`;
+    }
+    return ramps.length === 1 && steps?.length ? 'serie wstępne z 1RM nowego ćwiczenia' + (rm?.estimate ? ' (szacunek)' : '') : 'serie wstępne: szacunek (85% rampy poprzedniego ćwiczenia, bo 1RM nowego nieznane)';
+  };
+  const toCustomize = new Map(); // 742: cloneId → positions without a trustworthy 1RM: fixed kg from the cautious estimate
+  const rampMoved = new Map(); // 742: cloneId → Map(ramp entryId → { was, now }) for the block/deload changes of ramp-up rows
+  const dropped = new Map(); // cloneId → ramp-up rows without a kg basis for the new exercise
+  const clones = new Map(), blockTemplates = new Map(), history = new Map(), skippedOnce = new Set();
+  const skip = (template, exercise, reason, extra = {}) => { const key = template.templateId + '|' + exercise.entryId; if (skippedOnce.has(key)) return; skippedOnce.add(key); report.skipped.push({ templateId: template.templateId, exercise: exercise.title, entryId: exercise.entryId, reason, ...extra }); };
+  working.forEach((row, k) => {
+    const ids = Array.isArray(row.block.templateIds) && row.block.templateIds.length ? row.block.templateIds : allIds;
+    if (k === 0) { blockTemplates.set(row.index, ids); report.blocks.push({ blockId: row.block.blockId, templates: ids, rotated: 0 }); return; }
+    const mapped = [], weekKeys = new Map(), blockId = row.block.blockId;
+    let rotated = 0;
+    for (const id of ids) for (const e of out.sessionTemplates.find(t => t.templateId === id)?.plan.exercises ?? []) if (sectionOf(e) === 'main') { const key = titleKey(e.title); weekKeys.set(key, [...(weekKeys.get(key) ?? []), id]); }
+    for (const id of ids) {
+      const template = out.sessionTemplates.find(t => t.templateId === id);
+      if (!template) { mapped.push(id); continue; }
+      const copy = JSON.parse(JSON.stringify(template));
+      const usedIds = new Set(copy.plan.exercises.map(e => e.actionLibraryId)), usedKeys = new Set(copy.plan.exercises.map(e => titleKey(e.title)));
+      const swaps = [], customized = [];
+      for (const exercise of [...copy.plan.exercises]) {
+        const original = template.plan.exercises.find(e => e.entryId === exercise.entryId);
+        const rule = rotatable(template, original);
+        if (!rule) continue;
+        if (rule.skip) { skip(template, original, rule.skip, rule.rejected ? { rejected: true } : {}); continue; }
+        const section = sectionOf(original), own = byVariant.get(original.actionLibraryId), slot = id + '|' + original.entryId, past = history.get(slot) ?? [];
+        if (!own) { skip(template, original, 'ćwiczenia nie ma w katalogu konta'); continue; }
+        const traits = exerciseTraits({ ...own, groupTitle: own.groupTitle ?? original.title }, section);
+        // the plan asks for work "per side": only an exercise the catalog confirms as one-sided can carry it
+        if (original.unilateralPrescription === 'paired-symmetric' && traits.unilateral === null) { skip(template, original, 'katalog nie potwierdza pracy na stronę'); continue; }
+        // 742: a 1RM that the replaced exercise cannot explain (default of a never-performed exercise) is not a known 1RM
+        const sourceRm = section === 'main' ? rmOf(own) : null;
+        const lowOnAccount = (candidate, candidateTraits) => { const hit = sourceRm ? rmOf(candidate) : null; return Boolean(hit) && !statedOneRm(hit) && implausiblyLow(traits, candidateTraits, sourceRm.value, hit.value); };
+        const pickFrom = candidates => pickReplacement({ original: own, originalTraits: traits, section, candidates, usedIds, usedKeys, weekKeys: new Set([...weekKeys].filter(([, list]) => list.some(other => other !== id)).map(([key]) => key)), history: past, exclusions, allowedAccessories: planAccessories,
+          knownOneRm: candidate => !!rmOf(candidate) && !lowOnAccount(candidate, exerciseTraits(candidate, section)), timed: (original.sets ?? []).some(set => set.unit === 'sec'), unreliable: (candidate, candidateTraits) => lowOnAccount(candidate, candidateTraits) && !relatedOneRepMax(traits, candidateTraits, sourceRm.value), ...(sourceRm ? { knownWeight: 35 } : {}), hasRamp: rule.ramps.length > 0 && !rule.kg, sameSetup: rule.superset, preferredIds });
+        // 742: the choice of the last preview of this draft is kept while its inputs are the same (all rules are still checked)
+        const pin = pins?.get?.(slot + '|' + blockId), pinned = pin && pin.from === original.actionLibraryId ? pin : null;
+        let choice = pinned?.returned ? { returned: true } : pinned?.to ? pickFrom(candidatesFor(section).filter(item => item.row.actionLibraryId === pinned.to)) : pinned?.reason ? { reason: pinned.reason } : null;
+        if (!choice || (pinned?.to && !choice.row)) choice = pickFrom(candidatesFor(section));
+        report.pins.push({ slot: slot + '|' + blockId, from: original.actionLibraryId, ...(choice.returned ? { returned: true } : choice.row ? { to: choice.row.actionLibraryId } : { reason: choice.reason }) });
+        if (choice.returned) { history.set(slot, [...past, traits.key]); continue; }
+        const pick = choice.row, trusted = pick && !lowOnAccount(pick, choice.traits) ? rmOf(pick) : null;
+        const related = pick && !trusted && section === 'main' && sourceRm ? relatedOneRepMax(traits, choice.traits, sourceRm.value) : null;
+        const rm = trusted ?? (related ? { value: related.value, estimate: true, source: ESTIMATE_SOURCE, related: true } : null);
+        if (pick && rule.kg && !trusted) { skip(template, original, 'dawka w kg, a 1RM zamiennika nieznane'); continue; }
+        if (!pick) {
+          // no other exercise: another resistance mode of the same isolation, only when this session already uses (and justifies) such modes
+          const modes = new Set(template.plan.exercises.flatMap(e => (e.sets ?? []).map(set => set.mode ?? 1)).filter(mode => mode === 2 || mode === 3));
+          const mode = [...modes].sort((x, y) => y - x)[(k - 1) % Math.max(1, modes.size)];
+          if (section === 'main' && partOf(original) === 'accessories' && original.loadType === 'smart-rm' && traits.loaded === true && mode && original.sets.every(set => (set.mode ?? 1) === 1 && set.dropSet !== true)) {
+            for (const set of exercise.sets) set.mode = mode;
+            swaps.push({ part: partOf(original), from: original.title, to: original.title + ' (tryb ' + (mode === 3 ? 'Eccentric' : 'Chain') + ')', entryId: original.entryId, why: 'brak innego dobrego ćwiczenia; zmiana: tryb oporu', mode });
+          } else skip(template, original, choice.reason);
+          continue;
+        }
+        const sameImplement = choice.traits.implement === traits.implement;
+        if (rule.ramps.length && !rm && !sameImplement && copy.plan.exercises.filter(e => e.section === 'warmup').length <= rule.ramps.length) { skip(template, original, 'jedyna rozgrzewka to serie w kg, a 1RM zamiennika nieznane'); continue; }
+        history.set(slot, [...past, choice.traits.key]);
+        usedIds.add(pick.actionLibraryId); usedKeys.add(choice.traits.key);
+        const weekKey = choice.traits.key; if (section === 'main') weekKeys.set(weekKey, [...(weekKeys.get(weekKey) ?? []), id]);
+        const fromTitle = original.title, toTitle = pick.groupTitle ?? pick.title;
+        const moveTo = target => Object.assign(target, { id: pick.id, actionLibraryId: pick.actionLibraryId, title: toTitle });
+        moveTo(exercise);
+        for (const ramp of rule.ramps) { const target = copy.plan.exercises.find(e => e.entryId === ramp.entryId); if (target) moveTo(target); }
+        // sides follow the new exercise: never "per side" fields on a two-sided one
+        if (choice.traits.unilateral !== true) { delete exercise.unilateralPrescription; delete exercise.sideTransitionSeconds; delete exercise.sideTransitionRationale; }
+        else if (exercise.sideTransitionSeconds !== undefined) exercise.sideTransitionRationale = 'Zmiana strony.';
+        if (rule.kg) { const from = rmOf(own); for (const set of exercise.sets) set.weight = roundKg(set.weight / from.value * rm.value); }
+        for (const set of exercise.sets) if (typeof set.percentReason === 'string' && /^kontynuacja dawki/.test(set.percentReason)) set.percentReason = ('rotacja: ten sam %1RM co w ' + fromTitle).slice(0, 200);
+        const rampNote = moveRamps(copy, rule.ramps, exercise, sameImplement, rm);
+        for (const item of copy.plan.warmup?.items ?? []) if (isObj(item) && typeof item.activity === 'string' && (item.executionRef === exercise.entryId || rule.ramps.some(ramp => ramp.entryId === item.executionRef))) item.activity = item.activity.split(fromTitle).join(toTitle);
+        for (const item of copy.plan.postWorkoutStretching?.items ?? []) if (isObj(item) && item.executionRef === exercise.entryId && item.target === fromTitle) item.target = toTitle;
+        const resisted = section === 'main' && exercise.loadType !== 'bodyweight';
+        // 742: a new exercise never inherits the 1RM of another one
+        delete exercise.percentLoad;
+        if (customizeLoads && rm?.related && exercise.loadType === 'smart-rm') customized.push({ entryId: exercise.entryId, value: rm.value });
+        if (resisted) report.loads.push({ exercise: toTitle, known: !!rm, ...(rm ? { oneRepMax: rm.value, source: rm.source, ...(rm.estimate ? { estimate: true } : {}), ...(rm.related ? { related: true, from: fromTitle, why: related.why } : {}) } : {}) });
+        swaps.push({ part: partOf(original), from: fromTitle, to: toTitle, entryId: exercise.entryId, why: choice.why, ...(resisted ? { ...(rm?.related && exercise.loadType === 'smart-rm' ? { expected: rm.value, ...(rmOf(pick) ? { account: rmOf(pick).value } : {}), ...(customizeLoads ? { customize: rm.value } : {}) } : resisted && !rm && exercise.loadType === 'smart-rm' ? { unknown: true } : {}), load: rule.kg ? 'kg przeliczone z 1RM' + (rm.estimate ? ' (szacunek)' : '') : rm?.related ? (customizeLoads ? 'Customize' : 'Smart RM') + ', szacunek z ' + fromTitle : rm ? 'Smart RM, 1RM znane' + (rm.estimate ? ' (szacunek)' : '') : 'Smart RM, 1RM nieznane: kg dobierze maszyna' } : {}), ...(rampNote ? { ramp: rampNote } : {}) });
+      }
+      if (!swaps.length) { mapped.push(id); continue; }
+      let cloneId = id + '-r' + (k + 1); for (let n = 2; allIds.includes(cloneId) || out.sessionTemplates.some(t => t.templateId === cloneId); n++) cloneId = id + '-r' + (k + 1) + '-' + n;
+      if (!TEMPLATE_ID.test(cloneId)) { mapped.push(id); continue; }
+      copy.templateId = cloneId;
+      const left = new Set(copy.plan.exercises.map(e => e.entryId)), gone = template.plan.exercises.map(e => e.entryId).filter(entry => !left.has(entry));
+      if (gone.length) dropped.set(cloneId, new Set(gone));
+      const movedRamps = new Map(copy.plan.exercises.filter(e => e.section === 'warmup' && e.sets?.some(kgOf740)).map(e => [e.entryId, { was: template.plan.exercises.find(x => x.entryId === e.entryId)?.sets ?? [], now: e.sets }]).filter(([, { was, now }]) => JSON.stringify(was) !== JSON.stringify(now)));
+      if (movedRamps.size) rampMoved.set(cloneId, movedRamps);
+      out.sessionTemplates.push(copy);
+      if (customized.length) toCustomize.set(cloneId, customized);
+      clones.set(id + '|' + row.index, cloneId);
+      mapped.push(cloneId); rotated += swaps.length;
+      for (const swap of swaps) report.applied.push({ blockId: row.block.blockId, templateId: id, cloneId, ...swap });
+    }
+    blockTemplates.set(row.index, mapped);
+    report.blocks.push({ blockId: row.block.blockId, templates: mapped, rotated });
+  });
+  if (!report.applied.length) return { args, report };
+  for (const row of sorted) {
+    if (blockTemplates.has(row.index)) continue;
+    const before = [...working].reverse().find(w => w.start <= row.start) ?? working[0];
+    const ids = Array.isArray(row.block.templateIds) && row.block.templateIds.length ? row.block.templateIds : allIds;
+    for (const id of ids) { const clone = clones.get(id + '|' + before.index); if (clone) clones.set(id + '|' + row.index, clone); }
+  }
+  out.blocks.forEach((block, index) => {
+    const own = Array.isArray(args.blocks[index]?.templateIds) && args.blocks[index].templateIds.length ? args.blocks[index].templateIds : allIds;
+    block.templateIds = own.map(id => clones.get(id + '|' + index) ?? id);
+    for (const change of block.changes ?? []) if (isObj(change) && typeof change.templateId === 'string' && clones.has(change.templateId + '|' + index)) change.templateId = clones.get(change.templateId + '|' + index);
+    // 742 (live 1.0.741: set_index_out_of_range, so a good replacement went back): a kg change of a ramp-up row is recomputed for the new ramp (same ratio, rounded down)
+    if (Array.isArray(block.changes) && rampMoved.size) block.changes = block.changes.flatMap(change => { const moved = isObj(change) ? rampMoved.get(change.templateId)?.get(change.exercise) : null; if (!moved || !Array.isArray(change.setIndexes)) return [change]; return change.setIndexes.filter(i => i <= moved.now.length).map(i => { if (change.weight === undefined) return { ...change, setIndexes: [i] }; const ratio = change.weight / moved.was[i - 1]?.weight; return ratio > 0 && Number.isFinite(moved.now[i - 1]?.weight) ? { ...change, setIndexes: [i], weight: floorKg(moved.now[i - 1].weight * Math.min(1, ratio)) } : null; }).filter(next => next && !(next.weight !== undefined && !(next.weight > 0))); });
+    // a block/deload change of a removed ramp-up row goes with it (the preview refuses a change of a missing exercise)
+    if (Array.isArray(block.changes) && dropped.size) block.changes = block.changes.filter(change => !(isObj(change) && dropped.get(change.templateId)?.has(change.exercise)));
+  });
+  const blockIndex = new Map(out.blocks.map((block, index) => [block.blockId, index]));
+  const retarget = sessionId => { if (typeof sessionId !== 'string') return sessionId; const dot = sessionId.lastIndexOf('.'); if (dot <= 0) return sessionId; const t = sessionId.slice(0, dot), bl = sessionId.slice(dot + 1); const clone = blockIndex.has(bl) ? clones.get(t + '|' + blockIndex.get(bl)) : null; return clone ? clone + '.' + bl : sessionId; };
+  // 742 (live 1.0.741: one accepted move:<session>:<date> writes explicit occurrences; they kept the ids of the unrotated sessions, so the preview refused the whole rotation)
+  if (Array.isArray(out.occurrences)) out.occurrences = out.occurrences.map(item => isObj(item) ? { ...item, sessionId: retarget(item.sessionId) } : item);
+  if (Array.isArray(out.sharedDecisionEvidence)) for (const item of out.sharedDecisionEvidence) if (isObj(item) && Array.isArray(item.targets)) for (const target of item.targets) if (isObj(target)) target.sessionId = retarget(target.sessionId);
+  // organization: the declared rotation equals what really happens
+  if (isObj(out.organization) && Array.isArray(out.organization.blocks)) for (const orgBlock of out.organization.blocks) {
+    if (!isObj(orgBlock)) continue;
+    const inBlock = report.applied.filter(row => args.blocks.some(bl => bl.blockId === row.blockId && (bl.weeks ?? []).some(w => w >= orgBlock.startWeek && w <= orgBlock.endWeek)));
+    if (!inBlock.length) continue;
+    const has = part => inBlock.some(row => row.part === part);
+    orgBlock.rotation = ('Rotacja ćwiczeń (progres zachowany: Smart RM %1RM względem RM nowego wariantu): ' + inBlock.slice(0, 4).map(row => row.from + ' → ' + row.to).join('; ')).slice(0, 600);
+    orgBlock.exerciseRotation = { anchors: has('anchors') ? 'rotated' : 'kept', accessories: has('accessories') ? 'rotated' : 'kept', reason: orgBlock.rotation };
+    if (has('warmup') || has('stretching') || orgBlock.sectionRotation !== undefined) orgBlock.sectionRotation = { warmup: has('warmup') ? 'rotated' : orgBlock.sectionRotation?.warmup ?? 'kept', stretching: has('stretching') ? 'rotated' : orgBlock.sectionRotation?.stretching ?? 'kept', reason: orgBlock.rotation };
+  }
+  if (toCustomize.size) { const kept = customizeEstimates(out, toCustomize); for (const row of report.applied) if (row.customize && !kept.has(row.cloneId + '|' + row.entryId)) { delete row.customize; row.load = 'Smart RM, szacunek z ' + row.from; } }
+  return { args: out, report };
+}
+/**
+ * 742: only when the user picks it (acceptSuggestions loads:customize; by default everything stays in Smart RM and the user adjusts
+ * the first set): an exercise whose account 1RM is unknown or far too low is written in Customize with kg from the cautious estimate. Every block and the deload keep their own
+ * sets, reps, RIR, rests, modes and drop sets; the kg of each set = estimate × its %1RM, rounded down to the device step.
+ */
+function customizeEstimates(args, wanted) {
+  const done = new Set(), expanded = new Map((expandCycleTemplatesCollect(args).args?.sessions ?? []).map(session => [session.sessionId, session.plan]));
+  for (const [templateId, rows] of wanted) for (const { entryId, value } of rows) {
+    const template = args.sessionTemplates.find(t => t.templateId === templateId), exercise = template?.plan.exercises.find(e => e.entryId === entryId);
+    const blocks = args.blocks.filter(block => (block.templateIds ?? []).includes(templateId));
+    if (!exercise || !blocks.length || exercise.loadType !== 'smart-rm') continue;
+    // a change of the whole block in %1RM or preset cannot be applied to fixed kg: the position stays in Smart RM
+    if (blocks.some(block => (block.changes ?? []).some(change => isObj(change) && change.exercise === undefined && (change.templateId === undefined || change.templateId === templateId) && (change.percent1RM !== undefined || change.preset !== undefined)))) continue;
+    const kgSets = blockId => { const own = expanded.get(templateId + '.' + blockId)?.exercises.find(e => e.entryId === entryId); if (!own) return null; let before = null;
+      return own.sets.map(set => { const percent = effectivePercent1RM(set, own.smartRmPresetName ?? 'Gain Muscle')?.percent1RM; let weight = Number.isFinite(percent) ? floorKg(value * percent / 100) : NaN; if (set.dropSet === true && before !== null && weight >= before) weight = floorKg(before - (before > 10 ? 1 : 0.5)); before = weight; return { ...set, weight }; }); };
+    const plans = blocks.map(block => ({ block, sets: kgSets(block.blockId) }));
+    if (plans.some(({ sets }) => sets && (!sets.length || sets.some(set => set.unit !== 'reps' || !(set.weight >= 1))))) continue;
+    const base = plans.find(row => row.sets)?.sets; if (!base) continue;
+    const manual = ({ percent1RM: _p, percentReason: _r, ...set }) => ({ ...set, weightUnit: 'kg' });
+    exercise.loadType = 'customize-manual'; exercise.staticLoadRequested = true; exercise.sets = base.map(manual);
+    for (const key of ['smartRmPresetName', 'smartRmPresetId', 'trainingGoal', 'percentLoad']) delete exercise[key];
+    for (const { block, sets } of plans) {
+      if (!Array.isArray(block.changes) || !block.changes.length) continue;
+      const mine = change => isObj(change) && change.templateId === templateId && change.exercise === entryId;
+      const removed = block.changes.some(change => mine(change) && change.sets === 0);
+      block.changes = block.changes.filter(change => !mine(change) || removed && change.sets === 0);
+      if (!sets) continue;
+      const where = { templateId, exercise: entryId };
+      block.changes.push({ ...where, technique: 'none' }, { ...where, sets: sets.length });
+      sets.forEach((set, i) => block.changes.push({ ...where, setIndexes: [i + 1], reps: set.reps, ...(Number.isSafeInteger(set.rirTarget) ? { rir: set.rirTarget } : {}), ...(Number.isSafeInteger(set.restSeconds) ? { restSec: set.restSeconds } : {}), resistanceMode: set.mode ?? 1, weight: set.weight, weightUnit: 'kg', ...(set.dropSet === true ? { technique: 'dropSet' } : {}) }));
+    }
+    done.add(templateId + '|' + entryId);
+  }
+  return done;
+}
+const swapKey = row => row.templateId + '|' + row.entryId;
+/** 740: what the user sees and approves: every session with date, position, exercise, side work, every set. Same digest = same plan. */
+export function planTableDigest(args) {
+  const expanded = expandCycleTemplatesCollect(args).args ?? {};
+  const sessions = (expanded.sessions ?? []).map(session => [session.sessionId, (session.plan?.exercises ?? []).map(e => [e.section ?? 'main', e.id ?? null, e.actionLibraryId ?? null, e.title ?? null, e.loadType ?? null, e.unilateralPrescription ?? null, e.sideTransitionSeconds ?? null, e.superset ?? null, e.smartRmPresetName ?? null,
+    (e.sets ?? []).map(set => [set.unit, set.reps ?? null, set.durationSeconds ?? null, set.rirTarget ?? null, set.percent1RM ?? null, set.weight ?? null, set.weightUnit ?? null, set.mode ?? 1, set.restSeconds ?? null, set.dropSet === true, set.side ?? null])]), session.plan?.supersetBlocks ?? null, ...(session.plan?.supersetBlocks?.length ? [[...supersetRestLabels(session.plan)]] : [])]);
+  const dates = (Array.isArray(expanded.occurrences) ? expanded.occurrences : []).map(row => [row.date ?? null, row.sessionId ?? null]).sort((a, b) => String(a).localeCompare(String(b)));
+  return createHash('sha256').update(JSON.stringify({ sessions, dates })).digest('hex');
+}
+/**
+ * 742: the plan of the tables against the payload that will really be sent (after sides, supersets and ramp merging). planTableDigest
+ * compares two copies of the plan input, so a value changed by the serializer (superset rests) was invisible to it.
+ * payloads: sessionId → actionLibraryList. Returns the differences (dose, %1RM, mode, rest); [] = the tables show what is saved.
+ */
+export function payloadDifferences(args, payloads) {
+  const out = [], cells = value => String(value ?? '').split(',').map(cell => cell.trim());
+  for (const session of expandCycleTemplatesCollect(args).args?.sessions ?? []) {
+    const actions = payloads instanceof Map ? payloads.get(session.sessionId) : null;
+    if (!Array.isArray(actions)) continue;
+    const plan = session.plan, inBlock = new Map(), sent = new Map(), shown = new Map();
+    for (const block of plan.supersetBlocks ?? []) { const rests = supersetRests(block, plan.exercises); (block.members ?? []).forEach((member, i, all) => inBlock.set(member.exerciseId, i === all.length - 1 ? rests.recovery : rests.transition)); }
+    for (const action of actions) {
+      const reps = cells(action.setsAndReps), rest = cells(action.breakTime2 ?? action.breakTime), mode = cells(action.sportMode), side = cells(action.leftRight), percent = action.percent1rmStr ? cells(action.percent1rmStr) : [];
+      const list = sent.get(action.groupId + ':' + action.actionLibraryId) ?? sent.set(action.groupId + ':' + action.actionLibraryId, []).get(action.groupId + ':' + action.actionLibraryId);
+      reps.forEach((value, i) => { if (side[i] === '1' && side[i + 1] === '2' && reps.length > i + 1) return; list.push({ work: Number(value), rest: Number(rest[i]), mode: Number(mode[i]), percent: percent.length ? Number(percent[i] ?? percent[0]) : null }); });
+    }
+    for (const e of plan.exercises ?? []) { const list = shown.get(e.id + ':' + e.actionLibraryId) ?? shown.set(e.id + ':' + e.actionLibraryId, []).get(e.id + ':' + e.actionLibraryId);
+      const sets = e.unilateralPrescription === 'explicit-sides' ? (e.sets ?? []).filter(set => set.side === 2) : e.sets ?? [];
+      for (const set of sets) list.push({ title: e.title, ramp: e.section === 'warmup', work: set.unit === 'sec' ? set.durationSeconds : set.reps, rest: inBlock.get(e.entryId) ?? (Number.isSafeInteger(set.restSeconds) ? set.restSeconds : null), mode: set.mode ?? 1, percent: Number.isFinite(set.percent1RM) ? set.percent1RM : null }); }
+    for (const [key, rows] of shown) {
+      let real = sent.get(key) ?? [], plan = rows;
+      // ramp-up sets heavier than 90% of the work load are not written into a merged position: the work sets are compared from the end
+      if (real.length < plan.length && plan.some(row => row.ramp) && real.length >= plan.filter(row => !row.ramp).length) plan = plan.slice(-real.length);
+      if (real.length !== plan.length) { out.push({ sessionId: session.sessionId, exercise: rows[0].title, field: 'sets', shown: plan.length, sent: real.length }); continue; }
+      for (const field of ['work', 'rest', 'mode', 'percent']) { const i = plan.findIndex((row, k) => row[field] !== null && row[field] !== undefined && row[field] !== real[k][field] && !(field === 'percent' && real[k].percent === null)); if (i >= 0) out.push({ sessionId: session.sessionId, exercise: rows[0].title, field, set: i + 1, shown: plan[i][field], sent: real[i][field] }); }
+    }
+  }
+  return out;
+}
+/** Fields the tables need; science texts stay out of the stored preview record. */
+const tableArgs = args => { const { sharedEvidence: _e, sharedDecisionEvidence: _d, cyclePreferenceReviews: _c, preferenceReviews: _p, ...rest } = args; return rest; };
+const ROTATION_TRIALS = 14;
+/**
+ * 740: preview of the rotated plan; when it is refused only the guilty positions go back to their exercise (named in the
+ * error, otherwise found by halving), with the real reason. rotate(reverted) → {args, report}; preview(args) → result.
+ */
+export async function previewRotated({ base, rotate, preview, maxTrials = ROTATION_TRIALS }) {
+  const first = rotate(new Map());
+  const plain = report => ({ args: base, report: { ...report, applied: [], blocks: [], loads: [] } });
+  if (!first.report.applied.length) return { result: await preview(base), ...first, args: base, rejected: [] };
+  const reasonOf = error => String(error?.message ?? error).split('\n[GM Coach 703]')[0].trim().slice(0, 400);
+  let trials = 0, last = null;
+  const attempt = async reverted => { trials++; const candidate = rotate(reverted); const result = await preview(candidate.args); last = { result, ...candidate }; return last; };
+  let error;
+  try { return { ...await attempt(new Map()), rejected: [] }; } catch (caught) { error = caught; }
+  // one unit = one position (its replacements in all blocks)
+  const units = [...new Set(first.report.applied.map(swapKey))].map(key => { const rows = first.report.applied.filter(row => swapKey(row) === key), titles = [...new Set(rows.map(row => row.to))]; return { ...rows[0], titles, to: titles.join(' / ') }; });
+  // the plan itself refused (not the rotation): the error of the plain plan is the real one
+  let baseResult = await preview(base), baseLast = true;
+  const reasons = new Map(), message = reasonOf(error), accepted = new Set();
+  let lastMessage = message;
+  const revertedFor = keep => new Map(units.map(swapKey).filter(key => !keep.has(key)).map(key => [key, reasons.get(key) ?? message]));
+  const named = units.filter(row => row.titles.some(title => title && message.includes(title)) || new RegExp('(?:entryId|exercise)[ =:]*' + row.entryId + '\\b').test(message));
+  if (named.length && named.length < units.length) {
+    for (const row of named) reasons.set(swapKey(row), message);
+    const keep = new Set(units.filter(row => !named.includes(row)).map(swapKey));
+    baseLast = false;
+    try { const done = await attempt(revertedFor(keep)); return { ...done, rejected: named.map(row => ({ ...row, reason: message })) }; } catch (caught) { lastMessage = reasonOf(caught); for (const row of named) reasons.delete(swapKey(row)); }
+  }
+  const search = async list => {
+    if (!list.length) return;
+    if (trials >= maxTrials) { for (const row of list) reasons.set(swapKey(row), message + ' (limit prób podglądu)'); return; }
+    baseLast = false;
+    try { await attempt(revertedFor(new Set([...accepted, ...list.map(swapKey)]))); for (const row of list) accepted.add(swapKey(row)); return; }
+    catch (caught) { lastMessage = reasonOf(caught); if (list.length === 1) { reasons.set(swapKey(list[0]), reasonOf(caught)); return; } }
+    const half = Math.ceil(list.length / 2);
+    await search(list.slice(0, half)); await search(list.slice(half));
+  };
+  const half = Math.ceil(units.length / 2);
+  await search(units.slice(0, half)); await search(units.slice(half));
+  const rejected = units.filter(row => !accepted.has(swapKey(row))).map(row => ({ ...row, reason: reasons.get(swapKey(row)) ?? message }));
+  if (accepted.size && last) return { ...last, rejected };
+  if (!baseLast) baseResult = await preview(base); // the stored preview is the plan that is shown
+  return { result: baseResult, ...plain(first.report), rejected, allRejected: true, message: lastMessage };
+}
+/** 740: one row per position: exercise in every working block and why it fits (what the user reads). */
+export function rotationTable(args, report) {
+  const deloadWeek = args?.deload?.week ?? args?.organization?.deloadPolicy?.week;
+  const blocks = (args?.blocks ?? []).filter(block => !(Array.isArray(block.weeks) && block.weeks.length && block.weeks.every(week => week === deloadWeek))).sort((a, b) => Math.min(...(a.weeks ?? [99])) - Math.min(...(b.weeks ?? [99])));
+  const rows = [];
+  for (const template of baseTemplatesOf(args?.sessionTemplates ?? [])) for (const e of template.plan?.exercises ?? []) {
+    const own = report.applied.filter(row => row.templateId === template.templateId && row.entryId === e.entryId), stay = report.skipped.find(row => row.templateId === template.templateId && row.entryId === e.entryId);
+    if (!own.length && !stay) continue; // ramp-up rows move with their lift
+    const cells = blocks.map((block, k) => k === 0 ? e.title : own.find(row => row.blockId === block.blockId)?.to ?? e.title);
+    const back = own.length && cells.at(-1) === e.title;
+    rows.push([template.templateId, e.section?.[0] ?? 'm', ...cells, own.length ? [...new Set(own.map(row => row.why))].join(' / ') + (back ? '; potem powrót do ćwiczenia z ' + blocks[0].blockId : '') : 'zostaje: ' + stay.reason].join(' | '));
+  }
+  return { columns: ['sesja', 'sekcja', ...blocks.map(block => block.blockId), 'czemu'].join(' | '), rows };
+}
+/** 739: hypertrophy plan without any technique → clickable options (never forced; the user picks, science gate unchanged). */
+export function techniqueProposal(args, goal = '') {
+  if (!/hipertrof|hypertroph|mas[aę]|muscle/i.test(String(goal ?? ''))) return null;
+  const templates = Array.isArray(args?.sessionTemplates) ? args.sessionTemplates : [];
+  const main = templates.flatMap(t => (t?.plan?.exercises ?? []).filter(e => e?.section === 'main'));
+  if (!main.length) return null;
+  const sets = main.flatMap(e => e.sets ?? []);
+  const percents = new Set(main.filter(e => e.loadType === 'smart-rm').flatMap(e => (e.sets ?? []).map(set => set.percent1RM)).filter(Number.isFinite));
+  // 740 (live 1.0.739: Eccentric on the flyes alone switched the whole offer off): supersets/drop sets are the techniques;
+  // a resistance mode, other %1RM levels or Customize only remove their own option.
+  if (templates.some(t => (t?.plan?.supersetBlocks ?? []).length) || sets.some(set => set?.dropSet === true)) return null;
+  const present = new Set([...(percents.size > 1 ? ['technique:smart-rm-percent'] : []), ...(main.some(e => e.loadType === 'customize-manual') ? ['technique:customize'] : []), ...(sets.some(set => Number.isSafeInteger(set?.mode) && set.mode !== 1) ? ['technique:resistance-mode'] : [])]);
+  return { id: 'technique:offer', question: present.size ? 'Plan hipertrofii nie ma superserii ani drop setów. Dodać którąś technikę tam, gdzie pomoże?' : 'Plan hipertrofii nie ma żadnej techniki intensyfikującej. Dodać którąś tam, gdzie pomoże?', options: [
+    { label: 'Superserie (para z tym samym ustawieniem wyciągu)', id: 'technique:superset' }, { label: 'Drop set w ostatniej serii akcesoriów', id: 'technique:dropset' },
+    { label: 'Inny %1RM Smart RM między ćwiczeniami', id: 'technique:smart-rm-percent' }, { label: 'Customize z ciężarem dla głównych bojów', id: 'technique:customize' },
+    { label: 'Tryb oporu (Eccentric/Chain) w wybranych ćwiczeniach', id: 'technique:resistance-mode' }, { label: 'Nie, zostaw bez technik', id: 'technique:none' }].filter(row => !present.has(row.id)) };
+}
+/** 739: split supersets whose members do not share a known physical setup (cable height, accessories, bench angle). */
+export function unpairIncompatibleSupersets(args, setupOfId) {
+  const fixes = [];
+  for (const template of Array.isArray(args?.sessionTemplates) ? args.sessionTemplates : []) {
+    const plan = template?.plan;
+    if (!isObj(plan) || !Array.isArray(plan.supersetBlocks) || !plan.supersetBlocks.length) continue;
+    const byEntry = new Map((plan.exercises ?? []).map(exercise => [exercise.entryId, exercise]));
+    const keep = [];
+    for (const block of plan.supersetBlocks) {
+      const members = (block?.members ?? []).map(member => byEntry.get(member?.exerciseId)).filter(Boolean);
+      let bad = null;
+      for (let i = 0; i < members.length && !bad; i++) for (let j = i + 1; j < members.length && !bad; j++) {
+        const a = members[i], b = members[j];
+        const result = supersetPairCompatibility(setupOfId(a.id), setupOfId(b.id), { matA: a.loadType === 'bodyweight', matB: b.loadType === 'bodyweight' });
+        if (result.status !== 'compatible') bad = { a: a.title, b: b.title, reason: result.reason };
+      }
+      if (!bad) { keep.push(block); continue; }
+      for (const member of members) delete member.superset;
+      fixes.push({ code: 'superset_setup_unpaired', templateId: template.templateId, exercises: [bad.a, bad.b], reason: bad.reason, note: 'Superseria rozbita na serie osobne: ćwiczenia wymagają innego ustawienia (wysokość wyciągu/akcesoria/ławka) albo ustawienie jest nieznane.' });
+    }
+    plan.supersetBlocks = keep;
+    if (!keep.length) delete plan.supersetBlocks;
+  }
+  return fixes;
+}
+/** 737: base templates only (rotation clones carry the same doses and would double weekly counts). */
+function baseTemplatesOf(templates) {
+  const ids = new Set(templates.map(t => t.templateId));
+  return templates.filter(t => { const hit = /^(.*)-r\d+(?:-\d+)?$/.exec(t.templateId ?? ''); return !(hit && ids.has(hit[1])); });
+}
+export function rotationSummary(report, preference = { rotate: true }) {
+  const keptNote = preference.kept?.length ? ' (bez rotacji: ' + preference.kept.join(', ') + (preference.reason ? ' — ' + String(preference.reason).slice(0, 80) : ' — brak uzasadnienia') + ')' : '';
+  if (!preference.rotate) return 'ćwiczenia bez rotacji' + (preference.reason ? ' (powód: ' + String(preference.reason).slice(0, 80) + ')' : ' — brak uzasadnienia');
+  if (!report?.applied?.length && report?.rejected) return 'rotacja odrzucona przez podgląd: plan bez rotacji (zob. exerciseRotation.note)';
+  if (!report?.applied?.length) return (report?.unavailable === 'single_working_block' ? 'jeden blok roboczy: bez rotacji' : 'bez rotacji: brak pasującego wariantu w katalogu') + keptNote;
+  const byBlock = new Map();
+  for (const row of report.applied) byBlock.set(row.blockId, [...(byBlock.get(row.blockId) ?? []), row.from + ' → ' + row.to]);
+  const count = n => n === 1 ? '1 zamiana' : n % 10 >= 2 && n % 10 <= 4 && !(n % 100 >= 12 && n % 100 <= 14) ? n + ' zamiany' : n + ' zamian';
+  const stays = [...new Set((report.skipped ?? []).filter(row => !/^preferencja/.test(row.reason)).map(row => row.exercise))];
+  return 'rotacja ćwiczeń (progres zachowany przez %1RM): ' + [...byBlock].map(([block, list]) => block + ': ' + count(list.length) + ', np. ' + list.slice(0, 3).join('; ')).join('. ') + (stays.length ? '. Bez zmiany: ' + stays.slice(0, 4).join(', ') + (stays.length > 4 ? ' i ' + (stays.length - 4) + ' inne' : '') : '') + keptNote;
+}
+/** 740 (live: the same 24 dates and names four times, 8.7 KB): one list — templates with their dates — and options that point to it. */
+export function calendarConflictOnce(calendar) {
+  const conflicts = Array.isArray(calendar.conflicts) ? calendar.conflicts : [], groups = new Map();
+  for (const row of conflicts) for (const r of row.reservations ?? []) { const key = r.code ?? r.name; if (!groups.has(key)) groups.set(key, { ...(r.code ? { code: r.code } : {}), name: r.name ?? r.code, dates: [] }); if (!groups.get(key).dates.includes(row.date)) groups.get(key).dates.push(row.date); }
+  const dates = conflicts.map(row => row.date).sort();
+  const options = (calendar.options ?? []).map(({ templates: _t, how, ...option }) => ({ ...option, ...(option.id === 'delete_conflicting_templates' ? { templatesIn: 'calendarConflict.templates', how: String(how ?? '').replace(/Szablony i daty, które znikną: .*?\. (?=Usunięcia NIE)/s, '') } : option.id === 'replace_reservations' ? { how: 'Szablony i historia zostają. Za wyraźną zgodą po ocenie: speediance_execute_training_cycle z replace_reservations=[{date, program_code}] dla KAŻDEJ daty z calendarConflict.templates (code × dates) i pozostałych dat starego planu; najpierw zapis nowych szablonów, potem podmiana dzień po dniu. Nie zwalniaj terminów przed zapisem.' } : how ? { how } : {}) }));
+  return { days: conflicts.length, from: dates[0] ?? null, to: dates.at(-1) ?? null, templates: [...groups.values()], firstFreeStartDate: calendar.firstFreeStartDate ?? null, ...(calendar.sameWeekdaysStartDate ? { sameWeekdaysStartDate: calendar.sameWeekdaysStartDate } : {}), options,
+    message: 'Kalendarz ma już rezerwacje w ' + conflicts.length + ' dniach cyklu (' + (dates[0] ?? '?') + ' – ' + (dates.at(-1) ?? '?') + '). Nic nie zapisano. Pokaż szablony z datami i zapytaj klikanymi opcjami.' };
+}
+/**
+ * 742: exercises without a trustworthy 1RM of their own, with cautious kg and what to do in the first set. Speediance computes
+ * the kg of Smart RM from its own 1RM after the save, so the check of the saved template is part of the instruction.
+ */
+/** 744: Smart RM exercises of the plan whose account 1RM a comparable exercise of the same plan contradicts. */
+function lowLoadsInPlan(args, resolve, oneRm) {
+  if (typeof resolve?.rows !== 'function') return [];
+  const byId = new Map(resolve.rows().map(row => [row.actionLibraryId, row])), rows = new Map();
+  for (const t of args?.sessionTemplates ?? []) for (const e of t.plan?.exercises ?? []) {
+    const row = byId.get(e.actionLibraryId); if ((e.section ?? 'main') !== 'main' || !row || rows.has(e.actionLibraryId)) continue;
+    const hit = oneRm({ id: row.id, actionLibraryId: row.actionLibraryId, title: row.title, groupTitle: row.groupTitle });
+    if (hit?.value > 0) rows.set(e.actionLibraryId, { id: e.actionLibraryId, title: e.title, traits: exerciseTraits({ ...row, groupTitle: row.groupTitle ?? e.title }, 'main'), oneRm: hit.value, stated: statedOneRm(hit), smart: e.loadType === 'smart-rm' });
+  }
+  return lowAgainstPlan([...rows.values()]).filter(({ row }) => row.smart).map(({ row, source, estimate }) => ({ actionLibraryId: row.id, exercise: row.title, account: row.oneRm, expected: estimate.value, from: source.title }));
+}
+const estimatedPositions = report => new Map((report?.applied ?? []).filter(row => row.expected > 0).map(row => [row.cloneId + '|' + row.entryId, row.expected]));
+/** Notes per session: replaced exercises that stay in Smart RM without a trustworthy account 1RM. */
+export function sessionLoadNotes(args, report) {
+  const rows = (report?.applied ?? []).filter(row => (row.expected > 0 || row.unknown) && !row.customize), low = report?.lowInPlan ?? [], out = {};
+  if (!rows.length && !low.length) return out;
+  for (const session of expandCycleTemplatesCollect(args).args?.sessions ?? []) {
+    const cloneId = session.sessionId.slice(0, session.sessionId.lastIndexOf('.')), notes = [];
+    for (const row of rows.filter(item => item.cloneId === cloneId)) {
+      const e = session.plan.exercises.find(x => x.entryId === row.entryId), percent = e ? effectivePercent1RM(e.sets?.[0], e.smartRmPresetName ?? 'Gain Muscle')?.percent1RM : null;
+      if (!e || !Number.isFinite(percent)) continue;
+      const kg = value => value > 0 ? floorKg(value * percent / 100) || null : null;
+      notes.push({ actionLibraryId: e.actionLibraryId, exercise: e.title, x: kg(row.account), y: kg(row.expected) });
+    }
+    // 744: also an exercise of the original plan (or a "known" replacement) whose account 1RM another exercise of the plan contradicts
+    for (const row of low) {
+      const e = notes.some(note => note.actionLibraryId === row.actionLibraryId) ? null : session.plan.exercises.find(x => x.actionLibraryId === row.actionLibraryId && (x.section ?? 'main') === 'main' && x.loadType === 'smart-rm'), percent = e ? effectivePercent1RM(e.sets?.[0], e.smartRmPresetName ?? 'Gain Muscle')?.percent1RM : null;
+      if (e && Number.isFinite(percent)) notes.push({ actionLibraryId: e.actionLibraryId, exercise: e.title, x: floorKg(row.account * percent / 100) || null, y: floorKg(row.expected * percent / 100) || null });
+    }
+    if (notes.length) out[session.sessionId] = notes;
+  }
+  return out;
+}
+function newExerciseLoads(args, report, language) {
+  const notes = [], seen = new Set();
+  for (const list of Object.values(sessionLoadNotes(args, report))) for (const note of list) if (!seen.has(note.exercise)) { seen.add(note.exercise); notes.push(note); }
+  const manual = report.applied.filter(row => row.customize).flatMap(row => { const e = args.sessionTemplates.find(t => t.templateId === row.cloneId)?.plan.exercises.find(x => x.entryId === row.entryId); return e ? [e.title + ': Customize ' + e.sets[0].weight + ' kg (szacunek)'] : []; });
+  if (!notes.length && !manual.length) return {};
+  return { firstSetLoads: { ...(notes.length ? { lines: loadNoteLines(notes, language), show: 'OBOWIĄZKOWO pokaż te uwagi użytkownikowi (krótko, w jego języku) razem z planem.', ...(notes.some(note => note.y) ? { option: { id: 'loads:customize', label: 'Wpisz te kg na stałe (Customize) zamiast Smart RM', default: false } } : {}) } : {}), ...(manual.length ? { customize: [...new Set(manual)], customizeNote: 'Customize wybrał użytkownik; po pierwszym treningu można wrócić do Smart RM.' } : {}) } };
+}
+/** 740: how the new exercises are loaded — said once, in plain words. */
+function rotationLoads(report) {
+  const unique = list => [...new Set(list)], names = list => list.slice(0, 5).join(', ') + (list.length > 5 ? ' i ' + (list.length - 5) + ' inne' : '');
+  const known = unique(report.loads.filter(row => row.known).map(row => row.exercise + ' ~1RM ' + row.oneRepMax + ' kg' + (row.estimate ? ' (szacunek)' : ''))), unknown = unique(report.loads.filter(row => !row.known).map(row => row.exercise));
+  const ramps = unique(report.applied.map(row => row.ramp).filter(Boolean));
+  return [known.length ? 'Znane 1RM: ' + names(known) : null, unknown.length ? 'Bez znanego 1RM (Smart RM, kg dobierze maszyna; ten sam %1RM i RIR): ' + names(unknown) : null, ramps.length ? 'Serie wstępne: ' + ramps.join('; ') : null].filter(Boolean).join('. ');
+}
 function sessionsPerWeekOf(args, templates) {
   const blocks = (Array.isArray(args?.blocks) ? args.blocks : []).filter(block => Array.isArray(block?.templateIds) && block.templateIds.length);
   const deloadWeek = args?.deload?.week ?? args?.organization?.deloadPolicy?.week;
@@ -2354,8 +2981,29 @@ function sessionsPerWeekOf(args, templates) {
 function newestFirstPlans(rows) {
   return [...rows].map((row, index) => ({ row, index })).sort((a, b) => (Number.isSafeInteger(a.row?.rank) ? a.row.rank : Infinity) - (Number.isSafeInteger(b.row?.rank) ? b.row.rank : Infinity) || a.index - b.index).map(item => item.row);
 }
+/** 740: a long text is cut at a word with "…", never in the middle ("priorytet: górna część ;"). */
+function clipWords(value, max) {
+  const full = String(value ?? '').replace(/\s+/g, ' ').trim();
+  if (full.length <= max) return full;
+  const cut = full.slice(0, max - 1);
+  return cut.slice(0, Math.max(cut.lastIndexOf(' '), Math.floor(max / 2))).replace(/[\s,;:.-]+$/, '') + '…';
+}
+/** 742 (the user had to ask for it): more weight on one part never removes the others. Sets of one session round of every template; a short question, never a block. */
+export function balanceQuestion(args) {
+  const n = { vertical: 0, horizontal: 0, upper: 0, rest: 0 };
+  for (const t of baseTemplatesOf(args?.sessionTemplates ?? [])) for (const e of t.plan?.exercises ?? []) {
+    if ((e.section ?? 'main') !== 'main') continue;
+    const { pattern, muscle } = movementPattern(e.title), sets = (e.sets ?? []).filter(set => set.dropSet !== true).length;
+    if (pattern === 'vertical_pull') n.vertical += sets; if (pattern === 'horizontal_pull') n.horizontal += sets;
+    if (muscle === 'chest') n[/incline|low[- ]to[- ]high/i.test(e.title) ? 'upper' : 'rest'] += sets;
+  }
+  const out = [], pull = n.vertical + n.horizontal;
+  if (pull >= 8 && Math.min(n.vertical, n.horizontal) < pull * 0.25) out.push('+2–3 serie ' + (n.vertical < n.horizontal ? 'ściągania z góry' : 'wiosłowania') + ' (pion ' + n.vertical + '/poziom ' + n.horizontal + ')?');
+  if (n.upper + n.rest >= 8 && Math.min(n.upper, n.rest) < 2) out.push('+2–3 serie na ' + (n.rest < n.upper ? 'środek/dół' : 'górę') + ' klatki?');
+  return out.length ? out.join(' ') : null;
+}
 export function planTypeSummary(args, context = {}) {
-  const templates = Array.isArray(args?.sessionTemplates) ? args.sessionTemplates : [];
+  const templates = baseTemplatesOf(Array.isArray(args?.sessionTemplates) ? args.sessionTemplates : []);
   const work = templates.flatMap(t => (t.plan?.exercises ?? []).filter(e => e.section === 'main').flatMap(e => (e.sets ?? []).filter(set => set.dropSet !== true)));
   if (!work.length) return null;
   const reps = work.filter(set => set.unit !== 'sec' && Number.isFinite(set.reps)).map(set => set.reps);
@@ -2370,10 +3018,10 @@ export function planTypeSummary(args, context = {}) {
     pct.length ? '%1RM ' + range([Math.min(...pct), Math.max(...pct)]) : null, rir.length ? 'RIR ' + range([Math.min(...rir), Math.max(...rir)]) : null,
     work.length + ' serii rob./tydz.', 'sesje/tydz.: ' + sessionsPerWeekOf(args, templates), blocks ? 'bloki: ' + blocks + (args.totalWeeks ? '/' + args.totalWeeks + ' tyg.' : '') : null, Number.isSafeInteger(deloadWeek) ? 'deload tydz. ' + deloadWeek : 'bez deloadu'].filter(Boolean).join('; ');
   const goal = goalClass(context.goal), profileGoal = goalClass(context.profileGoal);
-  const why = [context.goal ? 'cel: ' + String(context.goal).slice(0, 60) : null, profileGoal && profileGoal !== goal ? 'w profilu: ' + PLAN_TYPE_NAMES[profileGoal] : null,
+  const why = [context.goal ? 'cel: ' + clipWords(context.goal, 160) : null, profileGoal && profileGoal !== goal ? 'w profilu: ' + PLAN_TYPE_NAMES[profileGoal] : null,
     context.previousPlans?.length ? 'kontynuacja poprzedniego planu (' + [...new Set(newestFirstPlans(context.previousPlans).map(row => row.name ?? row.code).filter(Boolean))].slice(0, 2).join(', ') + ')' : null,
-    context.experienceLevel ? 'staż: ' + String(context.experienceLevel).slice(0, 30) : null, Number.isSafeInteger(context.maxSessionMinutes) ? 'limit ' + context.maxSessionMinutes + ' min/sesję' : null].filter(Boolean).join('; ');
-  return { type: PLAN_TYPE_NAMES[type], how, why: why || 'brak celu i profilu: typ wynika z samych dawek planu', ...(goal && goal !== type ? { mismatch: 'dawki planu (' + PLAN_TYPE_NAMES[type] + ') ≠ cel (' + PLAN_TYPE_NAMES[goal] + ')' } : {}) };
+    context.experienceLevel ? 'staż: ' + clipWords(context.experienceLevel, 40) : null, Number.isSafeInteger(context.maxSessionMinutes) ? 'limit ' + context.maxSessionMinutes + ' min/sesję' : null].filter(Boolean).join('; ');
+  return { type: PLAN_TYPE_NAMES[type], how, why: why || 'brak celu i profilu: typ wynika z samych dawek planu', ...(typeof context.rotation === 'string' ? { rotation: context.rotation } : {}), ...(goal && goal !== type ? { mismatch: 'dawki planu (' + PLAN_TYPE_NAMES[type] + ') ≠ cel (' + PLAN_TYPE_NAMES[goal] + ')' } : {}) };
 }
 
 /**
@@ -2424,7 +3072,7 @@ export function warmupDecision(autoFixes = [], args = null) {
   const added = autoFixes.filter(fix => fix.code === 'sections_added');
   const graded = autoFixes.filter(fix => fix.code === 'warmup_ramp_graded');
   // 733: default ramp (table 731) — grouped or per template; no 1RM → named.
-  const rampAdded = autoFixes.filter(fix => fix.code === 'warmup_ramp_added').flatMap(fix => fix.steps ?? [`${fix.templateId} ${fix.title}: ${fix.to}`]);
+  const rampAdded = autoFixes.filter(fix => fix.code === 'warmup_ramp_added').flatMap(fix => fix.steps ?? [`${fix.templateId} ${fix.title}: ${fix.to}${fix.estimate ? ' (z szacowanego 1RM)' : ''}`]);
   const rampNo1rm = autoFixes.filter(fix => fix.code === 'warmup_ramp_needs_1rm').flatMap(fix => fix.steps ?? [`${fix.templateId} ${fix.title}`]);
   const omitted = (args?.sessionTemplates ?? []).filter(t => t.plan?.warmup?.status === 'omitted_user_preference').length;
   const parts = [added.length ? 'rozgrzewka/rozciąganie dodane domyślnie w ' + added.length + ' sesjach (' + [...new Set(added.flatMap(fix => [fix.warmup, fix.stretching]).filter(Boolean).map(s => String(s).replace(/^\d+ z /, '')))].join(', ') + ')' : null,
@@ -2444,7 +3092,8 @@ export async function addMissingSections(input, deps = {}) {
   const previous = programs.map(program => ({ code: program?.code ?? null, name: typeof program?.name === 'string' ? program.name.slice(0, 80) : null, rank: Number.isSafeInteger(program?.rank) ? program.rank : null, ...previousSectionItems(program, resolve) }));
   // 709: a deload program of the same exercises (name or clearly less main work than its working twin) is never the source.
   for (const program of previous) program.deload = program.deloadName || previous.some(other => other !== program && !other.deloadName && other.main.size === program.main.size && [...program.main].every(id => other.main.has(id)) && (other.mainSets > program.mainSets || other.mainVolume > program.mainVolume * 1.15));
-  const recovery = Array.isArray(resolve.recoveryRows) ? resolve.recoveryRows : [];
+  // 739: default warm-up/stretching never picks a read-gated (Pilates Loops, API 98) position.
+  const recovery = (Array.isArray(resolve.recoveryRows) ? resolve.recoveryRows : []).filter(row => !isReadGatedRow(row)).filter(row => catalogUnit(row) !== 'reps'); // 744: the defaults are timed
   // 720 (live 1.0.717: the same 2+2 catalog rows in every session, arm circles before squats, "Abdominal Muscles Stretch" twice):
   // catalog defaults are chosen for the movement pattern of the day (lower / upper) and de-duplicated by title, not only by id.
   const LOWER_RECOVERY = /hip|leg|hamstring|glute|squat|ankle|quad|calf|lunge|knee|adductor|piriformis/i, UPPER_RECOVERY = /shoulder|thoracic|arm|chest|pec|\blat\b|wrist|scapul|neck|upper back|t-spine/i;
@@ -2679,7 +3328,7 @@ export function holidayMoveVariants(conflicts, occurrences, startDate) {
   });
 }
 /** 717: accepted move:<sessionId>:<date> keys → occurrences with the moved dates (same cycle week, holiday occurrence of that session). */
-export function applyHolidayMoves(args, accepted = []) {
+export function applyHolidayMoves(args, accepted = [], { preferredWeekdays = null } = {}) {
   const moves = (Array.isArray(accepted) ? accepted : []).map(id => typeof id === 'string' ? /^move:([A-Za-z0-9._-]+):(\d{4}-\d{2}-\d{2})$/.exec(id) : null).filter(Boolean);
   const skips = (Array.isArray(accepted) ? accepted : []).map(id => typeof id === 'string' ? /^skip:([A-Za-z0-9._-]+):(\d{4}-\d{2}-\d{2})$/.exec(id) : null).filter(Boolean);
   if (!(moves.length || skips.length) || !args) return { args, applied: [], notApplied: [] };
@@ -2687,13 +3336,13 @@ export function applyHolidayMoves(args, accepted = []) {
   if (expanded.issues?.length || !Array.isArray(expanded.args?.occurrences)) return { args, applied: [], notApplied: [...moves, ...skips].map(m => ({ code: 'suggestion_not_applied', suggestion: m[0], reason: 'harmonogram niedostępny' })) };
   const occurrences = expanded.args.occurrences.map(row => ({ occurrenceId: row.occurrenceId, date: row.date, sessionId: row.sessionId }));
   const conflicts = holidayConflicts(occurrences);
-  const applied = [], notApplied = [];
+  const applied = [], notApplied = [], movedRows = [];
   for (const [id, sessionId, date] of moves) {
     const variants = holidayMoveVariants(conflicts, occurrences, args.startDate);
     const hit = variants.find(row => row.sessionId === sessionId && row.variants.some(v => v.key === id));
     const occurrence = hit && occurrences.find(row => row.sessionId === sessionId && row.date === hit.date.slice(0, 10));
     if (!occurrence) { notApplied.push({ code: 'suggestion_not_applied', suggestion: id, reason: 'data zajęta, święto albo inny tydzień cyklu' }); continue; }
-    occurrence.date = date; applied.push(id);
+    movedRows.push({ sessionId, from: occurrence.date, to: date }); occurrence.date = date; applied.push(id);
   }
   // 721: skip:<sessionId>:<date> — the holiday occurrence is cut from the schedule (not moved). The week's lower session
   // count is recorded as an explicit user-authorized organization.scheduleExceptions (frequency) entry, so
@@ -2716,9 +3365,33 @@ export function applyHolidayMoves(args, accepted = []) {
     const entries = weeks.map(week => ({ weeks: [week], dimensions: ['frequency'], reason: 'Sesja pominięta w święto na życzenie użytkownika: ' + skipped.filter(row => row.week === week).map(row => `${row.date} ${row.holiday ?? 'święto'} ${row.sessionId}`).join(', '), userAuthorized: true }));
     if (entries.length) outArgs = { ...outArgs, organization: { ...(args.organization ?? {}), scheduleExceptions: [...existing, ...entries] } };
   }
+  // 744 (live 1.0.742: an accepted move ended in cycle_intake_conflict): the accepted day is the user's own exception for that week.
+  // Only the moved session is covered: when another session of the week is on a day outside the profile, the guard still asks.
+  if (movedRows.length) {
+    const names = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'], dayOf = date => names[new Date(date + 'T00:00:00Z').getUTCDay()], weekOf = date => Math.floor((Date.parse(date + 'T00:00:00Z') - Date.parse(args.startDate + 'T00:00:00Z')) / (7 * 86400000)) + 1;
+    const preferred = Array.isArray(preferredWeekdays) && preferredWeekdays.length ? new Set(preferredWeekdays) : null, off = date => !preferred || !preferred.has(dayOf(date));
+    const existing = Array.isArray(outArgs.organization?.scheduleExceptions) ? outArgs.organization.scheduleExceptions : [], covered = new Set(existing.filter(e => Array.isArray(e?.dimensions) && e.dimensions.includes('weekdays')).flatMap(e => e.weeks ?? []));
+    const entries = [];
+    for (const week of new Set(movedRows.map(row => weekOf(row.to)))) {
+      const own = movedRows.filter(row => weekOf(row.to) === week && off(row.to));
+      if (!own.length || covered.has(week) || (preferred && occurrences.some(row => weekOf(row.date) === week && off(row.date) && !own.some(move => move.sessionId === row.sessionId && move.to === row.date)))) continue;
+      entries.push({ weeks: [week], dimensions: ['weekdays'], reason: 'Sesja przeniesiona na życzenie użytkownika: ' + own.map(row => row.sessionId + ' ' + row.from + ' → ' + row.to).join(', '), userAuthorized: true });
+    }
+    if (entries.length) outArgs = { ...outArgs, organization: { ...(outArgs.organization ?? {}), scheduleExceptions: [...existing, ...entries] } };
+  }
   return { args: outArgs, applied, notApplied, skipped };
 }
 const lastCalls = new WeakMap();
+// 740: which plan the last preview of a draft really got (stores without annotate(); the server keeps it in the draft file).
+const previewRecords = new WeakMap();
+/** Server-side note of a draft; in the draft file when the store can, otherwise for this store object only. */
+async function noteDraft(store, ref, key, value) {
+  if (!store || typeof store !== 'object') return;
+  if (typeof store.annotate === 'function') { try { if (await store.annotate(ref, key, value) === true) return; } catch { /* memory note below */ } }
+  if (!previewRecords.has(store)) previewRecords.set(store, new Map());
+  const map = previewRecords.get(store); map.set(ref + '|' + key, clone(value)); while (map.size > 64) map.delete(map.keys().next().value);
+}
+const tablesMismatch = (cycleDraftRef, cyclePreviewId, differences = null) => ({ ...(differences ? { payloadDifferences: differences.slice(0, 20) } : {}), tool: 'gm_coach_build_cycle', status: 'tables_mismatch', cycleDraftRef, cyclePreviewId, code: 'tables_preview_mismatch', message: 'Tabele nie zgadzają się z planem w podglądzie do zapisu, więc ich nie pokazano.', nextAction: differences ? 'Nie pytaj o zgodę na zapis. Do Speediance poszłyby inne wartości niż w tabelach (payloadDifferences: shown → sent). Wpisz w szkicu wartości, które mają obowiązywać (blocks[].changes albo templates po entryId), i zrób nowy podgląd; gdy różnica wraca, powiedz o niej użytkownikowi.' : 'Nie pytaj o zgodę na zapis. Zrób nowy podgląd (gm_coach_build_cycle z cycleDraftRef, bez fullTables), a potem pobierz tabele jeszcze raz.', scientificApproval: false, writeReady: false });
 // 717: a session over maxSessionMinutes with an accepted prog:* — isolation rests −15 s, then 60 s, then only time-free levers, then no prog.
 const PROG_MODE_NEXT = { full: 'trim', trim: 'trim2', trim2: 'cheap', cheap: 'skip' };
 /**
@@ -2738,6 +3411,8 @@ export async function runBuildCycle(rawInput, deps = {}) {
   }
   return result;
 }
+/** 744: titles instead of the ids of removed exercises */
+const namedNotes = (notes, resolve) => notes.map(note => ({ ...note, removed: note.removed.map(row => { let hit = null; try { hit = resolve?.(row.exercise); } catch { hit = null; } return { ...row, exercise: hit?.groupTitle ?? hit?.title ?? row.exercise }; }) }));
 async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null) {
   // Prefetch: start catalog + science library while the interview is still running; nothing is compiled or approved.
   if (isObj(rawInput) && rawInput.prefetch === true) {
@@ -2746,20 +3421,25 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
     return bounded({ tool: 'gm_coach_build_cycle', status: 'prefetched', prefetchRef: draft?.cycleDraftRef ?? null, libraryDigest: library?.digest, librarySources: library ? librarySourcesFor(library.sources.flatMap(source => source.categories), library) : [],
       nextAction: 'Dokończ wywiad; potem gm_coach_build_cycle z pełnym zwartym planem (cycleDraftRef=prefetchRef scala cel/profil). Katalog konta jest już w pamięci podręcznej.', scientificApproval: false, writeReady: false });
   }
-  let input = rawInput, previous = null;
+  let input = rawInput, previous = null; const mergeNotes = [];
   const continuation = isObj(rawInput) && typeof rawInput.cycleDraftRef === 'string' && !!deps.draftStore;
   if (continuation) {
     const base = await deps.draftStore.peek(rawInput.cycleDraftRef);
     const { _buildMeta, ...stored } = base ?? {};
     previous = isObj(_buildMeta) ? _buildMeta : null;
-    const { verbose: _v, fullTables: _t, ...patch } = rawInput.patch ? { ...rawInput.patch } : rawInput;
-    try { input = normalizeResistanceModeNames(applySuggestionRejections(mergeBuildPatch(stored, patch))); }
+    // 740 (live 1.0.739: oneRepMaxes and exerciseRotation given NEXT TO patch were silently ignored): both are merged, patch wins.
+    const { verbose: _v, fullTables: _t, refreshSources: _r, patch: inner, ...outer } = rawInput;
+    const patch = isObj(inner) ? { ...outer, ...inner } : outer;
+    try { input = normalizeResistanceModeNames(applySuggestionRejections(mergeBuildPatch(stored, patch, mergeNotes))); }
     catch (error) {
       if (!(error instanceof BuildPatchError)) throw error;
       return bounded({ tool: 'gm_coach_build_cycle', status: 'needs_fixes', cycleDraftRef: rawInput.cycleDraftRef, issueCount: 1, issues: [{ code: error.code, ...error.details, hint: error.message }], nextAction: error.message, scientificApproval: false, writeReady: false });
     }
-  } else if (isObj(rawInput)) { const { verbose: _v, fullTables: _t, ...rest } = rawInput; input = normalizeResistanceModeNames(applySuggestionRejections(rest)); }
+  } else if (isObj(rawInput)) { const { verbose: _v, fullTables: _t, refreshSources: _r, ...rest } = rawInput; input = normalizeResistanceModeNames(applySuggestionRejections(rest)); }
   const verbose = isObj(rawInput) && rawInput.verbose === true;
+  // 742: the previous plan, account 1RM and variants this draft was built from (read again only on refreshSources:true)
+  const basis = createBuildBasis({ stored: previous?.basis ?? (continuation ? previewRecords.get(deps.draftStore)?.get(rawInput.cycleDraftRef + '|basis') ?? null : null), refresh: rawInput?.refreshSources === true });
+  deps = basis.wrap(deps);
   let recoveryValue = null;
   if (typeof deps.recoveryBinding === 'function') { try { recoveryValue = await deps.recoveryBinding(input?.profile); } catch { recoveryValue = null; } }
   // 714: stored training profile (already consented for planning): a duration ladder for timed work ("30→40→45 s") and
@@ -2770,10 +3450,14 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
   const timedStep = timedStepFrom(profileData, input?.goal ?? '');
   let observedOneRepMaxes = null;
   if (typeof deps.observedOneRepMaxes === 'function') { try { observedOneRepMaxes = await deps.observedOneRepMaxes(input?.profile); } catch { observedOneRepMaxes = null; } }
-  const oneRepMaxLayersList = oneRepMaxLayers({ input, profileData, observed: observedOneRepMaxes });
+  // 742: kg of the finished cycle still on the account = last estimate (a corrected plan keeps the loads of the first one)
+  let savedCycle = [];
+  if (typeof deps.savedCycleOneRepMaxes === 'function') { try { savedCycle = await deps.savedCycleOneRepMaxes(input?.profile) ?? []; } catch { savedCycle = []; } }
+  let oneRepMaxLayersList = oneRepMaxLayers({ input, profileData, observed: observedOneRepMaxes, savedCycle });
   const oneRepMaxes = exercise => oneRepMaxOf({ oneRepMaxLayers: oneRepMaxLayersList }, exercise)?.value;
   // 712: accepted add_set proposals remember their base set count in the draft (idempotent after a templates resend).
-  const compileCtx = { ...deps, oneRepMaxLayers: oneRepMaxLayersList, verbose, timedStep, ...(timedLadder ? { timedLadder } : {}), ...(typeof recoveryValue === 'string' ? { recoveryValue } : {}), appliedBase: isObj(previous?.appliedSuggestions) ? previous.appliedSuggestions : {}, appliedOut: {} };
+  const preferredWeekdays = (profileData?.preferredWeekdaysStatus ?? 'specific') === 'specific' ? profileData?.preferredWeekdays : null;
+  const compileCtx = { ...deps, ...(Array.isArray(preferredWeekdays) ? { preferredWeekdays } : {}), unitExclusions: rotationExclusions(profileData, input?.intakeAnswers), oneRepMaxLayers: oneRepMaxLayersList, verbose, timedStep, ...(timedLadder ? { timedLadder } : {}), ...(typeof recoveryValue === 'string' ? { recoveryValue } : {}), appliedBase: isObj(previous?.appliedSuggestions) ? previous.appliedSuggestions : {}, appliedOut: {} };
   // 719: an accepted goal:<preset> replaces the plan goal (never the stored profile); explicit section opt-out only.
   const goalKey = (Array.isArray(input?.acceptSuggestions) ? input.acceptSuggestions : []).map(id => /^goal:([a-z]+)$/.exec(String(id))?.[1]).filter(key => GOAL_PRESETS[key]).at(-1);
   const goalFix = goalKey && input.goal !== GOAL_PRESETS[goalKey] ? { code: 'suggestion_accepted', suggestion: 'goal:' + goalKey, from: input.goal ?? null, to: GOAL_PRESETS[goalKey] } : null;
@@ -2782,7 +3466,10 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
   const sectioned = await addMissingSections(input, deps);
   input = sectioned.input;
   if (goalFix) sectioned.autoFixes.push(goalFix);
+  sectioned.autoFixes.push(...namedNotes(mergeNotes, deps.resolveExercise)); // 744
   // 711: previous working plan per template — %1RM equal to it gets the continuation reason (percent_reason_filled).
+  // 740: the previous plan is the last 1RM source (estimate), after the four existing ones.
+  if (sectioned.sectionBaselines?.length) { oneRepMaxLayersList = oneRepMaxLayers({ input, profileData, observed: observedOneRepMaxes, previousMain: sectioned.sectionBaselines, savedCycle }); compileCtx.oneRepMaxLayers = oneRepMaxLayersList; }
   if (sectioned.sectionBaselines?.length) compileCtx.previousMain = new Map(sectioned.sectionBaselines.map(row => [row.templateId, row]));
   if (sectioned.previousIds?.size) compileCtx.previousIds = sectioned.previousIds;
   // 711: sources given only by PMID (+ assessment) get title/publicationDate/url/researchBatchIds copied from fresh batches.
@@ -2792,7 +3479,7 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
     const filled = fillSourceMetadata(input.sharedEvidence, batches);
     if (filled.ids.length) { input = { ...input, sharedEvidence: filled.sources }; sectioned.autoFixes.push({ code: 'source_metadata_filled', ids: filled.ids, fields: filled.fields }); }
   }
-  holder.key = createHash('sha256').update(JSON.stringify({ input, verbose, fullTables: isObj(rawInput) && rawInput.fullTables === true })).digest('hex');
+  holder.key = createHash('sha256').update(JSON.stringify({ input, verbose, fullTables: isObj(rawInput) && rawInput.fullTables === true, ...(rawInput?.refreshSources === true ? { refreshSources: Date.now() } : {}) })).digest('hex');
   const last = continuation && cache ? cache.get(rawInput.cycleDraftRef) : null;
   if (last && last.key === holder.key && (!last.expiresAt || Date.parse(last.expiresAt) > Date.now())) {
     return { tool: 'gm_coach_build_cycle', status: last.status, unchanged: true, cycleDraftRef: rawInput.cycleDraftRef, ...(last.cyclePreviewId ? { cyclePreviewId: last.cyclePreviewId, expiresAt: last.expiresAt } : {}),
@@ -2835,6 +3522,13 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
     const ids = new Set();
     for (const holderOf of [...(compiled.args.sessionTemplates ?? []), ...(compiled.args.sessions ?? [])]) for (const exercise of holderOf?.plan?.exercises ?? []) if (Number.isSafeInteger(exercise?.id) && !lookup?.has(exercise.id)) ids.add(exercise.id);
     if (lookup && ids.size) { try { const found = await deps.unilateralLookup([...ids], input?.profile); if (found instanceof Map) for (const [id, row] of found) { const flag = typeof row === 'boolean' ? row : row?.isUnilateral; if (typeof flag === 'boolean') lookup.set(id, flag); if (row && typeof row === 'object' && row.setup) setupMap.set(id, row.setup); } } catch { /* unknown flags: title rule only */ } }
+  }
+  // 739 (live on 1.0.736: supersets needing a cable height change): 736 compared only the declared setupKey labels.
+  // Since 738 the preview checks the physical setup (assertSupersetSetupCompatibility) and rejects the whole plan; here the
+  // build splits such pairs into separate sets before the preview (same physical rule), with an autoFix note.
+  if (compiled.args && setupMap.size && typeof unpairIncompatibleSupersets === 'function') {
+    const unpaired = unpairIncompatibleSupersets(compiled.args, id => setupMap.get(id) ?? null);
+    if (unpaired.length) compiled.autoFixes = [...(compiled.autoFixes ?? []), ...unpaired];
   }
   // 726: an accepted superset pair is the user's confirmation of that setup: remembered per profile (catalog variant ids).
   if (compiled.args && supersetMoves.applied.length && typeof deps.keepSupersetPairs === 'function') {
@@ -2893,7 +3587,7 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
     if (group.length < 2) continue;
     const at = compiled.autoFixes.indexOf(group[0]);
     compiled.autoFixes = compiled.autoFixes.filter(fix => fix.code !== code);
-    compiled.autoFixes.splice(at, 0, { code, templates: group.length, steps: group.slice(0, 6).map(fix => `${fix.templateId} ${fix.title}${fix.to ? ': ' + fix.to : ''}`), note: group[0].note });
+    compiled.autoFixes.splice(at, 0, { code, templates: group.length, steps: group.slice(0, 6).map(fix => `${fix.templateId} ${fix.title}${fix.to ? ': ' + fix.to : ''}${fix.estimate ? ' (z szacowanego 1RM)' : ''}`), note: group[0].note });
   }
   if (rampFixes.length > 1) { const at = compiled.autoFixes.indexOf(rampFixes[0]); compiled.autoFixes = compiled.autoFixes.filter(fix => fix.code !== 'warmup_ramp_graded'); compiled.autoFixes.splice(at, 0, { code: 'warmup_ramp_graded', exercises: rampFixes.length, steps: rampFixes.slice(0, 4).map(fix => `${fix.templateId} ${fix.title}: ${fix.from} → ${fix.to}`), note: 'Serie wstępne z poprzedniego planu/serwera (1 krok) → 2–3 kroki ~40/60/80% kg roboczego; jawną rozgrzewkę podaj w rows.' }); }
   // 714: one grouped autoFix for server-filled RIR (ramp-up/stretching rep sets RIR 4, drop rows the RIR of their work set).
@@ -2909,8 +3603,47 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
   }
   const rirFixes = compiled.autoFixes.filter(fix => fix.code === 'rir_default_filled');
   if (rirFixes.length > 1) { const at = compiled.autoFixes.indexOf(rirFixes[0]); compiled.autoFixes = compiled.autoFixes.filter(fix => fix.code !== 'rir_default_filled'); compiled.autoFixes.splice(at, 0, { code: 'rir_default_filled', exercises: rirFixes.length, warmupSets: rirFixes.reduce((sum, fix) => sum + (fix.warmupSets ?? 0), 0), warmupRir: 4, dropSets: rirFixes.reduce((sum, fix) => sum + (fix.dropSets ?? 0), 0), titles: [...new Set(rirFixes.map(fix => fix.title))].slice(0, 8), note: 'Serie wstępne i rozciąganie na powtórzenia: RIR 4; drop set: RIR poprzedniej serii roboczej. Inną wartość podaj jawnie (rir).' }); }
+  // 740 (live 1.0.739: fullTables showed the plan WITHOUT rotation while cyclePreviewId held the rotated one): one rotation
+  // function for tables and preview; after a preview the tables come from exactly the previewed plan (digest checked).
+  const rotationPref = rotationPreference(input), planGoal = input?.goal ?? deps.primaryGoal ?? '';
+  const rotationOptions = { resolveExercise: deps.resolveExercise, preference: rotationPref, exclusions: rotationExclusions(profileData, input?.intakeAnswers), oneRepMaxOf: row => oneRepMaxOf({ oneRepMaxLayers: oneRepMaxLayersList }, row), goal: planGoal, customizeLoads: Array.isArray(input?.acceptSuggestions) && input.acceptSuggestions.includes('loads:customize'),
+    preferredIds: new Set([...(deps.preferredActionIds instanceof Set ? deps.preferredActionIds : []), ...(sectioned.previousIds ?? [])]) };
+  // 742: what the choice of replacements depends on; the same key = the replacements of the last preview stay
+  const pinKey = compiled.args ? createHash('sha256').update(JSON.stringify([rotationPref.parts, rotationOptions.exclusions.map(rule => rule.id), planGoal, oneRepMaxLayersList.slice(0, 3), (compiled.args.sessionTemplates ?? []).map(t => [t.templateId, (t.plan?.exercises ?? []).map(e => [e.entryId, e.actionLibraryId, e.section, e.loadType]), t.plan?.supersetBlocks ?? null]), (compiled.args.blocks ?? []).map(b => [b.blockId, b.weeks, b.templateIds ?? null])])).digest('hex') : null;
+  const keptPins = basis.pins?.key === pinKey ? basis.pins : null;
+  // 744: the same flags for the preview and for the full tables of the stored preview (the minutes differed by 1–2)
+  const fillSides = (args, stored = []) => {
+    const lookup = currentUnilateralLookup(); if (!lookup) return;
+    for (const [id, flag] of Array.isArray(stored) ? stored : []) lookup.set(id, flag);
+    const rows = typeof deps.resolveExercise?.rows === 'function' ? new Map(deps.resolveExercise.rows().map(row => [row.id, row.unilateral])) : new Map();
+    for (const t of args.sessionTemplates ?? []) for (const e of t.plan?.exercises ?? []) if (!lookup.has(e.id) && typeof rows.get(e.id) === 'boolean') lookup.set(e.id, rows.get(e.id));
+  };
+  const rotate = asked => {
+    const reverted = new Map([...(keptPins?.reverted ?? []), ...asked]);
+    const out = applyAccessoryRotation(compiled.args, { ...rotationOptions, reverted, pins: keptPins ? new Map(keptPins.rows.map(row => [row.slot, row])) : null });
+    // the minutes of the tables need the one-/two-sided flag of every new exercise
+    if (out.report.applied.length) fillSides(out.args);
+    return out;
+  };
   if (isObj(rawInput) && rawInput.fullTables === true && compiled.args && !compiled.issues.some(issue => /^(build_|exercise_|cycle_)/.test(issue.code))) {
-    return bounded({ tool: 'gm_coach_build_cycle', status: 'tables', ...(continuation ? { cycleDraftRef: rawInput.cycleDraftRef } : {}), previewTables: fullTablesOf(compactPreviewTables(compiled.args, { verbose: true, previousMain: sectioned.sectionBaselines, oneRepMaxes })), note: 'Pełne tabele wszystkich sesji szkicu (bez nowego podglądu i zmian). Wklej je użytkownikowi w całości jako tabele Markdown (każda sesja, każdy wiersz) przed pytaniem o zgodę. Wiersz: sekcja|ćwiczenie|serie×dawka (*=serie różne)|RIR %1RM|przerwa|tryb[|kg: =X poprz. plan, ~X szacunek, Smart RM = maszyna]; "=" = wiersz rozgrzewki/rozciągania jak w poprzedniej sesji szablonu; dawka na stronę. min = szacowany czas wg wzoru Speediance (jak w aplikacji: 2,7 s/powt. + przerwa i 10 s na serię, 10 s na ćwiczenie, jednostronne ×2 strony).', scientificApproval: false, writeReady: false }, BUILD_VERBOSE_MAX_BYTES);
+    const changedNow = Object.keys(rawInput).some(key => !['cycleDraftRef', 'fullTables', 'verbose', 'profile'].includes(key));
+    const record = continuation && !changedNow ? previous?.preview ?? previewRecords.get(deps.draftStore)?.get(rawInput.cycleDraftRef + '|preview') ?? null : null;
+    let shown, status;
+    if (record?.args) {
+      shown = { args: record.args, report: record.report };
+      fillSides(record.args, record.sides);
+      const digest = planTableDigest(record.args);
+      let stored = null; if (typeof deps.previewSource === 'function') { try { stored = await deps.previewSource(record.cyclePreviewId); } catch { stored = null; } }
+      const storedDigest = stored ? planTableDigest(stored) : null;
+      if (digest !== record.planDigest || (storedDigest !== null && storedDigest !== record.planDigest)) return tablesMismatch(rawInput.cycleDraftRef, record.cyclePreviewId);
+      const expired = (record.expiresAt && Date.parse(record.expiresAt) <= Date.now()) || (typeof deps.previewSource === 'function' && !stored);
+      status = expired ? { previewStatus: 'expired', matchesPreview: false, previewNote: 'Tabele = plan z ostatniego podglądu, ale podgląd wygasł: przed zgodą i zapisem zrób nowy (to samo cycleDraftRef bez fullTables) i pokaż tabele ponownie, jeśli planDigest się zmieni.' } : { previewStatus: 'current', cyclePreviewId: record.cyclePreviewId, matchesPreview: true };
+    } else {
+      shown = rotate(new Map());
+      status = { previewStatus: 'none', matchesPreview: false, previewNote: 'Ta wersja planu nie ma jeszcze podglądu do zapisu: przed zgodą wywołaj gm_coach_build_cycle z cycleDraftRef (bez fullTables), potem pokaż tabele ponownie.' };
+    }
+    const table = shown.report?.applied?.length ? rotationTable(shown.args, shown.report) : null;
+    return bounded({ tool: 'gm_coach_build_cycle', status: 'tables', ...(continuation ? { cycleDraftRef: rawInput.cycleDraftRef } : {}), planDigest: planTableDigest(shown.args), ...status, previewTables: fullTablesOf(compactPreviewTables(shown.args, { verbose: true, previousMain: sectioned.sectionBaselines, oneRepMaxes, estimated: estimatedPositions(shown.report) })), ...(table ? { rotationTable: table } : {}), note: 'Pełne tabele wszystkich sesji szkicu (bez nowego podglądu i zmian). Wklej je użytkownikowi w całości jako tabele Markdown (każda sesja, każdy wiersz) przed pytaniem o zgodę. Wiersz: sekcja|ćwiczenie|serie×dawka (*=serie różne)|RIR %1RM|przerwa|tryb[|kg: =X poprz. plan, ~X szacunek, Smart RM = maszyna]; "=" = wiersz rozgrzewki/rozciągania jak w poprzedniej sesji szablonu; dawka na stronę. min = szacowany czas wg wzoru Speediance (jak w aplikacji: 2,7 s/powt. + przerwa i 10 s na serię, 10 s na ćwiczenie, jednostronne ×2 strony). ' + SMART_RM_LEGEND + (hasSupersets(shown.args) ? ' ' + REST_LEGEND : ''), scientificApproval: false, writeReady: false }, BUILD_VERBOSE_MAX_BYTES);
   }
   // 706: an explicit userOverride naming science_gate skips the science steps here; the preview records the override.
   const scienceSkipped = typeof deps.overrideAuthorizes === 'function' && deps.overrideAuthorizes('science_gate') === true;
@@ -3016,7 +3749,8 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
         try { confirmedPairs = typeof deps.confirmedSupersetPairs === 'function' ? (await deps.confirmedSupersetPairs(input?.profile)) ?? new Set() : new Set(); } catch { /* none */ }
         const proposed = proposeSupersets(compiled.args, { setupOf: exercise => setupMap.get(exercise.id) ?? null, templateIds: tight, preference: profileData?.supersetPreferences, confirmedPairs });
         // a separate list (needsAttention.supersets): options for the user, not a new round of balance/progression proposals
-        for (const row of [...proposed.suggestions, ...proposed.confirmations].filter(row => !accepted.includes(row.id))) { const t = row.id.split(':')[1]; supersetOffers.push({ ...row, proposal: row.proposal + ` (≈−${row.savedMinutes} min; ${t} ${base.get(t)} min, limit ${limit})` }); }
+        // 739: only physically compatible pairs are offered (the preview rejects pairs with an unknown/different setup).
+        for (const row of proposed.suggestions.filter(row => !accepted.includes(row.id) && !/potwierdzona wcześniej/.test(row.reason ?? ''))) { const t = row.id.split(':')[1]; supersetOffers.push({ ...row, proposal: row.proposal + ` (≈−${row.savedMinutes} min; ${t} ${base.get(t)} min, limit ${limit})` }); }
       }
     }
     // 718 (eval 1.0.717: shoulder press proposed for the lower-body DA): only sessions of the same part (upper/lower; core any).
@@ -3159,8 +3893,10 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
   const attention = suggestions.length || balanceLeft.length || regressions.length || Object.keys(extraOut).length ? { needsAttention: { ...regressionOut, ...extraOut, status: suggestions.length || regressions.length || notApplied.length || holidays.length || goalSuggestion ? 'needs_attention' : 'info', suggestions: verbose ? suggestions : suggestions.map(({ id, proposal, reason }) => ({ id, proposal, reason })),
     ...(balanceLeft.length ? { info: (suggestions.length ? 'Po przyjęciu wszystkich propozycji nadal: ' : 'Balans nadal słaby (bez dalszych propozycji): ') + balanceLeft.slice(0, 6).join('; ') + '. Tylko informacja.' } : {}),
     ...(suggestions.length ? { instruction: 'Nie blokuje. To wszystkie propozycje naraz: serwer policzył stan po przyjęciu wszystkich, a po przyjęciu nie doda nowych tej samej klasy. Pokaż je użytkownikowi razem z podglądem (krótko: problem → propozycja). Przyjmij tylko te, które użytkownik wybierze: gm_coach_build_cycle z cycleDraftRef + acceptSuggestions:["<id>"]. Nie zmieniaj planu bez jego zgody.' } : {}) } } : {};
+  const nutritionNeed = (() => { if (!profileData) return null; try { return nutritionContextEvidenceRequirement({ ...profileData, ...(input?.intakeAnswers ?? {}) }); } catch { return null; } })(), nutritionKnownStatus = nutritionNeed?.status ?? null;
   const skeleton = compiled.args && !compiled.issues.some(issue => /^(build_|exercise_)/.test(issue.code))
-    ? buildScienceSkeleton(compiled.args, { preflight: deps.preflight ? plan => deps.preflight({ ...plan, primaryGoal: input.goal ?? deps.primaryGoal }) : undefined, provided: input.sharedDecisionEvidence, library: deps.library })
+    ? buildScienceSkeleton(compiled.args, { preflight: deps.preflight ? plan => deps.preflight({ ...plan, primaryGoal: input.goal ?? deps.primaryGoal }) : undefined, provided: input.sharedDecisionEvidence, library: deps.library,
+      nutritionKnown: nutritionKnownStatus === null ? null : nutritionKnownStatus === 'known' })
     : null;
   // 707: recovery_context is bound by the server ("declined" — build_cycle never reads recovery): no REVIEW value.
   if (skeleton && typeof recoveryValue === 'string') skeleton.skeleton = skeleton.skeleton.map(row => row.category === 'recovery_context' ? (({ value: _v, valueNote: _n, ...rest }) => ({ ...rest, valuePreview: [recoveryValue], valueFilledByServer: true, valueNote: 'Bez odczytu regeneracji: status=declined z contextDigest wstawia serwer; nie wpisuj value.' }))(row) : row);
@@ -3238,7 +3974,8 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
   // 718 (size of call 1): when call 1 is over 14 KB its needsAttention is brief (proposals without reasons, no generic notes);
   // the preview then lists the proposals again (id — proposal) next to the unchanged digest.
   const attentionBrief = na => Object.fromEntries(Object.entries(na).filter(([key]) => !/^(timedDoses|holidays|progressionHeld)Note$/.test(key)).map(([key, value]) => [key, key === 'suggestions' ? value.map(row => ({ id: row.id, proposal: row.proposal })) : value]));
-  const draft = deps.draftStore ? await deps.draftStore.save({ ...draftInput, ...(input.acceptSuggestions !== draftInput.acceptSuggestions ? { acceptSuggestions: input.acceptSuggestions } : {}), _buildMeta: { appliedSuggestions, skeletonDigest, libraryDigest: previous?.libraryDigest === libraryDigest || !skeleton ? previous?.libraryDigest ?? null : libraryDigest, issueKeys: issues.map(issueKey).slice(0, 200), autoFixKeys: autoFixKeys.slice(0, 300), qualityDigest, attentionDigest, missingDigest: skeleton ? digestOf(skeleton.missing) : null } }) : null;
+  const draftedBefore = previous?.scienceDraft ?? (continuation ? previewRecords.get(deps.draftStore)?.get(rawInput.cycleDraftRef + '|scienceDraft') ?? null : null);
+  const draft = deps.draftStore ? await deps.draftStore.save({ ...draftInput, ...(input.acceptSuggestions !== draftInput.acceptSuggestions ? { acceptSuggestions: input.acceptSuggestions } : {}), _buildMeta: { basis: basis.snapshot(), ...(draftedBefore ? { scienceDraft: draftedBefore } : {}), appliedSuggestions, skeletonDigest, libraryDigest: previous?.libraryDigest === libraryDigest || !skeleton ? previous?.libraryDigest ?? null : libraryDigest, issueKeys: issues.map(issueKey).slice(0, 200), autoFixKeys: autoFixKeys.slice(0, 300), qualityDigest, attentionDigest, missingDigest: skeleton ? digestOf(skeleton.missing) : null } }) : null;
   // 705/706: continuation results are compact: only new issues (+ a short list of unchanged ones), skeleton and library
   // sources only when they changed (verbose:true returns everything).
   const compact = continuation && !verbose && previous !== null;
@@ -3253,7 +3990,8 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
   };
   const known = new Set(previous?.issueKeys ?? []);
   const brief = issue => [issue.code, issue.id ?? issue.templateId ?? issue.sessionId ?? issue.blockId, issue.category ?? (issue.exercise !== undefined ? 'exercise:' + issue.exercise : null), issue.reasons?.join('/')].filter(v => v !== undefined && v !== null).join(':');
-  const slim = issue => { const { problem: _p, hint: _h, ...rest } = issue; return rest; };
+  // 739: problem stays (cx_sci: without it the model could not tell what to fix); only the long hint is cut.
+  const slim = issue => { const { hint: _h, problem, ...rest } = issue; return typeof problem === 'string' ? { ...rest, problem: problem.slice(0, 90) } : rest; };
   const issueOut = list => {
     if (!compact) return { issues: list.slice(0, 40) };
     const unchanged = list.filter(issue => known.has(issueKey(issue)));
@@ -3305,7 +4043,8 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
   const base = { tool: 'gm_coach_build_cycle', ...(draft ? { cycleDraftRef: draft.cycleDraftRef, cycleDraftRefExpiresAt: draft.expiresAt } : {}), ...fixesOut, ...(qualityOut ? (qualitySame ? { coachingQualityUnchanged: qualityDigest } : { coachingQuality: qualityOut }) : {}), ...(attentionSame ? { needsAttentionUnchanged: attentionDigest, ...(proposalLines.length ? { proposals: proposalLines } : {}) } : attention), ...(appliedOut.length ? { applied: appliedOut } : {}), ...(scienceSkipped ? { scienceGateSkippedByUser: true, scienceSkipNote: 'Pominięte na polecenie użytkownika: bramka naukowa (science_gate). Plan nie ma oceny naukowej.' } : {}), scientificApproval: false, writeReady: false };
   // 708: required = every category at once: "category|target|status|value" (value: server = filled by the server, required =
   // your text ≤300; +example), plus problem when given but not counted (value_required, target_<kind>).
-  const requiredLines = skeleton ? skeleton.skeleton.filter(row => !compact || !row.provided).map(row => [row.category, row.targets?.length === 1 && row.targets[0].sessionId === '*' ? row.targets[0].target : row.targets?.[0]?.target + '@' + row.targets.length + 'sesji', row.status, row.value === 'REVIEW' ? 'required:' + (row.category === 'nutrition_context' ? NUTRITION_EXAMPLE : 'Twoja decyzja (tekst ≤300 zn.)') : 'server', ...(row.provided ? ['ok'] : row.problem && row.problem !== 'missing' ? [row.problem] : [])].join('|')) : [];
+  const knownNutrition = nutritionNeed && !/odmówił/.test(nutritionNeed.reason ?? '') ? nutritionValue(profileData, input?.intakeAnswers) : null;
+  const requiredLines = skeleton ? skeleton.skeleton.filter(row => !compact || !row.provided).map(row => [row.category, row.targets?.length === 1 && row.targets[0].sessionId === '*' ? row.targets[0].target : row.targets?.[0]?.target + '@' + row.targets.length + 'sesji', row.status, row.value === 'REVIEW' ? 'required:' + (row.category === 'nutrition_context' ? knownNutrition ?? NUTRITION_EXAMPLE : 'Twoja decyzja (tekst ≤300 zn.)') : 'server', ...(row.provided ? ['ok'] : row.problem && row.problem !== 'missing' ? [row.problem] : [])].join('|')) : [];
   const requiredSame = compact && skeleton && previous.skeletonDigest === skeletonDigest && previous.missingDigest === digestOf(skeleton.missing);
   const requiredOut = requiredSame ? { requiredUnchanged: true } : { required: requiredLines, requiredFormat: 'kategoria|target|status|value (server = wpisuje serwer; required:<przykład> = Twoja wartość); targets dokładnie jak w scienceSkeleton.skeleton' };
   if (issues.length || quality?.gross) {
@@ -3317,7 +4056,7 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
   if (!scienceSkipped && (!Array.isArray(input.sharedEvidence) || !input.sharedEvidence.length || skeleton.missing.length)) {
     // 717: one short list of steps and ONE ready next call (skeleton) — the preview comes in the next call when it is filled.
     const decide = [...new Set(skeleton.missing.map(row => String(row).split(':')[0]))];
-    const needValue = skeleton.skeleton.filter(row => row.value === 'REVIEW' && decide.includes(row.category)).map(row => row.category);
+    const needValue = skeleton.skeleton.filter(row => row.value === 'REVIEW' && decide.includes(row.category) && !(row.category === 'nutrition_context' && knownNutrition)).map(row => row.category);
     const steps = [
       ...(researchCalls.length ? [`1. Uruchom researchCalls (${researchCalls.length} wywołania).`] : []),
       sourceOut.sourcePrefill ? `2. sharedEvidence: gotowe w nextCall (${sourceOut.sourcePrefill.length} źródeł); zastąp <…> oceną z abstraktu (sourceFormat).` : `2. sharedEvidence wg sourceFormat (1–12 źródeł z batchy researchCalls).`,
@@ -3326,7 +4065,7 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
       '5. Wyślij JEDNO wywołanie nextCall — serwer zwróci podgląd z tabelami.'];
     const nextCall = { tool: 'gm_coach_build_cycle', arguments: { ...(draft ? { cycleDraftRef: draft.cycleDraftRef } : {}), // 718 (eval 1.0.717: "[sourcePrefill + ocena]" placeholder): the sources the server already has are written in; only the
       // assessment fields stay as an exact template (<…>) with an example in sourceExample.
-      sharedEvidence: sourceOut.sourcePrefill ? sourceOut.sourcePrefill.map(row => ({ id: row.id, researchSourceId: row.researchSourceId, coveredCategories: row.coveredCategories, supports: '<…>', finding: '<…>', population: '<…>', limitations: '<…>' })) : '[sourceFormat]', sharedDecisionEvidence: decide.map(category => ({ category, ...(needValue.includes(category) ? { value: '<tekst ≤300>' } : {}) })),
+      sharedEvidence: sourceOut.sourcePrefill ? sourceOut.sourcePrefill.map(row => ({ id: row.id, researchSourceId: row.researchSourceId, coveredCategories: row.coveredCategories, supports: '<…>', finding: '<…>', population: '<…>', limitations: '<…>' })) : '[sourceFormat]', sharedDecisionEvidence: decide.map(category => ({ category, ...(category === 'nutrition_context' && knownNutrition ? { value: knownNutrition } : needValue.includes(category) ? { value: '<tekst ≤300>' } : {}) })),
       ...(serverDecisions.length ? { serverFilledNotUsed: serverDecisions } : {}),
       decisionFields: '{category, relationship:"direct|indirect|guideline", evidenceIds:["eN"], supportingExcerpts:[{evidenceId, excerpt ≥5 słów z abstraktu}], sourceAssessments:[{evidenceId, direction, interventionMatch, outcomeMatch, populationMatch, limitations, rationale}], reasoning}',
       ...(preferenceRequired.length ? { preferenceReviews: preferenceRequired.map(row => ({ field: row.field, decision: 'reviewed-compatible', rationale: '<…>' })) } : {}) } };
@@ -3334,7 +4073,32 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
     // redundant cuts: the skeleton rows (not needed for nextCall), sourcePrefill (= nextCall.sharedEvidence), required lines the server fills (counted), shorter notes, the
     // needsAttention brief (full with the preview), autoFix notes; bounded() last.
     const sourceFormatShort = 'nextCall.sharedEvidence: {id, researchSourceId, coveredCategories} gotowe z batchy; title/publicationDate/url/researchBatchIds dopisze serwer; za <…> wpisz z abstraktu: supports ≤240 (co wspiera), finding ≤1000 (wynik), population ≤500 (np. trenujący dorośli), limitations ≤800 (np. 8 tyg.); usuń kategorie, których źródło nie wspiera.';
-    let out = { ...base, status: 'needs_science', steps, nextCall, missing: skeleton.missing, ...requiredOut, ...preferenceOut, scienceSkeleton: skeletonOut(skeleton), ...research, ...sourceOut,
+    // 739: the server drafts the science itself (search → verbatim fragments → cautious assessments); the model confirms in one call.
+    let scienceDraftOut = {};
+    const providedCats = new Set((Array.isArray(input.sharedDecisionEvidence) ? input.sharedDecisionEvidence : []).filter(isObj).map(row => row.category));
+    const draftCats = [...new Set(skeleton.skeleton.filter(row => row.status === 'applied' && !row.provided && decide.includes(row.category) && !providedCats.has(row.category)).map(row => row.category))];
+    if ((typeof deps.autoResearch === 'function' || typeof deps.autoResearchById === 'function') && draftCats.length && !(Array.isArray(input.sharedEvidence) && input.sharedEvidence.length)) {
+      const drafted = await autoDraftScience(draftCats, { search: deps.autoResearch, fetchByIds: deps.autoResearchById, goal: goalClass(planGoal), ...(deps.autoResearchTimeoutMs ? { timeoutMs: deps.autoResearchTimeoutMs } : {}) });
+      if (drafted.status === 'drafted' && drafted.sharedDecisionEvidence.length) {
+        const byCat = new Map(drafted.sharedDecisionEvidence.map(row => [row.category, row]));
+        const pmidOf = new Map(drafted.sharedEvidence.map(row => [row.id, row.researchSourceId]));
+        if (draft) await noteDraft(deps.draftStore, draft.cycleDraftRef, 'scienceDraft', Object.fromEntries(drafted.sharedDecisionEvidence.map(row => [row.category, [pmidOf.get(row.evidenceIds[0]) ?? null, row.supportingExcerpts[0]?.excerpt ?? null]])));
+        nextCall.arguments.sharedEvidence = drafted.sharedEvidence;
+        // not_applicable / not_used rows (e.g. unknown nutrition context) are complete honest decisions without sources.
+        const naRow = category => skeleton.skeleton.find(row => row.category === category && row.status !== 'applied' && !row.provided);
+        nextCall.arguments.sharedDecisionEvidence = nextCall.arguments.sharedDecisionEvidence.map(row => byCat.has(row.category) ? { ...byCat.get(row.category), ...(row.value !== undefined ? { value: row.value } : {}) }
+          : naRow(row.category) ? { category: row.category, status: naRow(row.category).status, targets: naRow(row.category).targets, ...(naRow(row.category).value === 'REVIEW' ? { value: row.category === 'nutrition_context' ? knownNutrition ?? NUTRITION_EXAMPLE : 'Nie dotyczy tego planu.' } : {}), relationship: 'not_applicable', evidenceIds: [], supportingExcerpts: [], sourceAssessments: [], reasoning: row.category === 'nutrition_context' ? (knownNutrition ? 'Dane o żywieniu niepełne; bez zaleceń dietetycznych.' : 'Kontekst żywieniowy nieznany; bez zaleceń dietetycznych.') : 'Nie dotyczy tego planu.' } : row);
+        delete nextCall.arguments.decisionFields;
+        steps.splice(0, steps.length, '1. Projekt nauki jest gotowy w nextCall (serwer wyszukał badania i wyciął dosłowne fragmenty). Przeczytaj fragmenty i oceny w scienceDraft.check: potwierdź albo popraw oceny (bez przepisywania cytatów).',
+          ...(drafted.noSource.length ? ['2. Bez trafnego źródła: ' + drafted.noSource.map(row => row.category).join(', ') + ' — uzupełnij te decyzje sam albo oznacz uczciwie (indirect/not_applicable).'] : []),
+          ...(needValue.length ? ['3. value podaj dla: ' + needValue.join(', ') + '.'] : []), ...(preferenceRequired.length ? ['4. preferenceReviews: ' + preferenceRequired.map(row => row.field).join(', ') + '.'] : []), '5. Wyślij JEDNO wywołanie nextCall.');
+        scienceDraftOut = { scienceDraft: { status: 'draft', drafted: drafted.sharedDecisionEvidence.length, ...(drafted.partial ? { partial: drafted.partial } : {}), noSource: drafted.noSource, honesty: 'Oceny trafności są ostrożnym projektem serwera (indirect, qualifies, partial) i NIE są zatwierdzone; bramka sprawdzi wszystko ponownie w podglądzie.',
+          check: drafted.sharedDecisionEvidence.slice(0, 24).map(row => row.category + ' ← ' + row.evidenceIds[0] + ': "' + row.supportingExcerpts[0].excerpt + '"') } };
+      } else scienceDraftOut = { scienceDraft: { status: drafted.status, reason: drafted.reason ?? null, note: drafted.status === 'timeout' || drafted.status === 'unavailable' ? 'Wyszukiwanie niedostępne lub przekroczony czas — uruchom researchCalls i wyślij nextCall (ścieżka ręczna).' : 'Brak projektu.' , ...(drafted.noSource ? { noSource: drafted.noSource } : {}) } };
+    }
+    // 740: numbered in order also when a step is not needed (live: 1, 3, 4, 5)
+    steps.splice(0, steps.length, ...steps.map((step, i) => (i + 1) + '. ' + step.replace(/^\d+\. /, '')));
+    let out = { ...base, status: 'needs_science', ...scienceDraftOut, steps, nextCall, missing: skeleton.missing, ...requiredOut, ...preferenceOut, scienceSkeleton: skeletonOut(skeleton), ...research, ...sourceOut,
       nextAction: 'Wykonaj steps i wyślij jedno wywołanie nextCall (researchCalls → sharedEvidence + sharedDecisionEvidence' + (preferenceRequired.length ? ' + preferenceReviews' : '') + '); value/reviewedValue, targets i not_used uzupełnia serwer.' };
     const max = compact || verbose ? limit : BUILD_SCIENCE_RESULT_MAX_BYTES;
     const over = () => Buffer.byteLength(JSON.stringify(out), 'utf8') > max;
@@ -3353,31 +4117,83 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
   const transitionIssues = blockTransitionPrecheck(compiled.args);
   if (transitionIssues.length) return bounded({ ...base, status: 'needs_fixes', issueCount: transitionIssues.length, issues: transitionIssues, scienceSkeleton: skeletonOut(skeleton),
     nextAction: 'Podgląd odrzuciłby te przejścia bloków. Przyjmij prog:<blok> albo dodaj zmianę dawki w blocks[].changes i wywołaj gm_coach_build_cycle z cycleDraftRef + acceptSuggestions/blocks.' }, limit);
+  // 737: default accessory rotation between working blocks (anchors kept); opt-out exerciseRotation {accessories:'kept', reason}.
+  let rotationNote = null;
   try {
-    const result = await deps.preview(compiled.args);
+    if (typeof deps.completedCycles === 'function') {
+      const completed = await Promise.resolve().then(() => deps.completedCycles()).catch(() => []);
+      const retagged = completed?.length ? retagChangedCycle(compiled.args, completed, planTableDigest(rotate(new Map()).args)) : null;
+      if (retagged) compiled.args = retagged.args;
+    }
+    const rotation = await previewRotated({ base: compiled.args, rotate, preview: deps.preview });
+    const result = rotation.result;
+    compiled.args = rotation.args;
+    if (rotation.allRejected) { rotation.report.rejected = true; rotationNote = 'Rotacja nie przeszła podglądu (' + rotation.message + '); plan bez rotacji.'; }
+    else if (rotation.rejected.length) rotationNote = 'Cofnięto tylko te zamiany (reszta rotacji zostaje): ' + rotation.rejected.slice(0, 6).map(row => row.templateId + ' ' + row.from + ' → ' + row.to + ': ' + row.reason.slice(0, 160)).join('; ') + (rotation.rejected.length > 6 ? '; i ' + (rotation.rejected.length - 6) + ' inne' : '');
+    rotation.report.lowInPlan = lowLoadsInPlan(compiled.args, deps.resolveExercise, row => oneRepMaxOf({ oneRepMaxLayers: oneRepMaxLayersList }, row));
     // 707: the preview's own draft ref is an alias of this build draft (accepted by build_cycle), never shown as a second ref.
     if (draft && typeof result?.cycleDraftRef === 'string' && typeof deps.draftStore?.alias === 'function') await deps.draftStore.alias(result.cycleDraftRef, draft.cycleDraftRef);
     if (!result?.cyclePreviewId) {
       const { sessions: _s, cycleDraftRef: _r, cycleDraftRefExpiresAt: _e, ...rest } = result ?? {};
       return bounded({ ...base, status: 'needs_preference_reviews', previewResult: rest, nextAction: 'Oceń jawnie requiredPreferenceReviews i wywołaj gm_coach_build_cycle z cycleDraftRef (z góry wyniku) + preferenceReviews (z scopeDigest albo bez — serwer normalizuje).' }, verbose ? limit : BUILD_FIRST_RESULT_MAX_BYTES);
     }
+    // 740: the tables below and later fullTables describe exactly the plan stored under cyclePreviewId
+    const planDigest = planTableDigest(compiled.args);
+    let storedPlan = null; if (typeof deps.previewSource === 'function') { try { storedPlan = await deps.previewSource(result.cyclePreviewId); } catch { storedPlan = null; } }
+    if (storedPlan && planTableDigest(storedPlan) !== planDigest) return tablesMismatch(draft?.cycleDraftRef ?? null, result.cyclePreviewId);
+    // 742: and the same as the payload after serialization
+    const sentRows = typeof deps.previewPayload === 'function' ? await Promise.resolve().then(() => deps.previewPayload(result.cyclePreviewId)).catch(() => null) : null;
+    const unlike = sentRows ? payloadDifferences(compiled.args, sentRows) : [];
+    if (unlike.length) return tablesMismatch(draft?.cycleDraftRef ?? null, result.cyclePreviewId, unlike);
+    // 742: the same notes go to the result of the save and to every later view of the day
+    if (typeof deps.keepLoadNotes === 'function') { try { await deps.keepLoadNotes(result.cyclePreviewId, { sessions: sessionLoadNotes(compiled.args, rotation.report), language: resolveNameLanguage(input?.language, usedCtx.nameLanguage) }); } catch { /* the preview shows them anyway */ } }
+    if (draft) {
+      const slimArgs = tableArgs(compiled.args), record = { cyclePreviewId: result.cyclePreviewId, expiresAt: result.expiresAt ?? null, planDigest, args: planTableDigest(slimArgs) === planDigest ? slimArgs : compiled.args, sides: [...(currentUnilateralLookup() ?? [])].slice(0, 400), report: { applied: rotation.report.applied, skipped: rotation.report.skipped, lowInPlan: rotation.report.lowInPlan ?? [] } };
+      await noteDraft(deps.draftStore, draft.cycleDraftRef, 'preview', record);
+      await noteDraft(deps.draftStore, draft.cycleDraftRef, 'basis', basis.snapshot({ preview: true, pins: rotation.allRejected ? null : { key: pinKey, rows: rotation.report.pins ?? [], reverted: [...(keptPins?.reverted ?? []), ...rotation.rejected.map(row => [row.templateId + '|' + row.entryId, row.reason.slice(0, 200)])] } }));
+    }
     const skippedByUser = compiled.autoFixes.filter(fix => fix.code === 'holiday_skipped_by_user').map(({ sessionId, date, week, holiday }) => ({ sessionId, date, week, holiday, status: 'pominięta na życzenie użytkownika (nie przesunięta)' }));
     // 721: the four values gm_coach_review_training_cycle needs, straight from the preview (no manual preview call).
     const reviewBindingValues = isObj(result?.facts?.bindingValues) ? Object.fromEntries(['weekly_volume', 'frequency', 'progression_rotation', 'recovery_deload'].filter(key => typeof result.facts.bindingValues[key] === 'string').map(key => [key, result.facts.bindingValues[key]])) : null;
     // 734: calendar conflict already in the preview (same options as at write), shown before the review.
     const calendar = isObj(result?.calendarCheck) ? result.calendarCheck : null;
-    const calendarOut = calendar?.status === 'conflict' ? { calendarConflict: { conflicts: (calendar.conflicts ?? []).slice(0, 12), firstFreeStartDate: calendar.firstFreeStartDate ?? null, ...(calendar.sameWeekdaysStartDate ? { sameWeekdaysStartDate: calendar.sameWeekdaysStartDate } : {}), options: calendar.options, message: calendar.message } } : calendar ? { calendarCheck: calendar.status } : {};
-    return bounded({ ...base, status: 'preview', cyclePreviewId: result?.cyclePreviewId, expiresAt: result?.expiresAt, ...calendarOut,
+    const calendarOut = calendar?.status === 'conflict' ? { calendarConflict: calendarConflictOnce(calendar) } : calendar ? { calendarCheck: calendar.status } : {};
+    // 739: the coach review reports missing rotation (several working blocks, identical exercises, no user reason).
+    const rotationMissing = !rotation.report.applied.length && rotation.report.unavailable !== 'single_working_block' && !rotation.report.disabled && !(rotationPref.kept.length && rotationPref.reason);
+    const loadsOut = newExerciseLoads(compiled.args, rotation.report, resolveNameLanguage(input?.language, usedCtx.nameLanguage));
+    const rotationOut = !rotationPref.rotate && rotationPref.reason ? { exerciseRotation: { kept: 'user' } } : { exerciseRotation: { summary: rotationSummary(rotation.report, rotationPref), ...(rotationMissing ? { qualityWarning: { code: 'rotation_missing', message: 'Bloki robocze mają te same ćwiczenia; brak rotacji bez powodu użytkownika.' } } : {}), applied: rotation.report.applied.slice(0, 12).map(row => row.blockId + ' ' + row.templateId + ': ' + row.from + ' → ' + row.to), ...(rotation.report.applied.length ? { appliedCount: rotation.report.applied.length, loads: rotationLoads(rotation.report), ...loadsOut, table: 'Tabela sesja | bloki | czemu pasuje: fullTables:true (rotationTable).' } : {}), ...(rotation.report.skipped.length ? { skipped: rotation.report.skipped.slice(0, 8).map(({ templateId, exercise, reason }) => ({ templateId, exercise, reason })) } : {}), ...(rotationNote ? { note: rotationNote } : {}),
+      // 737 (2): kept without a reason, or nothing really rotates → the coach proposes rotation as clickable options.
+      ...(rotationPref.kept.length && !rotationPref.reason ? { proposal: { id: 'rotation:all', question: 'Część ćwiczeń (' + rotationPref.kept.join(', ') + ') jest taka sama we wszystkich blokach bez uzasadnienia. Rotować je między blokami z zachowaniem progresu?', options: [{ label: 'Tak, rotuj wszystko', acceptSuggestions: ['rotation:all'] }, { label: 'Nie — zostaw (podaj powód)', exerciseRotation: { all: 'kept', reason: '<słowa użytkownika>' } }] } }
+        : rotationPref.rotate && !rotation.report.applied.length && (rotation.report.rejected || rotation.report.skipped.length || !rotation.report.unavailable) && rotation.report.unavailable !== 'single_working_block' ? { proposal: { id: 'rotation:manual', question: (rotation.report.rejected ? 'Podgląd odrzucił zamienniki (przyczyna w exerciseRotation.note), więc plan jest bez rotacji.' : 'Katalog nie ma dobrych zamienników dla ćwiczeń tego planu (powody w exerciseRotation.skipped).') + ' Dobrać je ręcznie (gm_coach_find_exercise_candidates) i dać blokom osobne templateIds?', options: [{ label: 'Tak, dobierz warianty' }, { label: 'Nie, zostaw te same ćwiczenia' }] } } : {}) } };
+    // 739: plan still containing read-gated exercises (API 98 on read-back) → explicit warning before consent.
+    const gatedRows = typeof deps.resolveExercise?.rows === 'function' ? readGatedExercises(compiled.args.sessionTemplates, new Map(deps.resolveExercise.rows().map(row => [row.actionLibraryId, row]))) : [];
+    const gatedOut = gatedRows.length ? { readGatedWarning: readGatedWarning(gatedRows) } : {};
+    // 739: decisions accepted unchanged from the server draft → one honest sentence for the user (information, not a block).
+    // 740: counted against the stored draft (same source and fragment), so it stays visible when the model rewrote the texts.
+    const decisions = (Array.isArray(input.sharedDecisionEvidence) ? input.sharedDecisionEvidence : []).filter(row => isObj(row) && row.relationship !== 'not_applicable' && (row.evidenceIds ?? []).length);
+    const sourceOf = new Map((Array.isArray(input.sharedEvidence) ? input.sharedEvidence : []).filter(isObj).map(row => [row.id, row.researchSourceId]));
+    const fromDraft = row => { const own = draftedBefore?.[row.category]; if (typeof row.reasoning === 'string' && row.reasoning.startsWith(DRAFT_MARK)) return true; return Array.isArray(own) && own[0] === (sourceOf.get(row.evidenceIds[0]) ?? null) && own[1] === (row.supportingExcerpts?.[0]?.excerpt ?? null); };
+    const draftedKept = decisions.filter(fromDraft);
+    if (draftedKept.length || (draftedBefore && decisions.length)) { const withoutSource = (input.sharedDecisionEvidence ?? []).filter(row => isObj(row) && row.relationship === 'not_applicable' && row.status === 'applied').length, changed = decisions.length - draftedKept.length;
+      gatedOut.scienceNote = 'Ocena naukowa jest wstępna i pośrednia: ' + draftedKept.length + ' z ' + decisions.length + ' decyzji opiera się na projekcie serwera (te same badania i cytaty, ostrożne oceny)' + (changed ? ', ' + changed + ' zmienił model' : '') + (withoutSource ? ', ' + withoutSource + ' bez źródła' : '') + '. Powiedz to użytkownikowi jednym zdaniem.'; }
+    // 739: technique options for a hypertrophy plan without any technique (proposal only).
+    const techniqueOffer = !(Array.isArray(input?.acceptSuggestions) && input.acceptSuggestions.some(id => /^technique:/.test(id))) ? techniqueProposal(compiled.args, input?.goal ?? profileData?.primaryGoal) : null;
+    if (loadsOut.firstSetLoads && !(rotationOut.exerciseRotation?.firstSetLoads)) Object.assign(gatedOut, loadsOut); // 744
+    if (techniqueOffer) gatedOut.techniqueProposal = techniqueOffer;
+    return bounded({ ...base, status: 'preview', cyclePreviewId: result?.cyclePreviewId, expiresAt: result?.expiresAt, planDigest, ...gatedOut, ...calendarOut, ...rotationOut,
       ...(skippedByUser.length ? { skippedByUser } : {}),
       ...(reviewBindingValues && Object.keys(reviewBindingValues).length ? { reviewBindingValues, reviewBindingNote: 'Dokładne wartości (bindingValues) do gm_coach_review_training_cycle: decisionEvidence[].value/reviewedValue; bez ręcznego speediance_preview_training_cycle.' } : {}),
-      ...((() => { const summary = planTypeSummary(compiled.args, { goal: input?.goal, profileGoal: profileData?.primaryGoal, previousPlans: sectioned.sectionBaselines, experienceLevel: profileData?.experienceLevel, maxSessionMinutes: input?.maxSessionMinutes }); return summary ? { planTypeSummary: { ...summary, warmup: warmupDecision([...sectioned.autoFixes, ...compiled.autoFixes], compiled.args) } } : {}; })()),
-      previewTables: compactPreviewTables(compiled.args, { verbose, previousMain: sectioned.sectionBaselines, oneRepMaxes }),...(verbose ? {} : { previewTablesNote: 'min = szacowany czas sesji wg wzoru Speediance (jak w aplikacji po zapisie; jednostronne liczone na obie strony). Wiersz: sekcja|ćwiczenie|serie×dawka|RIR %1RM|przerwa|tryb[|kg]; bez kg = Smart RM (kg dobiera maszyna). Pierwsza sesja każdego szablonu w całości, dalsze bloki tylko ze zmienionymi wierszami (vs; puste lub brakujące końcowe pole = jak w vs). Pełne tabele: gm_coach_build_cycle z cycleDraftRef + fullTables:true (bez nowego podglądu). cyclePreviewId nie jest draftId szkicu stron.' }),
+      ...((() => { const summary = planTypeSummary(compiled.args, { goal: input?.goal, profileGoal: profileData?.primaryGoal, previousPlans: sectioned.sectionBaselines, experienceLevel: profileData?.experienceLevel, maxSessionMinutes: input?.maxSessionMinutes, rotation: rotationSummary(rotation.report, rotationPref) }); const balance = balanceQuestion(compiled.args); return summary ? { planTypeSummary: { ...summary, ...(balance ? { balance } : {}), warmup: warmupDecision([...sectioned.autoFixes, ...compiled.autoFixes], compiled.args) } } : {}; })()),
+      previewTables: compactPreviewTables(compiled.args, { verbose, previousMain: sectioned.sectionBaselines, oneRepMaxes, estimated: estimatedPositions(rotation.report) }),...(verbose ? {} : { previewTablesNote: 'min = szacowany czas sesji wg wzoru Speediance (jak w aplikacji po zapisie; jednostronne liczone na obie strony). ' + (hasSupersets(compiled.args) ? REST_LEGEND + ' ' : '') + 'Wiersz: sekcja|ćwiczenie|serie×dawka|RIR %1RM|przerwa|tryb[|kg]; różne przerwy lub tryby serii = kolejno po ukośniku; bez kg = Smart RM (kg liczy Speediance z %1RM, też w odczycie). Pierwsza sesja każdego szablonu w całości, dalsze bloki tylko ze zmienionymi wierszami (vs; puste lub brakujące końcowe pole = jak w vs). Pełne tabele: gm_coach_build_cycle z cycleDraftRef + fullTables:true (bez nowego podglądu). cyclePreviewId nie jest draftId szkicu stron.' }),
       // 718: ONE next step; the cycle review is a separate later step (thenAction).
       nextAction: (calendar?.status === 'conflict' ? 'NAJPIERW konflikt z kalendarzem (calendarConflict): pokaż kolidujące daty i zapytaj klikanymi opcjami shift_start / delete_conflicting_templates (nieodwracalne, za zgodą) / replace_reservations / cancel; shift_start = cycleDraftRef + startDate. ' : '') + FULL_PLAN_BEFORE_CONSENT + ' ' + 'Typ planu i powód (planTypeSummary) 1–2 zdania. ' + (suggestions.length ? `Potem zapytaj o propozycje ${suggestions.slice(0, 4).map(row => row.id).join(' / ')}${suggestions.length > 4 ? ` (+${suggestions.length - 4})` : ''} jako klikane opcje (wiele naraz); wybrane: acceptSuggestions.` : 'Potem zapytaj, czy plan pasuje.'),
-      thenAction: 'Potem osobno: gm_coach_review_training_cycle (4 decyzje); podgląd ≠ zgoda na zapis.' }, verbose ? limit : BUILD_FIRST_RESULT_MAX_BYTES);
+      ...(typeof result?.facts?.styleCompatibility?.scopeDigest === 'string' ? { styleReview: { scopeDigest: result.facts.styleCompatibility.scopeDigest, style: result.facts.styleCompatibility.style, note: 'gm_coach_review_training_cycle wymaga też Twojej oceny, czy plan pasuje do tego stylu treningu. Najpierw wyślij 4 decyzje; odpowiedź poda nextCall, w którym wystarczy ocena stylu (bez ponownego wysyłania badań).' } } : {}),
+      thenAction: 'Potem osobno: gm_coach_review_training_cycle (4 decyzje, potem ocena stylu); podgląd ≠ zgoda na zapis.' }, verbose ? limit : rotation.report.applied.length ? BUILD_ROTATED_RESULT_MAX_BYTES : BUILD_FIRST_RESULT_MAX_BYTES);
   } catch (error) {
     const described = deps.describeError ? deps.describeError(error) : { code: error?.guardCode ?? null, message: String(error?.message ?? error) };
     described.message = buildCycleGuidance(String(described.message));
+    // 740: blocks other than two weeks (e.g. 2+3) were compared week 4 → week 5 without saying why
+    if (/^(?:\[[a-z_]+\] )?Block transition requires/.test(described.message) && input.organization?.userCustomAuthorized !== true && ownBlockRanges(input)) described.message = 'Układ bloków różni się od domyślnych dwutygodniowych, a kontrola liczy bloki po 2 tygodnie. Jeśli użytkownik sam wybrał ten układ, dodaj organization:{userCustomAuthorized:true, customStructureReason:"<słowa użytkownika>"}; inaczej użyj bloków dwutygodniowych. ' + described.message;
     return bounded({ ...base, status: 'preview_rejected', guardCode: described.code ?? null, error: String(described.message).slice(0, 3000),
       ...(error?.guardDetails?.decisionErrors ? { decisionErrors: error.guardDetails.decisionErrors.slice(0, 25) } : {}),
       scienceSkeleton: skeletonOut(skeleton), nextAction: 'Popraw wszystkie wskazane pozycje naraz i wywołaj gm_coach_build_cycle z cycleDraftRef + zmienionymi polami. Nie pisz, że plan przeszedł kontrolę.' }, limit);
@@ -3387,7 +4203,7 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
 const exerciseSchema = { type: 'object', additionalProperties: false, required: ['exercise'], properties: {
   exercise: { type: ['string', 'integer'], description: 'Nazwa z katalogu albo actionLibraryId.' }, ref: { type: 'string', maxLength: 40 }, entryId: { type: 'integer', minimum: 1, description: '733: stały identyfikator pozycji; poprawka szablonu z cycleDraftRef scala ćwiczenia po entryId (lub ref).' }, remove: { type: 'boolean', description: '733: {entryId, remove:true} usuwa to ćwiczenie ze szkicu.' },
   section: { type: 'string', enum: ['warmup', 'main', 'stretching'] }, loadType: { type: 'string', enum: ['smart-rm', 'customize-manual', 'bodyweight', 'cardio'] },
-  sets: { type: 'integer', minimum: 1, maximum: 24 }, reps: { type: 'integer', minimum: 1, maximum: 100 }, durationSec: { type: 'integer', minimum: 1, maximum: 3600 },
+  sets: { type: 'integer', minimum: 0, maximum: 24 }, reps: { type: 'integer', minimum: 1, maximum: 100 }, durationSec: { type: 'integer', minimum: 1, maximum: 3600 },
   rir: { type: 'integer', minimum: 0, maximum: 5 }, restSec: { type: 'integer', minimum: 0, maximum: 600 }, mode: { type: ['integer', 'string'], description: '1 Standard, 2 Chain, 3 Eccentric (nazwa PL/EN też)' },
   preset: { type: 'string', enum: ['Gain Muscle', 'Strength', 'Stamina'] }, percent1RM: { type: 'integer', minimum: 1, maximum: 100 }, percentReason: { type: 'string', minLength: 1, maxLength: 200, description: 'Wymagane, gdy percent1RM różni się od automatycznego doboru.' }, rampReason: { type: 'string', minLength: 1, maxLength: 200, description: '731: tylko rozgrzewka z ciężarem — jawna decyzja trenera o rampie innej niż tabela (od ciężaru roboczego C); "user:..." = wyraźne życzenie użytkownika (także > 90% C).' }, percentStrict: { type: 'boolean' },
   weight: { type: 'number', minimum: 0 }, weightUnit: { type: 'string', enum: ['kg', 'lb'] },
@@ -3409,6 +4225,7 @@ const blockSchema = { type: 'object', additionalProperties: false, required: ['b
 const compactProps = {
   profile: { type: 'string' }, startDate: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' }, totalWeeks: { type: 'integer', minimum: 1, maximum: 52 }, goal: { type: 'string', maxLength: 300 },
   warmupOmittedReason: { type: 'string', maxLength: 300, description: 'Tylko gdy użytkownik jawnie nie chce rozgrzewki w całym planie; domyślnie serwer ją dodaje.' }, stretchingOmittedReason: { type: 'string', maxLength: 300, description: 'Jak wyżej dla rozciągania.' }, rampOmittedReason: { type: 'string', maxLength: 300, description: '733: bez automatycznej rampy (serii wstępnych z ciężarem) w całym planie: "user:..." = życzenie użytkownika, inaczej jawne uzasadnienie trenera.' },
+  exerciseRotation: { type: 'object', additionalProperties: false, properties: { all: { type: 'string', enum: ['kept', 'rotated'] }, anchors: { type: 'string', enum: ['kept', 'rotated'] }, accessories: { type: 'string', enum: ['kept', 'rotated'] }, warmup: { type: 'string', enum: ['kept', 'rotated'] }, stretching: { type: 'string', enum: ['kept', 'rotated'] }, reason: { type: 'string', maxLength: 300 } }, description: '737: domyślnie serwer rotuje KAŻDE ćwiczenie między blokami roboczymi (główne, akcesoria, rozgrzewka, rozciąganie) na bliski wariant tego samego wzorca/grupy mięśniowej z zachowaniem progresu (Smart RM %1RM); deload = ćwiczenia bloku poprzedniego. {all|anchors|accessories|warmup|stretching:"kept", reason:"słowa użytkownika"} = bez rotacji.' },
   priorities: { type: 'array', maxItems: 6, items: { type: 'string' } }, language: { type: 'string', enum: ['pl', 'en'], description: '726: język nazw szablonów (domyślnie GM_COACH_LANGUAGE, inaczej pl)' }, keepTitles: { type: 'boolean', description: '726: true = nazwy szablonów dokładnie jak title (bez schematu CEL TAG · sesja · tydzień)' }, maxSessionMinutes: { type: 'integer', minimum: 5, maximum: 240 },
   deload: { type: 'object', additionalProperties: false, properties: { week: { type: 'integer', minimum: 1, maximum: 52 }, baselineWeek: { type: 'integer', minimum: 1, maximum: 52 }, setsFactor: { type: 'number', minimum: 0.2, maximum: 1 }, rir: { type: 'integer', minimum: 0, maximum: 5 }, generate: { type: 'boolean' }, strategy: { type: 'string', enum: ['scheduled', 'readiness-triggered', 'not-indicated', 'user-declined'] }, rationale: { type: 'string', maxLength: 600 }, adjustmentCriteria: { type: 'string', maxLength: 600 } } },
   organization: { type: 'object', description: 'Opcjonalnie; domyślnie serwer buduje bloki dwutygodniowe z progression/rotation z blocks. organization.scheduleExceptions: [{weeks:[1], dimensions:["frequency"|"weekdays"], reason:"słowa użytkownika", userAuthorized:true}] — jawny wyjątek harmonogramu (np. krótki tydzień świąteczny albo start w środku tygodnia, gdy użytkownik wyraźnie powiedział, że trenuje mniej dni); przechodzi bramkę cycle_intake_conflict bez userOverride. Wystarczy samo scheduleExceptions — brakujące bloki/deload serwer uzupełnia domyślnie.' },
@@ -3417,7 +4234,7 @@ const compactProps = {
   templates: { type: 'array', minItems: 1, maxItems: 14, items: templateSchema }, blocks: { type: 'array', minItems: 1, maxItems: 52, items: blockSchema },
   sharedEvidence: { type: 'array', maxItems: 12, items: { type: 'object' }, description: 'Źródła wg sourceFormat z wyniku (gotowe pola: sourcePrefill). Poprawka po id scala pola; null usuwa pole.' }, sharedDecisionEvidence: { type: 'array', maxItems: 80, items: { type: 'object' } },
   cyclePreferenceReviews: { type: 'array', items: { type: 'object' } }, preferenceReviews: { type: 'array', items: { type: 'object' }, description: 'Z scopeDigest albo bez — serwer normalizuje do jednej oceny na pole dla całego cyklu.' },
-  acceptSuggestions: { type: 'array', maxItems: 24, items: { type: 'string', pattern: '^(add_set:[A-Za-z0-9._-]{1,60}:\\d{1,9}(:[23])?|prog:[A-Za-z0-9._-]{1,60}|rir:(align|match)|rest:[A-Za-z0-9._-]{1,60}|move:[A-Za-z0-9._-]{1,60}:\\d{4}-\\d{2}-\\d{2}|skip:[A-Za-z0-9._-]{1,60}:\\d{4}-\\d{2}-\\d{2}|move_ex:[A-Za-z0-9._-]{1,60}:\\d{1,9}:[A-Za-z0-9._-]{1,60}|add_ex:[A-Za-z0-9._-]{1,60}:\\d{1,18}:[1-4]|goal:(strength|hypertrophy|endurance|mixed)|superset:[A-Za-z0-9._-]{1,60}:\\d{1,9}\\+\\d{1,9}|undo:.{1,120})$' }, description: 'Id propozycji z needsAttention.suggestions/holidays, które użytkownik przyjął (add_set = +1 seria robocza, sufiks :2 = druga; prog:<blok> = progresja głównych ćwiczeń w tym bloku; rir:align/rir:match = dawki kontynuacji zgodne z RIR; move:<sesja>:<data> = przesunięcie sesji ze święta; move_ex = przeniesienie ćwiczenia do sesji z zapasem; add_ex = dodanie ćwiczenia z katalogu; rest:<sesja> = krótsze przerwy izolacji przy RIR ≤1 w limicie czasu; goal:<preset> = zmiana celu planu z needsAttention.goalSuggestion; superset:<sesja>:<A>+<B> = superseria z needsAttention (zgodne ustawienie wyciągu); undo:<id> = cofnięcie wcześniej przyjętej propozycji).' },
+  acceptSuggestions: { type: 'array', maxItems: 24, items: { type: 'string', pattern: '^(loads:customize|add_set:[A-Za-z0-9._-]{1,60}:\\d{1,9}(:[23])?|prog:[A-Za-z0-9._-]{1,60}|rir:(align|match)|rest:[A-Za-z0-9._-]{1,60}|move:[A-Za-z0-9._-]{1,60}:\\d{4}-\\d{2}-\\d{2}|skip:[A-Za-z0-9._-]{1,60}:\\d{4}-\\d{2}-\\d{2}|move_ex:[A-Za-z0-9._-]{1,60}:\\d{1,9}:[A-Za-z0-9._-]{1,60}|add_ex:[A-Za-z0-9._-]{1,60}:\\d{1,18}:[1-4]|goal:(strength|hypertrophy|endurance|mixed)|rotation:(accessories|all)|superset:[A-Za-z0-9._-]{1,60}:\\d{1,9}\\+\\d{1,9}|undo:.{1,120})$' }, description: 'Id propozycji z needsAttention.suggestions/holidays, które użytkownik przyjął (add_set = +1 seria robocza, sufiks :2 = druga; prog:<blok> = progresja głównych ćwiczeń w tym bloku; rir:align/rir:match = dawki kontynuacji zgodne z RIR; move:<sesja>:<data> = przesunięcie sesji ze święta; move_ex = przeniesienie ćwiczenia do sesji z zapasem; add_ex = dodanie ćwiczenia z katalogu; rest:<sesja> = krótsze przerwy izolacji przy RIR ≤1 w limicie czasu; goal:<preset> = zmiana celu planu z needsAttention.goalSuggestion; superset:<sesja>:<A>+<B> = superseria z needsAttention (zgodne ustawienie wyciągu); undo:<id> = cofnięcie wcześniej przyjętej propozycji).' },
   rejectSuggestions: { type: 'array', maxItems: 24, items: { type: 'string', maxLength: 120 }, description: '726: cofnij wcześniej przyjęte propozycje (te same id co w acceptSuggestions); szkic wraca do stanu bez nich.' }
 };
 export const buildCycleInputSchema = { type: 'object', additionalProperties: false, properties: { ...compactProps,
@@ -3425,5 +4242,6 @@ export const buildCycleInputSchema = { type: 'object', additionalProperties: fal
   patch: { type: 'object', description: 'Alternatywnie: zmienione pola jako obiekt patch.' },
   replace: { type: 'boolean', description: 'true: tablice z tego wywołania ZASTĘPUJĄ zapisane (domyślnie sharedEvidence/sharedDecisionEvidence/preferenceReviews są scalane po id/kategorii+targets/polu; {…, remove:true} usuwa pozycję).' },
   verbose: { type: 'boolean', description: 'true: pełny wynik (cały scienceSkeleton i wszystkie issues) także przy cycleDraftRef.' },
+  refreshSources: { type: 'boolean', description: '742: true z cycleDraftRef: przeczytaj od nowa poprzedni plan i 1RM konta i dobierz zamienniki jeszcze raz (tylko na życzenie użytkownika albo po świeżym odczycie statystyk siły). Bez tego pola ten sam szkic daje ten sam plan, także po usunięciu starych szablonów.' },
   fullTables: { type: 'boolean', description: 'true z cycleDraftRef: tylko pełne tabele wszystkich sesji szkicu (bez podglądu i zmian).' },
   prefetch: { type: 'boolean', description: 'true: tylko rozgrzej katalog konta i zwróć źródła biblioteki + prefetchRef (równolegle z wywiadem).' } } };

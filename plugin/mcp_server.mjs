@@ -33,7 +33,7 @@ import {getScienceGuidanceBatch,SCIENCE_GUIDANCE_TOPICS} from './science-guidanc
 import {projectSessionPlanningView} from './session-planning-view.mjs';
 import { createNativeHealthReader } from './native-health-reader.mjs';
 import { createRecoveryContextRegistry, normalizeRecoveryContextDeclaration, recoveryContextDeclarationSchema, recoveryContextDecisionBinding } from './recovery-context.mjs';
-import { deriveTrainingCyclePrescription, compareWeeklyPrescriptions, prescriptionProgressionLevers, trainingCyclePrescriptionSchema } from './training-cycle-prescription.mjs';
+import { deriveTrainingCyclePrescription, deloadExerciseSetTotalsNotIncreased, compareWeeklyPrescriptions, prescriptionProgressionLevers, trainingCyclePrescriptionSchema } from './training-cycle-prescription.mjs';
 import { executeTrainingCycle } from './training-cycle-executor.mjs';
 import { createCycleDraftStore } from './cycle-draft-store.mjs';
 import { createCycleContinuationRegistry } from './cycle-continuation-identity.mjs';
@@ -56,13 +56,15 @@ import { attachCycleScienceGaps } from './cycle-science-gaps.mjs';
 import { analyzeSavedProgramStructure } from './saved-program-structure.mjs';
 import { suggestHistoryChannelTotal, HISTORY_CHANNEL_TOTAL_METHOD, DEFAULT_DELOAD_LOAD_FRACTION } from './history-channel-load.mjs';
 import { resolveStaticLoadMetadata, buildCustomizeUiDefaultPreview } from './static-load-limits.mjs';
-import { pairKey } from './superset-pairing.mjs';
+import { pairKey, assertSupersetSetupCompatibility } from './superset-pairing.mjs';
 import { cycleTagOfArgs, parseTemplateName, matchTemplatesByName } from './cycle-template-names.mjs';
 import { readOfficialPrograms, readOfficialProgramDay } from './official-programs.mjs';
+import { partialReadFromActionInfoList } from './read-gated-accessories.mjs';
+import { stripReadDerivedPlanFields } from './read-derived-fields.mjs';
 import { getSavedCustomTemplates as readSavedCustomTemplates, getSavedCustomTemplatesForRead as readSavedCustomTemplatesForRead, getVerifiedSavedCustomTemplates } from './saved-template-list.mjs';
 import { normalizeExerciseEntry, validateExecutablePlanSections } from './executable-plan-sections.mjs';
 import { readOfficialCourses } from './official-courses.mjs';
-import { savedEditExecutionDisclosure, diffSavedEditPayloads, assertSavedEditScope, reconcileSavedEditPayload } from './saved-edit-diff.mjs';
+import { savedEditExecutionDisclosure, diffSavedEditPayloads, assertSavedEditScope, reconcileSavedEditPayload, assertSavedEditSetTotals } from './saved-edit-diff.mjs';
 import { execFile as execFileCallback } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -99,14 +101,24 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCliRuntime, runCliWithRecovery, assertCoachCliCommand } from './cli-runtime.mjs';
 import { classifySpeedianceCliAuthFailure, classifySpeedianceSessionDisplacement, formatCliAvailabilityError, SOCIAL_LOGIN_HELP_TEXT } from './auth-diagnostics.mjs';
-import { assertPilatesResistanceSupported, assertWritableDeviceType, buildExerciseLoadPayload, validateReferenceClientRmLevel, estimateReferenceClientStylePercent1RM, getReferenceClientResistanceModeName, getReferenceClientRmPresetRules, REFERENCE_CLIENT_REPORTED_REP_MAX_CURVE, REFERENCE_CLIENT_RESISTANCE_MODE_NAMES, inferDefaultLoadType, isWritableResistanceMode, mapReferenceClientResistanceModesToWire, MAX_PRESET_REPS, normalizeExerciseLoadType, resolveAccountDisplayUnit, resolveRequestedLoadType } from './program-payload.mjs';
-import { classifyCalendarTemplateEntry, planCalendarConflicts, reservationsRemainingAfterDelete, inspectCalendarReadCoverage, inspectTemplateReservationReadback, createTemplateReservationExecutor, extractTemplateCode, getTemplateCode, markReadOnlyProgramResult, normalizeScheduleDate, resolveCreatedTemplateCode } from './program-calendar.mjs';
+import { addCardioIntensityTags, assertPilatesResistanceSupported, assertWritableDeviceType, buildExerciseLoadPayload, validateReferenceClientRmLevel, estimateReferenceClientStylePercent1RM, getReferenceClientResistanceModeName, getReferenceClientRmPresetRules, REFERENCE_CLIENT_REPORTED_REP_MAX_CURVE, REFERENCE_CLIENT_RESISTANCE_MODE_NAMES, inferDefaultLoadType, isWritableResistanceMode, mapReferenceClientResistanceModesToWire, MAX_PRESET_REPS, normalizeExerciseLoadType, resolveAccountDisplayUnit, resolveRequestedLoadType } from './program-payload.mjs';
+import { classifyCalendarTemplateEntry, reservationForRemoval, planCalendarConflicts, reservationsRemainingAfterDelete, inspectCalendarReadCoverage, inspectTemplateReservationReadback, createTemplateReservationExecutor, extractTemplateCode, getTemplateCode, markReadOnlyProgramResult, normalizeScheduleDate, resolveCreatedTemplateCode } from './program-calendar.mjs';
+import { planUnitProblems } from './catalog-units.mjs'; // 744
+import { statfs } from 'node:fs/promises';
+import { CYCLE_JOURNAL_MAX_BYTES, cycleWriteProblems, noteBytes, sessionsWithNotes, writeRoomError } from './write-room.mjs';
+import { FOLLOWUP_TOOL_NAMES, followupToolDefinitions, createFollowupTools, planFromAccountSource } from './followup-tools.mjs'; // 744
+import { dispatchWithScopedReviews as dispatchScopedSwap } from './saved-edit-batch.mjs'; // 744
 import { findAccountAccessorySelection, groupAccessoriesByName, mapEquipmentValues, parseAccessoryIds } from './equipment-inventory.mjs';
 import { assertNoUnserializedTechniqueInstructions, assertNutritionContextEvidence as assertNutritionContextEvidenceStrict, assertPlanSectionPreferences as assertPlanSectionPreferencesStrict, deriveExpectedEvidenceBindings, deriveScienceResearchScope, normalizeCycleEvidenceCoverage, normalizeEvidenceCoverage, normalizeEvidencePlanItems, normalizeTrainingEvidence, validateEvidenceExcerptAnchors as validateEvidenceExcerptAnchorsStrict, TRAINING_EVIDENCE_CATEGORIES, TRAINING_EVIDENCE_PLAN_CATEGORIES } from './training-evidence.mjs';
 import { expandExplicitDecisionGroups, expandSharedCycleDecisionEvidence, expandWildcardDecisionTargets, hasWildcardDecisionTargets, fillMissingDecisionValues } from './science-decision-groups.mjs';
 import { attachCycleDraftRefToError, buildCycleRepairReport, createCycleDraftRefStore, sharedEvidenceFillsEmpty } from './cycle-repair.mjs';
-import { runBuildCycle, createCatalogResolver, loadScienceLibrary, librarySourcesFor, buildCycleInputSchema, precheckSharedEvidence, collectActionLibraryIds } from './cycle-build.mjs';
-import { loadPreviousCyclePrograms } from './previous-cycle-programs.mjs';
+import { findLowSavedLoads, SMART_RM_LEGEND, FIRST_SET_HOW } from './rotation-loads.mjs';
+import { repairPlanRests } from './set-rests.mjs';
+import { loadNoteLines, readLoadNotes, saveLoadNotes, savedLoadNotes, settleLoadNotes } from './load-adjustment-notes.mjs';
+import { listRecordDigest, identifyListedTemplate } from './saved-template-identity.mjs';
+import { createReservationSwap, normalizeReplacedReservations, isCompleteCycleJournal } from './cycle-replacement.mjs';
+import { planTableDigest, runBuildCycle, createCatalogResolver, loadScienceLibrary, librarySourcesFor, buildCycleInputSchema, precheckSharedEvidence, collectActionLibraryIds } from './cycle-build.mjs';
+import { loadPreviousCyclePrograms, baselineSets } from './previous-cycle-programs.mjs';
 import { assessmentSubjectsForPlan, createScienceAssessmentCache, proposeReusableAssessments, reusableAssessmentsFromPlan } from './science-assessment-cache.mjs';
 import { auditConsecutiveDayRepeats } from './consecutive-day-variety.mjs';
 import { auditResistanceModes } from './resistance-mode-policy.mjs';
@@ -199,6 +211,8 @@ async function templateCapacityAfterRejection(profile, deviceType, required, err
 }
 /** Deletes only user-approved codes chosen by selectApprovedTemplateDeletions and proves absence before any new POST. */
 async function deleteApprovedTemplatesForCapacity(profile, deviceType, chosen, listState) {
+  // 744: local copies of all chosen templates first; a failed copy stops before any DELETE
+  if (typeof followupTools === 'object') { const { config } = await readProfileConfig(profile); for (const row of chosen) { const template = listState.templates.find(item => String(getTemplateCode(item)) === row.code); if (template) await followupTools.backupTemplateRow(profile, config, template); } }
   for (const row of chosen) {
     const template = listState.templates.find(item => String(getTemplateCode(item)) === row.code);
     if (!template) throw new Error('Approved template is no longer listed; deletion blocked.');
@@ -235,6 +249,7 @@ async function startedCycleTemplateCount(profile, sessionIds) {
       let journal; try { journal = JSON.parse(await readFile(path.join(dir, name), 'utf8')); } catch { continue; }
       const ids = Object.keys(journal?.sessions ?? {}).sort();
       if (ids.length !== wanted.length || ids.some((id, index) => id !== wanted[index])) continue;
+      if (typeof isCompleteCycleJournal === 'function' && isCompleteCycleJournal(journal)) continue; // 742: a finished cycle gives no slot to a new one
       best = Math.max(best, Object.values(journal.sessions).filter(entry => ['pending', 'verified'].includes(entry?.state)).length);
     }
     return best;
@@ -252,9 +267,42 @@ async function cycleExecutionProgress(profile, sessionIds) {
     const count = (rows, state) => Object.values(rows ?? {}).filter(entry => entry?.state === state).length;
     const row = { journal: name, sessions: { total: ids.length, verified: count(journal.sessions, 'verified'), pending: count(journal.sessions, 'pending'), new: count(journal.sessions, 'new') + count(journal.sessions, 'preparing') },
       reservations: { total: Object.keys(journal.occurrences ?? {}).length, verified: count(journal.occurrences, 'verified'), pending: count(journal.occurrences, 'pending'), new: count(journal.occurrences, 'new') + count(journal.occurrences, 'preparing') } };
-    if (!best || row.sessions.verified + row.reservations.verified > best.sessions.verified + best.reservations.verified) best = row;
+    // 742: the journal being written comes before a finished one of an earlier version of the plan
+    const complete = typeof isCompleteCycleJournal === 'function' && isCompleteCycleJournal(journal), rank = (complete ? 0 : 1e6) + row.sessions.verified + row.reservations.verified;
+    if (!best || rank > best.rank) best = Object.defineProperty(row, 'rank', { value: rank, enumerable: false });
   }
   return best;
+}
+// 742: finished cycles of this profile: tag of the names and digest of the plan (a changed plan gets its own tag).
+async function completedCyclePlans(profile) {
+  const dir = profilePaths(profile).dir, out = [];
+  for (const name of await readdir(dir).catch(() => [])) {
+    if (!/^cycle-[a-f0-9]{64}\.json$/.test(name)) continue;
+    try {
+      if (!isCompleteCycleJournal(JSON.parse(await readFile(path.join(dir, name), 'utf8')))) continue;
+      const sourceArgs = JSON.parse(await readFile(path.join(dir, name.replace(/\.json$/, '.source.json')), 'utf8'))?.sourceArgs, cycleTag = cycleTagOfArgs(sourceArgs);
+      if (cycleTag) out.push({ cycleTag, planDigest: planTableDigest(sourceArgs) });
+    } catch { /* a journal without its source names no tag */ }
+  }
+  return out;
+}
+// 742: kg of the newest finished cycle on the account (kg ÷ %1RM = estimated 1RM, last source of build_cycle). Read-only.
+async function savedCycleOneRepMaxes(profile) {
+  const dir = profilePaths(profile).dir, journals = [];
+  for (const name of await readdir(dir).catch(() => [])) {
+    if (!/^cycle-[a-f0-9]{64}\.json$/.test(name)) continue;
+    try { const journal = JSON.parse(await readFile(path.join(dir, name), 'utf8')); if (isCompleteCycleJournal(journal)) journals.push({ at: lstatSync(path.join(dir, name)).mtimeMs, codes: [...new Set(Object.values(journal.sessions).map(entry => entry.templateCode))] }); } catch { /* unreadable journal: no source */ }
+  }
+  const newest = journals.sort((a, b) => b.at - a.at)[0], best = new Map();
+  if (!newest) return [];
+  const read = async program_codes => { for (const program of (await dispatchWithCoachingMemory('gm_coach_get_saved_plan_baselines', { profile, program_codes }))?.programs ?? []) for (const row of program.exercises ?? []) {
+    const label = String((row.sets?.[0] ?? row.firstSet)?.displayLoad ?? ''), percent = Number(/(\d{1,3})% 1RM/.exec(label)?.[1]), kg = Number(/([\d.]+) kg/.exec(label)?.[1]);
+    // per catalog group: its variants are recordings of the same exercise and share one account 1RM
+    if (percent > 0 && kg > 0 && Number.isSafeInteger(row.groupId)) { const value = Math.round(kg * 1000 / percent) / 10; if (!(best.get(row.groupId) >= value)) best.set(row.groupId, value); }
+  } };
+  const codes = newest.codes.slice(0, 32);
+  for (let i = 0; i < codes.length; i += 4) { try { await read(codes.slice(i, i + 4)); } catch { for (const code of codes.slice(i, i + 4)) { try { await read([code]); } catch { /* deleted or unreadable template */ } } } }
+  return [...best].map(([groupId, oneRepMax]) => ({ groupId, oneRepMax, unit: 'kg', estimate: true, source: 'saved-cycle-estimate' }));
 }
 // 724: exact per-session codes from durable cycle journals (created, verified or returned by an unconfirmed POST).
 async function cycleJournalSummaries(profile, sessionIds = null, { withResume = true } = {}) {
@@ -377,6 +425,51 @@ function adoptFrozenCycleContext(frozen, current) {
   return { ...current, facts: frozen.facts, styleFactsDigest: frozen.styleFactsDigest, styleBindingDigests: frozen.styleBindingDigests,
     contextFrozen: { frozenFromPreview: true, ignoredDerivedChanges: drifted.length ? drifted : ['preskrypcja pochodna'], note: 'Kontekst cyklu zamrożony z podglądu: zatwierdzone payloady, daty, profil i organizacja bez zmian.' } };
 }
+// 737: the frozen context of the first preview survives an MCP restart (profile directory, account fingerprint, 48 h),
+// so a fresh preview of the same plan after a restart (resume from the write journal) keeps the reviewed facts/doses.
+// Only adopted under the same frozenContextKey (same payloads, dates, profile, intake, organization) — adoptFrozenCycleContext.
+const CYCLE_FROZEN_CONTEXT_TTL_MS = 48 * 3600_000;
+function cycleFrozenContextDir(profile) { try { return typeof profilePaths === 'function' ? path.join(profilePaths(profile).dir, 'cycle-frozen-context') : null; } catch { return null; } }
+function loadFrozenCycleContext(prepared) {
+  try {
+    if (!prepared || typeof prepared.frozenContextKey !== 'string' || !/^[a-f0-9]{64}$/.test(prepared.frozenContextKey)) return null;
+    const dir = cycleFrozenContextDir(prepared.profile); if (!dir) return null;
+    const file = path.join(dir, prepared.frozenContextKey + '.json'), stat = lstatSync(file);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 16_000_000) return null;
+    const row = JSON.parse(readFileSync(file, 'utf8'));
+    if (row?.version !== 1 || row.profile !== prepared.profile || row.profileFingerprint !== prepared.profileFingerprint || !(row.expiresAt > Date.now())) return null;
+    const frozen = row.frozen;
+    if (!frozen || frozen.frozenContextKey !== prepared.frozenContextKey || typeof frozen.facts !== 'object' || cycleHash(frozen.facts) !== frozen.styleFactsDigest) return null;
+    return frozen;
+  } catch { return null; }
+}
+function persistFrozenCycleContext(prepared) {
+  try {
+    if (!prepared || typeof prepared.frozenContextKey !== 'string' || !/^[a-f0-9]{64}$/.test(prepared.frozenContextKey) || typeof prepared.profile !== 'string') return false;
+    const dir = cycleFrozenContextDir(prepared.profile); if (!dir) return false;
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const now = Date.now(); let names = []; try { names = readdirSync(dir); } catch { names = []; }
+    const kept = [];
+    for (const name of names) {
+      const full = path.join(dir, name);
+      try {
+        if (!/^[a-f0-9]{64}\.json$/.test(name)) { if (/\.tmp$/.test(name) && lstatSync(full).mtimeMs + 3600_000 <= now) unlinkSync(full); continue; }
+        let expired; try { expired = !(JSON.parse(readFileSync(full, 'utf8'))?.expiresAt > now); } catch { expired = true; }
+        if (expired) unlinkSync(full); else kept.push({ full, at: lstatSync(full).mtimeMs });
+      } catch { /* best effort */ }
+    }
+    for (const row of kept.sort((a, b) => a.at - b.at).slice(0, Math.max(0, kept.length - 15))) { try { unlinkSync(row.full); } catch { /* best effort */ } }
+    const file = path.join(dir, prepared.frozenContextKey + '.json');
+    if (loadFrozenCycleContext(prepared)) return false; // the first preview stays the anchor
+    const frozen = { frozenContextKey: prepared.frozenContextKey, contextDigest: prepared.contextDigest, trainingProfileDigest: prepared.trainingProfileDigest, facts: prepared.facts, styleFactsDigest: prepared.styleFactsDigest, styleBindingDigests: prepared.styleBindingDigests };
+    const text = JSON.stringify({ version: 1, profile: prepared.profile, profileFingerprint: prepared.profileFingerprint, createdAt: now, expiresAt: now + CYCLE_FROZEN_CONTEXT_TTL_MS, frozen });
+    if (Buffer.byteLength(text) > 16_000_000) return false;
+    const temp = file + '.' + process.pid + '.' + randomBytes(4).toString('hex') + '.tmp';
+    writeFileSync(temp, text, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    try { renameSync(temp, file); } catch (error) { try { unlinkSync(temp); } catch { /* gone */ } throw error; }
+    return true;
+  } catch { return false; }
+}
 /**
  * 735 (live 1.0.734: equipment read 16 items/complete, after refresh 13/partial; every review then failed on the cycle
  * prescription): a partial or unavailable account equipment read never replaces a complete one read earlier in this
@@ -498,16 +591,55 @@ function observedAccountOneRepMaxList(profile, fingerprint) {
 }
 const recoveryContexts = createRecoveryContextRegistry();
 // 725: draft refs survive an MCP restart (local files, same TTL and profile/account binding, owner-only mode).
+// 737: files live in the profile directory (accounts/<profile>/cycle-draft-refs/<kind>), are written atomically, expired or
+// unreadable files are removed, and a damaged file is only "unknown" (never a server error). The 725 location
+// (PLUGIN_DATA/cycle-drafts/<kind>) is still read so refs issued by 1.0.725–1.0.736 keep working until they expire.
+// No processEpoch here on purpose: a draft ref is plan input (not an approval); every use re-validates the whole plan and
+// re-checks the profile/account binding, so a plain restart must not discard it.
+const CYCLE_DRAFT_REF_FILE_LIMIT = 24_000_000;
 function cycleDraftPersistence(name) {
-  const dir = () => path.join(PLUGIN_DATA, 'cycle-drafts', name);
+  const legacyDir = () => path.join(PLUGIN_DATA, 'cycle-drafts', name);
+  const profileDir = profile => { try { return typeof profilePaths === 'function' && typeof profile === 'string' && profile ? path.join(profilePaths(profile).dir, 'cycle-draft-refs', name) : null; } catch { return null; } };
+  const plainFile = file => { try { const stat = lstatSync(file); return stat.isFile() && !stat.isSymbolicLink() && stat.size <= CYCLE_DRAFT_REF_FILE_LIMIT ? stat : null; } catch { return null; } };
+  const sweep = dir => {
+    let names = []; try { names = readdirSync(dir); } catch { return; }
+    const now = Date.now();
+    for (const file of names) {
+      const full = path.join(dir, file);
+      try {
+        if (/\.tmp$/.test(file)) { if (lstatSync(full).mtimeMs + 3600_000 <= now) unlinkSync(full); continue; }
+        if (!/^[a-f0-9]{32}\.json$/.test(file)) continue;
+        const stat = plainFile(full); if (!stat) continue;
+        let expired = stat.mtimeMs + 49 * 3600_000 <= now;
+        if (!expired) { try { const entry = JSON.parse(readFileSync(full, 'utf8')); expired = !(Number(entry?.expiresAt) > now); } catch { expired = true; } }
+        if (expired) unlinkSync(full);
+      } catch { /* best effort */ }
+    }
+  };
+  const readEntry = (file, profile) => {
+    if (!plainFile(file)) return null;
+    let entry; try { entry = JSON.parse(readFileSync(file, 'utf8')); } catch { return null; }
+    if (!entry || typeof entry !== 'object' || !entry.args || !entry.binding || !(Number(entry.expiresAt) > Date.now())) return null;
+    // profile isolation: a file inside a profile directory is valid only for that profile
+    if (profile !== undefined && entry.binding.profile !== profile) return null;
+    return entry;
+  };
   return {
     write(id, entry) {
-      mkdirSync(dir(), { recursive: true, mode: 0o700 });
-      const now = Date.now();
-      for (const file of readdirSync(dir())) { if (!/^[a-f0-9]{32}\.json$/.test(file)) continue; try { if (lstatSync(path.join(dir(), file)).mtimeMs + 48 * 3600_000 <= now) unlinkSync(path.join(dir(), file)); } catch { /* skip */ } }
-      writeFileSync(path.join(dir(), id + '.json'), JSON.stringify(entry), { encoding: 'utf8', mode: 0o600 });
+      if (!/^[a-f0-9]{32}$/.test(id)) return;
+      const dir = profileDir(entry?.binding?.profile) ?? legacyDir();
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      sweep(dir); sweep(legacyDir());
+      const file = path.join(dir, id + '.json'), temp = file + '.' + process.pid + '.' + randomBytes(4).toString('hex') + '.tmp';
+      writeFileSync(temp, JSON.stringify(entry), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      try { renameSync(temp, file); } catch (error) { try { unlinkSync(temp); } catch { /* gone */ } throw error; }
     },
-    read(id) { return /^[a-f0-9]{32}$/.test(id) ? JSON.parse(readFileSync(path.join(dir(), id + '.json'), 'utf8')) : null; }
+    read(id) {
+      if (!/^[a-f0-9]{32}$/.test(id)) return null;
+      let profiles = []; try { profiles = readdirSync(ACCOUNTS_DIR, { withFileTypes: true }).filter(row => row.isDirectory() && !row.isSymbolicLink()).map(row => row.name); } catch { profiles = []; }
+      for (const profile of profiles) { const entry = readEntry(path.join(ACCOUNTS_DIR, profile, 'cycle-draft-refs', name, id + '.json'), profile); if (entry) return entry; }
+      return readEntry(path.join(legacyDir(), id + '.json'));
+    }
   };
 }
 const cycleDraftRefStore = createCycleDraftRefStore({ persist: cycleDraftPersistence('preview') });
@@ -716,13 +848,13 @@ const tools = [
   },
   {
     name: 'gm_coach_check_plan_draft',
-    description: 'Szybka lokalna kontrola szkicu (702) bez nauki i bez konta: plan albo startDate/totalWeeks/sessionTemplates+blocks(+occurrences). Zwraca naraz wszystkie problemy z kodami: action_library_id_missing, percent1RM_off_curve, technique_not_serializable, cycle_occurrence_invalid, cycle_template_invalid, cycle_block_change_invalid, cycle_organization_invalid, cycle_block_invalid, time_budget; issueGroups grupuje je po przyczynie (count + przykłady), warnings ostrzega m.in. o pustym evidence: [] w szablonach. Nie zastępuje podglądu ani bramki naukowej.',
-    inputSchema: { type: 'object', additionalProperties: false, properties: { plan: { type: 'object' }, startDate: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' }, totalWeeks: { type: 'integer', minimum: 1, maximum: 52 }, sessionTemplates: sessionTemplatesSchema, blocks: templateBlocksSchema, occurrences: { type: 'array', maxItems: 364, items: { type: 'object' } }, organization: { type: 'object', description: '703: sprawdza organization.blocks (domyślnie bloki dwutygodniowe, przy nieparzystej liczbie tygodni ostatni jednotygodniowy).' }, sharedEvidence: { type: 'array' }, sharedDecisionEvidence: { type: 'array' }, maxSessionMinutes: { type: 'integer', minimum: 5, maximum: 240 } } }
+    description: 'Szybka kontrola szkicu (702) bez nauki i bez zapisu; ćwiczenia podane w sekundach porównuje z katalogiem konta (duration_for_reps_exercise; bez konta: catalogUnits not_checked): plan albo startDate/totalWeeks/sessionTemplates+blocks(+occurrences). Zwraca naraz wszystkie problemy z kodami: action_library_id_missing, percent1RM_off_curve, technique_not_serializable, cycle_occurrence_invalid, cycle_template_invalid, cycle_block_change_invalid, cycle_organization_invalid, cycle_block_invalid, time_budget; issueGroups grupuje je po przyczynie (count + przykłady), warnings ostrzega m.in. o pustym evidence: [] w szablonach. Nie zastępuje podglądu ani bramki naukowej.',
+    inputSchema: { type: 'object', additionalProperties: false, properties: { profile: { type: 'string', description: 'Profil konta, którego katalog ma sprawdzić ćwiczenia na czas.' }, plan: { type: 'object' }, startDate: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' }, totalWeeks: { type: 'integer', minimum: 1, maximum: 52 }, sessionTemplates: sessionTemplatesSchema, blocks: templateBlocksSchema, occurrences: { type: 'array', maxItems: 364, items: { type: 'object' } }, organization: { type: 'object', description: '703: sprawdza organization.blocks (domyślnie bloki dwutygodniowe, przy nieparzystej liczbie tygodni ostatni jednotygodniowy).' }, sharedEvidence: { type: 'array' }, sharedDecisionEvidence: { type: 'array' }, maxSessionMinutes: { type: 'integer', minimum: 5, maximum: 240 } } }
   },
   {
     name: 'speediance_preview_training_cycle',
     description: 'Przygotuj cały cykl z surowych planów sesji i dat. Serwer powtarza rzeczywistą normalizację, naukową ocenę każdej sesji, katalog, wyposażenie i serializację; wylicza własne digests i wartości czterech decyzji cyklu. Odczyty konta wymagają zgody jak dla zwykłego preview. Nie tworzy programów ani kalendarza. Wynik wymaga osobnego gm_coach_review_training_cycle; nie daje zgody na zapis.',
-    inputSchema: (() => { const schema = cyclePreviewSchema(); schema.properties = { ...schema.properties, cycleDraftRef: { type: 'string', pattern: '^[a-f0-9]{32}$', description: '703: odwołanie do poprzedniego pełnego wejścia tego narzędzia (z wyniku lub błędu, 48 h, ten sam profil i konto). Podaj je + startDate/totalWeeks/organization + TYLKO zmienione pola (sharedDecisionEvidence, sharedEvidence, cyclePreferenceReviews/preferenceReviews, sessionTemplates/blocks/sessions scalane po id; null usuwa pole). Serwer scala i waliduje całość od nowa.' } }; return schema; })()
+    inputSchema: (() => { const schema = cyclePreviewSchema(); delete schema.required; /* 744: a cycleDraftRef alone is a complete call; the merged input is validated in full */ schema.properties = { ...schema.properties, cycleDraftRef: { type: 'string', pattern: '^[a-f0-9]{32}$', description: '703: odwołanie do poprzedniego pełnego wejścia tego narzędzia (z wyniku lub błędu, 48 h, ten sam profil i konto). Podaj je samo (ten sam plan) albo z TYLKO zmienionymi polami (sharedDecisionEvidence, sharedEvidence, cyclePreferenceReviews/preferenceReviews, sessionTemplates/blocks/sessions scalane po id; null usuwa pole). Serwer scala i waliduje całość od nowa.' } }; return schema; })()
   },
   {
     name: 'gm_coach_preflight_selected_accessories',
@@ -737,7 +869,12 @@ const tools = [
   {
     name: 'speediance_execute_training_cycle',
     description: 'Zapisz dokładnie cały oceniony cykl po pokazaniu użytkownikowi wszystkich nazw, dat, wykonywalnych sekcji i dawek oraz jego wyraźnej zgodzie. Wymaga świeżego cyclePreviewId z kompletną oceną cyklu, profile zgodnego i confirm=true. Tworzy każdą sesję raz i rezerwuje daty sekwencyjnie z trwałymi checkpointami i readback. Nie ponawia niepewnych POST ani nie zastępuje istniejących wpisów. Konto może mieć więcej niż 50 szablonów (lista API pokazuje najwyżej 50): cykl działa wtedy normalnie dzięki kodowi zwróconemu przez każdy zapis, trwałemu dziennikowi i dokładnemu odczytowi; nie proś o usuwanie szablonów z tego powodu. Limit konta jest nieznany; tylko gdy API faktycznie odrzuci zapis z braku miejsca, wynik (nie błąd) ma code=GM_COACH_TEMPLATE_CAPACITY_SHORTAGE i deletionProposal (najstarsze szablony spoza kalendarza i spoza tego cyklu). Pokaż listę i zapytaj jednym pytaniem o zgodę na nieodwracalne usunięcie; tylko po zgodzie wywołaj ponownie to narzędzie z approve_template_deletions — usunięcie, odczyt potwierdzający i wznowienie cyklu w jednym kroku.',
-    inputSchema: { type: 'object', additionalProperties: false, required: ['profile', 'cyclePreviewId', 'confirm'], properties: { profile: profileProperty(), cyclePreviewId: { type: 'string', pattern: '^[a-f0-9]{48}$' }, confirm: { type: 'boolean', const: true }, approve_template_deletions: { type: 'array', maxItems: 100, uniqueItems: true, items: { type: 'string', pattern: '^[A-Za-z0-9._-]{1,128}$' }, description: 'Kody z templateCapacity.deletionProposal, podane wyłącznie po wyraźnej zgodzie użytkownika na ich nieodwracalne usunięcie. GM Coach usunie tylko tyle najstarszych zatwierdzonych, ile brakuje, i zapisze cykl w tym samym kroku.' } } }
+    inputSchema: { type: 'object', additionalProperties: false, required: ['profile', 'cyclePreviewId', 'confirm'], properties: { profile: profileProperty(), cyclePreviewId: { type: 'string', pattern: '^[a-f0-9]{48}$' }, confirm: { type: 'boolean', const: true }, approve_template_deletions: { type: 'array', maxItems: 100, uniqueItems: true, items: { type: 'string', pattern: '^[A-Za-z0-9._-]{1,128}$' }, description: 'Kody z templateCapacity.deletionProposal, podane wyłącznie po wyraźnej zgodzie użytkownika na ich nieodwracalne usunięcie. GM Coach usunie tylko tyle najstarszych zatwierdzonych, ile brakuje, i zapisze cykl w tym samym kroku.' }, replace_reservations: { type: 'array', minItems: 1, maxItems: 120, items: { type: 'object', additionalProperties: false, required: ['date', 'program_code'], properties: { date: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' }, program_code: { type: 'string', pattern: '^[A-Za-z0-9._-]{1,128}$' } } }, description: '742: bezpieczna podmiana starego planu, tylko po wyraźnej zgodzie na pokazaną listę dat. Podaj każdą datę i kod starego planu (calendarConflict.templates: code × dates; także daty, których nowy plan nie używa). Serwer najpierw zapisuje i sprawdza wszystkie nowe szablony, potem dla każdej daty zwalnia stary termin, wpisuje nowy i sprawdza odczytem. Stare szablony zostają. Przerwany zapis dokończysz tym samym wywołaniem.' } } }
+  },
+  {
+    name: 'gm_coach_check_saved_loads',
+    description: '742: tylko odczyt. Sprawdź kg, które Speediance wyliczył w zapisanych szablonach cyklu: znajduje ćwiczenia z dużo za małym ciężarem w porównaniu z ćwiczeniem, które zastąpiły (ta sama rodzina ruchu i sprzęt), bo konto miało dla nich domyślny 1RM. Wywołaj zaraz po zapisie cyklu z rotacją albo gdy użytkownik mówi, że ciężary w bloku są za małe. Podaj cycle_tag (znacznik z nazw szablonów) albo pomiń: najnowszy cykl. Zwraca listę, bezpieczne kg na pierwszą serię i ścieżkę poprawki (nowy podgląd, bez zapisu).',
+    inputSchema: { type: 'object', additionalProperties: false, properties: { profile: profileProperty(), cycle_tag: { type: 'string', pattern: '^[A-Z2-9]{4}$', description: 'Czteroznakowy znacznik cyklu z nazwy szablonu.' } } }
   },
   {
     name: 'gm_coach_audit_training_cycle',
@@ -1026,8 +1163,8 @@ const tools = [
   },
   {
     name: 'gm_coach_get_saved_plan_baselines',
-    description: 'Zwróć zwięzły, tylko odczytowy rejestr wszystkich ćwiczeń i serii dla 1–4 dokładnych kodów szablonów. Kody podaj w argumencie program_codes (np. {"program_codes":["ABC123"]}); nazwy template_codes/codes nie są obsługiwane. output_view=identity zwraca tylko unikalne pary groupId/actionLibraryId z nazwami i statusami, aby wykonać preflight bez dużego wyniku serii. Domyślny widok zachowuje jednostkę, dawkę, opór, tryb, przerwy i strony. Nie zatwierdza wariantu, akcesoriów, nauki ani zapisu.',
-    inputSchema:{type:'object',additionalProperties:false,required:['program_codes'],properties:{profile:profileProperty(),program_codes:{type:'array',minItems:1,maxItems:4,uniqueItems:true,items:{type:'string',minLength:1,maxLength:128,pattern:'^[A-Za-z0-9._-]+$'}},output_view:{type:'string',enum:['full','identity'],default:'full'}}}
+    description: 'output_view=audit zachowuje dostępne sesje przy API 98 i raportuje braki. Nie potwierdza zgodności zapisu. Zwróć zwięzły, tylko odczytowy rejestr wszystkich ćwiczeń i serii dla 1–4 dokładnych kodów szablonów. Kody podaj w argumencie program_codes (np. {"program_codes":["ABC123"]}); nazwy template_codes/codes nie są obsługiwane. output_view=identity zwraca tylko unikalne pary groupId/actionLibraryId z nazwami i statusami, aby wykonać preflight bez dużego wyniku serii. Domyślny widok zachowuje jednostkę, dawkę, opór, tryb, przerwy i strony. Nie zatwierdza wariantu, akcesoriów, nauki ani zapisu.',
+    inputSchema:{type:'object',additionalProperties:false,required:['program_codes'],properties:{profile:profileProperty(),program_codes:{type:'array',minItems:1,maxItems:4,uniqueItems:true,items:{type:'string',minLength:1,maxLength:128,pattern:'^[A-Za-z0-9._-]+$'}},output_view:{type:'string',enum:['full','identity','audit'],default:'full'}}}
   },
   {
     name: 'gm_coach_prepare_plan_inputs',
@@ -1179,14 +1316,17 @@ const tools = [
   },
   {
     name: 'speediance_delete_saved_program',
-    description: 'Usuń dokładnie jeden zapisany szablon Speediance. Operacja jest nieodwracalna; część klientów API zgłasza, że usunięcie szablonu może także usunąć historię jego wykonań. Zanim poprosisz o zgodę, pobierz szablon narzędziem speediance_get_saved_program i pokaż nazwę, code oraz możliwe skutki. Wymagane są exact program_name, base_digest i confirm=true. GM Coach ponownie sprawdzi tożsamość, usuwa po numerycznym ID i sprawdza listę po usunięciu. Usunięcie szablonu kasuje też jego rezerwacje w kalendarzu (odczyt 1.0.726): pokaż daty, które znikną. verify_calendar_dates = daty do sprawdzenia odczytem kalendarza po usunięciu (calendarAfterDelete).',
+    description: 'Usuń dokładnie jeden zapisany szablon Speediance. Przed usunięciem GM Coach zapisuje lokalną kopię (treść, nazwa, kod, daty rezerwacji; odtworzenie: gm_coach_deletion_backups); nieudana kopia wstrzymuje usunięcie (deletion_backup_failed). Historii treningów kopia nie obejmuje; część klientów API zgłasza, że usunięcie szablonu może także usunąć historię jego wykonań. Zanim poprosisz o zgodę, pobierz szablon narzędziem speediance_get_saved_program i pokaż nazwę, code oraz możliwe skutki. Wymagane są exact program_name, base_digest i confirm=true. GM Coach ponownie sprawdzi tożsamość, usuwa po numerycznym ID i sprawdza listę po usunięciu. Usunięcie szablonu kasuje też jego rezerwacje w kalendarzu (odczyt 1.0.726): pokaż daty, które znikną. verify_calendar_dates = daty do sprawdzenia odczytem kalendarza po usunięciu (calendarAfterDelete). Szablon, którego Speediance nie pozwala odczytać (błąd API 98): zamiast base_digest podaj template_id, list_digest (z gm_coach_get_saved_plan_baselines output_view=audit, unavailable[].deleteWithoutBackup) i delete_without_backup=true. To usunięcie jest NIEODWRACALNE i bez kopii serii; powiedz to użytkownikowi przed zgodą. Dla szablonu, który da się odczytać, ta droga jest zablokowana.',
     inputSchema: {
-      type: 'object', required: ['program_code', 'program_name', 'base_digest', 'confirm'],
+      type: 'object', required: ['program_code', 'program_name', 'confirm'],
       properties: {
         profile: profileProperty(),
         program_code: { type: 'string', minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._-]+$' },
         program_name: { type: 'string', minLength: 1, maxLength: 80 },
-        base_digest: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+        base_digest: { type: 'string', pattern: '^[a-f0-9]{64}$', description: 'Wymagany dla każdego szablonu, który da się odczytać.' },
+        delete_without_backup: { type: 'boolean', const: true, description: 'Tylko przy błędzie API 98: użytkownik wie, że serii nie da się odczytać ani odtworzyć.' },
+        template_id: { type: 'integer', minimum: 1, description: 'Tylko z delete_without_backup: id z listy szablonów.' },
+        list_digest: { type: 'string', pattern: '^[a-f0-9]{64}$', description: 'Tylko z delete_without_backup: digest rekordu listy z odczytu audytowego.' },
         confirm: { type: 'boolean', const: true, description: 'Ustaw true wyłącznie po wyraźnej zgodzie użytkownika na skasowanie dokładnie tego szablonu po pokazaniu możliwego wpływu na historię.' },
         verify_calendar_dates: { type: 'array', maxItems: 62, items: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' }, description: 'Opcjonalnie: daty rezerwacji tego szablonu (np. z calendarConflict.options delete_conflicting_templates.templates[].dates); po usunięciu GM Coach odczyta kalendarz i potwierdzi, czy zniknęły.' }
       },
@@ -1195,7 +1335,7 @@ const tools = [
   },
   {
     name: 'speediance_schedule_saved_program',
-    description: 'Dodaj istniejący program po świeżym speediance_preview_saved_program_schedule i schedule_preview_id albo usuń jego rezerwację (add=false). Wyjątek quickTestSession dotyczy wyłącznie odzyskania rezerwacji wcześniej utworzonego testowego szablonu i wymaga zgodnego podglądu schedule-only; nie edytuje planu. To nie kasuje szablonu ani historii treningu. W obu przypadkach wymaga prawidłowej daty i jawnej zgody użytkownika jako confirm=true.',
+    description: 'Dodaj istniejący program po świeżym speediance_preview_saved_program_schedule i schedule_preview_id albo usuń jego rezerwację (add=false). Wyjątek quickTestSession dotyczy wyłącznie odzyskania rezerwacji wcześniej utworzonego testowego szablonu i wymaga zgodnego podglądu schedule-only; nie edytuje planu. To nie kasuje szablonu ani historii treningu. Usunięcie (add=false, program_code + dokładna nazwa + data z kalendarza) działa także dla szablonów, których nie da się odczytać (API 98). Przeniesienie treningu na inny dzień jednym wywołaniem: move_from (obecna data), date (nowa), program_code, base_digest z odczytu szablonu (deleteBaseDigest), confirm=true — bez nowej oceny, bo treść się nie zmienia; nowy dzień musi być wolny. W obu przypadkach wymaga prawidłowej daty i jawnej zgody użytkownika jako confirm=true.',
     inputSchema: {
       type: 'object',
       required: ['program_name', 'date', 'confirm'],
@@ -1205,6 +1345,8 @@ const tools = [
         program_name: { type: 'string', minLength: 1, maxLength: 80, description: 'Dokładna nazwa zapisanego programu Speediance.' },
         program_code: { type: 'string', minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._-]+$', description: 'Opcjonalny stabilny code z speediance_list_saved_programs. Użyj, gdy kilka szablonów ma tę samą nazwę.' },
         date: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Data rezerwacji YYYY-MM-DD.' },
+        move_from: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: '742: przenieś istniejącą rezerwację tego samego, niezmienionego szablonu z tej daty na date (tylko po wyraźnej zgodzie). Najpierw wpis i odczyt nowego terminu, potem usunięcie starego; przy niepowodzeniu stary termin zostaje.' },
+        base_digest: { type: 'string', pattern: '^[a-f0-9]{64}$', description: 'Wymagany tylko z move_from: baseDigest/deleteBaseDigest z odczytu szablonu.' },
         add: { type: 'boolean', default: true, description: 'true dodaje program do kalendarza; false usuwa wyłącznie rezerwację dla tego programu i dnia.' },
         quickTestSession: { type: 'boolean', const: true, description: 'Tylko dla odzyskania rezerwacji dokładnego testowego szablonu przez świeży quickTest schedule preview; nie zmienia dawki ani nie tworzy drugiego szablonu.' },
         confirm: { type: 'boolean', const: true, description: 'Ustaw true po wyraźnej zgodzie użytkownika w rozmowie na dokładne dodanie albo usunięcie tej rezerwacji.' }
@@ -1385,7 +1527,7 @@ const tools = [
         exercise_id: { type: 'integer', minimum: 1, description: 'ID ćwiczenia z bieżącego katalogu Speediance.' },
         movement_kind: { type: 'string', enum: ['strength', 'cardio', 'pilates', 'mat', 'bodyweight'], default: 'strength', description: 'Rodzaj wyniku. Użyj rodzaju potwierdzonego przez katalog GM; strength jest domyślny.' },
         exercise_name: { type: 'string', maxLength: 120, description: 'Dokładna nazwa z katalogu; wymagana dla cardio i używana do odróżnienia Row/Ski.' },
-        goal: { type: 'string', enum: ['strength', 'muscle', 'maintenance', 'endurance'] },
+        goal: { type: 'string', enum: ['strength', 'muscle', 'hypertrophy', 'maintenance', 'endurance'], description: 'hypertrophy = muscle (739).' },
         set_reps: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'integer', minimum: 1, maximum: 30 }, description: 'Powtórzenia zaplanowane dla kolejnych serii. Opcjonalny Labatt-reference obsługuje jawne 1–30; domyślny Customize zachowuje podane powtórzenia 1–20 i używa obserwowanego adaptera klienta referencyjnego: kolejny punkt RM, maksymalnie 20, zaokrąglenie do całej jednostki konta. To nie jest zmierzony RIR. Smart RM pozostaje osobnym presetem.' },
         duration_seconds: { type: 'integer', minimum: 1, maximum: 7200, description: 'Czas dla cardio albo ćwiczenia matowego; nie zamieniaj go na powtórzenia.' },
         intensity: { type: 'integer', minimum: 1, maximum: 10, description: 'Jawnie uzgodniona intensywność cardio 1–10; nie jest ustawieniem oporu maszyny.' },
@@ -1948,6 +2090,10 @@ async function assertSafeAccountsRoot() {
   }
 }
 
+/** 743 (live 1.0.742): the file keeps notes of every saved plan of the account; the old 256 KB bound stopped a cycle write
+after 9 of 16 templates. 100 template slots x ~8 KB stay far below this bound. */
+const PROGRAM_COACH_NOTES_MAX_BYTES = 8 * 1024 * 1024;
+
 async function readProgramCoachNotes(profile) {
   const paths = profilePaths(profile);
   await assertSafeAccountsRoot();
@@ -1957,7 +2103,7 @@ async function readProgramCoachNotes(profile) {
   }
   const stats = await optionalLstat(paths.programCoachNotes);
   if (!stats) return { version: 1, programs: {} };
-  if (!stats.isFile() || stats.isSymbolicLink() || stats.size > 256 * 1024) {
+  if (!stats.isFile() || stats.isSymbolicLink() || stats.size > PROGRAM_COACH_NOTES_MAX_BYTES) {
     throw new Error('Lokalny plik notatek programów GM Coach jest nieprawidłowy lub przekracza limit rozmiaru.');
   }
   let parsed;
@@ -1969,6 +2115,26 @@ async function readProgramCoachNotes(profile) {
   return parsed;
 }
 
+/** 744: notes, journal, dates and disk space of a cycle write, checked in the preview and before the first change on the account. */
+async function assertCycleWriteRoom(profile, sessions, occurrences, { copies = 0 } = {}) {
+  const paths = profilePaths(profile), store = await readProgramCoachNotes(profile);
+  const identityOf = session => createSavedPlanIdentity(session.plan, expandPlanForSerialization(session.plan), session.payload, '0'.repeat(64));
+  const info = await statfs(paths.dir).catch(() => null);
+  // a resumed write: the notes of its saved sessions are in the file already
+  const journals = await Promise.all((await readdir(paths.dir).catch(() => [])).filter(name => /^cycle-[a-f0-9]{64}\.json$/.test(name)).map(name => readFile(path.join(paths.dir, name), 'utf8').then(JSON.parse).catch(() => null)));
+  const kept = sessionsWithNotes(sessions, journals, store.programs);
+  const problems = cycleWriteProblems({ notesUsed: Buffer.byteLength(JSON.stringify(store), 'utf8'), notesNew: sessions.filter(session => !kept.has(session.sessionId)).reduce((sum, session) => sum + noteBytes(session, identityOf), 0), notesMax: PROGRAM_COACH_NOTES_MAX_BYTES,
+    sessions: sessions.length, occurrences, journalMax: CYCLE_JOURNAL_MAX_BYTES, freeBytes: info ? info.bavail * info.bsize : null, copies });
+  if (problems.length) throw writeRoomError(problems);
+}
+/** 744: saved templates of one cycle and the exercises whose kg are far too low (after the save and gm_coach_check_saved_loads). */
+async function readSavedCycleLoads(profile, cycle) {
+  const programs = [], unreadable = [];
+  const read = async rows => { const out = await dispatchWithCoachingMemory('gm_coach_get_saved_plan_baselines', { profile, program_codes: rows.map(row => row.code), output_view: 'full' }); for (const program of out?.programs ?? []) { const own = rows.find(row => row.code === program.code); programs.push({ ...program, session: own.session, weekFrom: own.weekFrom ?? 99, deload: own.deload, exercises: (program.exercises ?? []).map(exercise => ({ ...exercise, sets: baselineSets(exercise) })) }); } };
+  for (let i = 0; i < cycle.length; i += 4) { const rows = cycle.slice(i, i + 4); try { await read(rows); } catch { for (const row of rows) { try { await read([row]); } catch { unreadable.push(row.name); } } } }
+  const resolver = createCatalogResolver((await currentExerciseCatalog(profile)).exercises ?? []), catalogRows = new Map(resolver.rows().map(row => [row.actionLibraryId, row]));
+  return { programs, unreadable, low: findLowSavedLoads(programs, id => catalogRows.get(id) ?? null) };
+}
 async function writeProgramCoachNotes(profile, programs) {
   const paths = profilePaths(profile);
   await assertSafeAccountsRoot();
@@ -1976,8 +2142,8 @@ async function writeProgramCoachNotes(profile, programs) {
   if (!directory || !directory.isDirectory() || directory.isSymbolicLink()) {
     throw new Error('Nie można bezpiecznie zapisać notatek programu GM Coach.');
   }
-  const serialized = `${JSON.stringify({ version: 1, programs }, null, 2)}\n`;
-  if (Buffer.byteLength(serialized, 'utf8') > 256 * 1024) throw new Error('Notatki programów GM Coach przekraczają limit rozmiaru.');
+  const serialized = `${JSON.stringify({ version: 1, programs })}\n`;
+  if (Buffer.byteLength(serialized, 'utf8') > PROGRAM_COACH_NOTES_MAX_BYTES) throw new Error('Notatki programów GM Coach przekraczają limit rozmiaru.');
   const existing = await optionalLstat(paths.programCoachNotes);
   if (existing && (!existing.isFile() || existing.isSymbolicLink())) throw new Error('Plik notatek programów GM Coach nie jest bezpiecznym zwykłym plikiem.');
   const temporary = `${paths.programCoachNotes}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
@@ -3500,7 +3666,10 @@ function validateTrainingResearchSources(evidence) {
     const blockedType = findBlockedPublicationType(canonicalRecord.publicationTypes);
     if (blockedType) throw new Error(`Źródło ${source.id}: PubMed oznacza tę publikację jako „${blockedType}”; nie może być użyta jako dowód.`);
     const publicationTypesKey = (record) => JSON.stringify([...record.publicationTypes].map(type => type.trim().toLowerCase()).sort());
-    for (const batchId of source.researchBatchIds) {
+    // 742 (live 1.0.741: the server's own source, narrowed to one category for the cycle review, was refused five times): every
+    // category is already confirmed by another batch; a real batch of the same PMID for a category not declared here is left out.
+    const usedBatchIds = source.researchBatchIds.filter(batchId => { const checks = source.coveredCategories.map(category => verifyCategoryInBatch(batchId, category)); return checks.some(result => result.valid) || !checks.every(result => result?.reason === 'category_not_searched_in_batch') || !trainingResearch.getBatch?.(batchId)?.sources?.some(item => 'pubmed:' + item.pmid === source.researchSourceId); });
+    for (const batchId of usedBatchIds) {
       const batchChecks = source.coveredCategories.map(category => ({ category, result: verifyCategoryInBatch(batchId, category) }));
       const matches = batchChecks.map(check => check.result).filter(result => result.valid);
       if (!matches.length) {
@@ -3517,6 +3686,7 @@ function validateTrainingResearchSources(evidence) {
     }
     return {
       ...source,
+      ...(usedBatchIds.length < source.researchBatchIds.length ? { researchBatchIds: usedBatchIds } : {}),
       title: canonicalRecord.title,
       publicationDate: canonicalRecord.publicationDate || String(canonicalRecord.year),
       url: canonicalRecord.url,
@@ -3589,6 +3759,13 @@ async function validatePlanForProfile(plan, profile, expectedFingerprint = null,
       ...(exerciseRecord?.kind ? { movementKind: exerciseRecord.kind } : {})
     });
   });
+  // 739: typeof guard only for test fixtures that execute this fragment without module imports (in the server it is always imported).
+  if (plan.supersetBlocks?.length && typeof assertSupersetSetupCompatibility === 'function') {
+    await assertSupersetSetupCompatibility(plan.supersetBlocks, resolvedExercises, async exercise => {
+      const metadata = await getExerciseApiMetadata(profile, exercise.id);
+      return typeof metadata?.detail?.accessories === "string" ? cableSetupOf(metadata.detail) : null;
+    });
+  }
   // Catalog canonicalization must not leave scientific decisions bound to an older title/entry.
   const decisionEvidence = quickTestSession || scienceDeclined ? [] : normalizeEvidenceCoverage(evidence, plan.decisionEvidence, resolvedExercises,
     plan.warmup, plan.postWorkoutStretching, plan.supersetBlocks, resolvedRecoveryContext);
@@ -3739,6 +3916,28 @@ async function loginProfileNative(profile, regionOverride = null, expectedBindin
   await storeProfileSession({ profile, email: config.email, rawCache: JSON.stringify(session), credentialStore, sessionContext: { region, loginClientType } });
 }
 
+/** 744: positions in seconds whose exercise the catalog runs on repetitions, with timed substitutes; and exercises the catalog leaves open. */
+function catalogUnitProblems(plan, catalog) {
+  const timed = Array.isArray(plan?.exercises) && plan.exercises.some(exercise => Array.isArray(exercise?.sets) && exercise.sets.some(set => ['sec', 'seconds'].includes(set?.unit)));
+  if (!timed) return { mismatches: [], unconfirmed: [] };
+  const recordOf = id => catalog.exerciseRecordsById.get(id), first = planUnitProblems(plan, recordOf);
+  return first.mismatches.length ? planUnitProblems(plan, recordOf, createCatalogResolver(catalog.exercises ?? [...catalog.exerciseRecordsById.values()]).rows()) : first;
+}
+/** gm_coach_check_plan_draft with the units of the catalog (reads the catalog only for a draft with sets in seconds). */
+async function checkPlanDraftWithCatalog(args) {
+  const { profile: wantedProfile, ...draftArgs } = args ?? {};
+  const draftCheck = checkPlanDraft(draftArgs);
+  // 744: seconds for a repetitions exercise are found here too (catalog of the connected account; without it the check says so)
+  const list = value => Array.isArray(value) ? value : [];
+  const plans = draftArgs.plan ? [{ id: 'plan', plan: draftArgs.plan }] : [...list(draftArgs.sessionTemplates).map(row => ({ id: row?.templateId, plan: row?.plan })), ...list(draftArgs.sessions).map(row => ({ id: row?.sessionId, plan: row?.plan }))];
+  if (!plans.some(row => list(row.plan?.exercises).some(exercise => list(exercise?.sets).some(set => ['sec', 'seconds'].includes(set?.unit))))) return draftCheck;
+  let catalog = null; try { catalog = await currentExerciseCatalog(await resolveProfile(wantedProfile)); } catch { catalog = null; }
+  if (!catalog) return { ...draftCheck, catalogUnits: 'not_checked' };
+  const units = plans.map(row => ({ id: row.id, ...catalogUnitProblems(row.plan, catalog) }));
+  const found = units.flatMap(row => row.mismatches.map(item => ({ code: 'duration_for_reps_exercise', sessionId: row.id, exercise: item.exercise, section: item.section, hint: item.message, substitutes: item.substitutes }))), unsure = [...new Set(units.flatMap(row => row.unconfirmed))];
+  return { ...draftCheck, ok: draftCheck.ok && !found.length, issueCount: draftCheck.issueCount + found.length, issues: [...found, ...draftCheck.issues].slice(0, 12), issueGroups: found.length ? [{ code: 'duration_for_reps_exercise', count: found.length, examples: found.slice(0, 3).map(row => ({ sessionId: row.sessionId, exercise: row.exercise })) }, ...draftCheck.issueGroups] : draftCheck.issueGroups,
+    warnings: unsure.length ? [...draftCheck.warnings, { code: 'catalog_unit_unconfirmed', exercises: unsure }] : draftCheck.warnings, catalogUnits: 'checked' };
+}
 /** U2: weighted ramp-up (warmup) sets are fixed light Customize loads; Smart RM sets only main-work load. Applies to new plans and previews. */
 function assertRampUpNotSmartRm(plan) {
   for (const [index, exercise] of plan.exercises.entries()) {
@@ -3750,6 +3949,11 @@ function normalizePlan(args, storedProfileData = {}, exerciseCatalog = null, imp
   // Fail fast with every independent structural input error at once (codes in plan-input-issues.mjs).
   // typeof guard keeps isolated VM extractions of normalizePlan (tests) working; production always has the import.
   if (typeof assertPlanInputIssues === 'function') assertPlanInputIssues(args);
+  // 744: seconds for an exercise the catalog runs on repetitions would be saved as repetitions (single preview, edit, cycle)
+  if (typeof catalogUnitProblems === 'function' && exerciseCatalog?.exerciseRecordsById) {
+    const { mismatches } = catalogUnitProblems(args, exerciseCatalog);
+    if (mismatches.length) throw Object.assign(new Error(mismatches.map(row => row.message).join('\n')), { guardCode: 'plan_input_invalid', inputIssueCode: 'duration_for_reps_exercise', guardDetails: { inputIssues: mismatches.slice(0, 20).map(row => ({ code: 'duration_for_reps_exercise', path: `exercises[${row.index}].sets`, exercise: row.exercise, substitutes: row.substitutes })) } });
+  }
   if (args?.isDeload !== undefined && typeof args.isDeload !== 'boolean') throw new Error('isDeload musi być wartością boolean; nie wnioskuj go z nazwy planu.');
   if (args?.cycleContext !== undefined && (!args.cycleContext || typeof args.cycleContext !== 'object' || Array.isArray(args.cycleContext) || !Number.isSafeInteger(args.cycleContext.week) || args.cycleContext.week < 1 || args.cycleContext.week > 104 || !Number.isSafeInteger(args.cycleContext.deloadWeek) || args.cycleContext.deloadWeek < 1 || args.cycleContext.deloadWeek > 104 || Object.keys(args.cycleContext).some(key => !['week', 'deloadWeek'].includes(key)))) throw new Error('cycleContext wymaga wyłącznie zweryfikowanych week i deloadWeek z zakresu 1–104.');
   const cycleWeek = args?.cycleContext?.week;
@@ -4658,6 +4862,16 @@ async function profileSelectionNoteFor(requestedProfile, usedProfile) {
   } catch { return null; }
 }
 // 732: kept inside the catalog-helper range (before parseNonNegativePresetId), outside resolveProfile…cycleContinuations.
+// 739: cycleDraftRef merge for speediance_preview_training_cycle with the 737 hint for gm_coach_build_cycle refs.
+async function mergeCycleDraftRefWithHint(args, draftBinding) {
+  try { return await cycleDraftRefStore.merge(args, draftBinding); }
+  catch (error) {
+    // 737: a gm_coach_build_cycle ref without a compiled preview is not preview input; name the right call instead of "expired".
+    let buildDraft = false; try { buildDraft = typeof buildCycleDraftStore === 'object' && !!buildCycleDraftStore.peek(args.cycleDraftRef); } catch { buildDraft = false; }
+    if (buildDraft && error && typeof error.message === 'string') error.message += '\n[GM Coach 737] Ten cycleDraftRef jest szkicem gm_coach_build_cycle (zachowanym na dysku): wywołaj gm_coach_build_cycle z {"profile":"<profil>","cycleDraftRef":"' + args.cycleDraftRef + '"} — serwer odtworzy ten sam plan i poda podgląd.';
+    throw error;
+  }
+}
 function parseNonNegativePresetId(value) {
   const parsed = Number.isSafeInteger(value)
     ? value
@@ -5301,7 +5515,50 @@ async function assertQuickTestCalendarTargetDayFree(profile, deviceType, date) {
   return { date, month, coverage, calendarDigest: createHash('sha256').update(JSON.stringify(calendar)).digest('hex') };
 }
 
-async function scheduleTemplate(profile, deviceType, templateCode, date, add = true, beforeSend = null, dispatchCheckpoint = null, finalDispatchCheck = null) {
+// 744: copies of deleted plans, workout review, missed workouts, exercise swap (followup-tools.mjs). Only existing server paths are handed over.
+const followupTools = createFollowupTools({
+  resolveProfile: wanted => resolveProfile(wanted), readProfileConfig: profile => readProfileConfig(profile), configFingerprint: (config, password) => profileConfigFingerprint(config, password), accountFingerprint: config => savedIdentityAccountFingerprint(config),
+  profileDir: profile => profilePaths(profile).dir, pendingPath: (profile, name) => scopedProgramPendingPath(profilePaths(profile), name), api: (profile, apiPath) => speedianceApiRequest(profile, apiPath), guardBlock: (code, message) => guardBlock(code, message),
+  freshReads: profile => gmApiThrottle.invalidateProfile(profile), bindMemory: async profile => { await observeCoachingMemory(profile); await observeAccessoryConfirmations(profile); }, withLock: (profile, run) => withProfileMutationLock(profile, run), readCoachNotes: profile => readProgramCoachNotes(profile), saveCoachNote: (profile, code, note) => saveProgramCoachNote(profile, code, note), approvals: writeApprovals,
+  getTemplate: (profile, deviceType, code) => getSavedTemplateByCode(profile, deviceType, code, { exactCodeLookup: true }), listTemplates: (profile, deviceType) => readSavedCustomTemplatesForRead(profile, deviceType, speedianceApiRequest),
+  dispatch: (name, args) => dispatch(name, args), scopedReviews: (name, args) => dispatchScopedSwap(dispatch, name, args),
+  schedule: (profile, deviceType, code, date, add, finalCheck) => scheduleTemplate(profile, deviceType, code, date, add, null, null, finalCheck),
+  createTemplate: (profile, body, beforeSend) => speedianceApiRequest(profile, '/app/v2/customTrainingTemplate', { method: 'POST', body, beforeSend }),
+  verifyCreated: (profile, deviceType, response, before, payload, context, directCodeRequired) => resolveNewTemplateCode(profile, deviceType, response, before, payload, context, { directCodeRequired }),
+  requestNotSent: (error, profile) => isRequestNotSent(error, profile, '/app/v2/customTrainingTemplate'), capacityRejection: (error, profile) => isTemplateCapacityRejection(error, profile),
+  staticContext: async (profile, config, template) => {
+    const context = await resolveProfileStaticProtocolContext(profile, config), exerciseMetadataByAction = new Map();
+    if (template.actionLibraryList.some(action => String(action.completionMethod).split(',').map(value => value.trim()).includes('5'))) {
+      const catalog = await currentExerciseCatalog(profile);
+      for (const action of template.actionLibraryList) { const record = catalog.exerciseRecordsById.get(Number(action.groupId)); if (record?.dataStatTypeStatus === 'available' && record.dataStatType === 6) exerciseMetadataByAction.set(`${action.groupId}:${action.actionLibraryId}`, record); }
+    }
+    return { ...context, exerciseMetadataByAction };
+  },
+  describeTemplate: async (profile, template) => (await buildReadableSavedTemplate(template, profile, undefined, undefined, null, false)).exercises.map(row => ({ name: row.exerciseName, sets: row.sets.map(set => [set.displayDose, set.displayLoad].filter(Boolean).join(' · ')) })),
+  mobileSessions: async (profile, days) => (await createNativeWorkoutReader({ apiRead: apiPath => speedianceApiRequest(profile, apiPath), deviceType: (await readProfileConfig(profile)).config.deviceType }).workoutsReport(days)).mobileSessions,
+  trainingProfile: profile => readTrainingProfileRecord(profile), catalog: profile => currentExerciseCatalog(profile), ownedEquipment: profile => readOwnedEquipment(profile),
+  oneRepMaxes: async ({ profile, fingerprint }) => [...observedAccountOneRepMaxList(profile, fingerprint).map(row => ({ ...row, value: row.value ?? row.oneRepMax })), ...(await savedCycleOneRepMaxes(profile).catch(() => [])).map(row => ({ ...row, value: row.oneRepMax }))].filter(row => row.value > 0),
+  research: query => trainingResearch.search(query), researchById: query => trainingResearch.fetchByIds(query),
+  // the plan as it was reviewed when it is still the saved one; otherwise rebuilt from the account template
+  fullPlan: async (profile, config, template) => {
+    const context = await resolveProfileStaticProtocolContext(profile, config), currentWire = buildSavedTemplateUpdatePayload(template, context), accountFingerprint = savedIdentityAccountFingerprint(config);
+    const record = await readReviewedPlanRecord(profilePaths(profile).dir, template.code).catch(() => null), clean = plan => ({ ...plan, exercises: stripReadDerivedPlanFields(plan.exercises).exercises });
+    const pick = (value, keys) => Object.fromEntries(keys.filter(key => value?.[key] !== undefined).map(key => [key, value[key]])), intent = pick(record?.plan, ['isDeload', 'cycleContext', 'deloadLoadOverride']);
+    if (record?.retainedPortableSource?.status === 'retained') try {
+      const original = exportRetainedPortableSource({ record: record.retainedPortableSource, accountFingerprint, templateCode: template.code, wireDigest: savedTemplateDigest(template) }).originalPublicPrescription;
+      if (original?.exercises?.length) return { plan: structuredClone({ ...pick(original, ['rationale', 'warmup', 'postWorkoutStretching', 'supersetBlocks', 'exercises']), ...intent }), source: 'reviewed' };
+    } catch { /* the template changed since the review: use the account template */ }
+    if (record?.plan) {
+      let status = 'missing'; try { status = reconcileSavedPlanIdentity(record.savedPlanIdentity, currentWire, accountFingerprint).status; } catch { status = 'invalid'; }
+      if (record.accountFingerprint === accountFingerprint && reconcileSavedSourceRecord({ record, identityStatus: status, currentWire, accountFingerprint }).status === 'matched') return { plan: structuredClone(clean({ ...pick(record.plan, ['rationale', 'warmup', 'postWorkoutStretching', 'supersetBlocks', 'exercises']), ...intent })), source: 'reviewed' };
+    }
+    const unit = (await getAccountWeightUnitDetails(profile).catch(() => null))?.unit, rebuilt = reconstructPortableSourceFromAccountTemplate({ currentWire, templateCode: template.code, name: template.name, staticWeightUnit: context.staticLoadProtocol === 'account-unit-verbatim' ? context.accountUnit ?? 'kg' : 'lb', accountUnit: context.accountUnit ?? unit, staticLoadProtocol: context.staticLoadProtocol });
+    if (rebuilt.status === 'unavailable') throw new Error('Planu nie da się odtworzyć do edycji: ' + (rebuilt.detail ?? rebuilt.reason) + '.');
+    return { plan: planFromAccountSource(rebuilt.sourceArchive?.prescription, template), source: 'account-template' };
+  }
+});
+
+async function scheduleTemplate(profile, deviceType, templateCode, date, add = true, beforeSend = null, dispatchCheckpoint = null, finalDispatchCheck = null, { retryUncertain = false } = {}) {
   assertWritableDeviceType(deviceType);
   const readCalendar = async () => {
     const month = date.slice(0, 7);
@@ -5337,9 +5594,11 @@ async function scheduleTemplate(profile, deviceType, templateCode, date, add = t
     templateCode,
     deviceType,
     add,
+    ...(retryUncertain ? { retryUncertain } : {}),
     beforeDispatch: async markCalendarDispatch => {
       if (beforeSend) await beforeSend();
       if (add) await assertCalendarTargetClear();
+      else if (typeof followupTools === 'object') await followupTools.backupReservation(profile, (await readProfileConfig(profile)).config, templateCode, date); // 744: copy before the removal
       if (dispatchCheckpoint) await dispatchCheckpoint();
       await markCalendarDispatch();
     },
@@ -6023,8 +6282,8 @@ function cyclePreviewSchema() {
 }
 function cycleReviewSchema() {
   const schema = programSchema();
-  return { type: 'object', additionalProperties: false, required: ['cyclePreviewId', 'rationale', 'evidence', 'decisionEvidence'], properties: {
-    cyclePreviewId: { type: 'string', pattern: '^[a-f0-9]{48}$' }, rationale: schema.properties.rationale,
+  return { type: 'object', additionalProperties: false, required: ['cyclePreviewId'], properties: {
+    cyclePreviewId: { type: 'string', pattern: '^[a-f0-9]{48}$', description: 'Pierwsze wywołanie: także rationale, evidence i decisionEvidence. Gdy odpowiedź da nextCall (cycle_style_review_required), wystarczy cyclePreviewId + styleCompatibilityReview: serwer użyje i ponownie sprawdzi tę samą ocenę naukową.' }, rationale: schema.properties.rationale,
     prepareStyleReview: {type:'boolean',description:'true zwraca niezatwierdzony zakres stylu i digest bieżącej naukowej oceny; niczego nie zapisuje ani nie autoryzuje.'}, styleCompatibilityReview: cycleStyleReviewSchema, evidence: schema.properties.evidence, decisionEvidence: { ...schema.properties.decisionEvidence, minItems: 4, maxItems: 4 }
   } };
 }
@@ -6382,6 +6641,8 @@ function validateCycleExecutableChanges(input, facts, chargeComparison) {
       targetPrescription: targetRows.length ? 'actual-prescribed-sessions' : 'zero-prescribed-sessions', baselineStatus: 'actual-working-week' };
     const comparison = compareWeeklyPrescriptions(comparableRows(baselineRows), comparableRows(targetRows), chargeComparison);
     let reduced = false, unsafeOrUnknown = false;
+    // 739 (live: biceps/triceps entries 3+1+1 regrouped in the deload → added-set/positive delta per entry): sets count per exercise.
+    const notIncreased = typeof deloadExerciseSetTotalsNotIncreased === 'function' ? deloadExerciseSetTotalsNotIncreased(comparableRows(baselineRows), comparableRows(targetRows)) : new Set();
     // Deload guard validates comparable main-work reduction only. Non-main
     // changes are separately disclosed, never implied to reduce whole-session
     // physiological stress; their individual justification remains scientific.
@@ -6389,10 +6650,11 @@ function validateCycleExecutableChanges(input, facts, chargeComparison) {
       if (exercise.section !== 'main') continue;
       if (exercise.status === 'unmatched') { if (exercise.reason === 'removed-occurrence') reduced = true; else unsafeOrUnknown = true; continue; }
       if (exercise.deltaLocalPrescribedSets < 0) reduced = true;
-      if (exercise.deltaLocalPrescribedSets > 0) unsafeOrUnknown = true;
+      const regrouped = notIncreased.has(exercise.catalogId);
+      if (exercise.deltaLocalPrescribedSets > 0 && !regrouped) unsafeOrUnknown = true;
       for (const set of exercise.sets) {
         if (set.rir?.status === 'presence-changed') unsafeOrUnknown = true;
-        if (set.status === 'unmatched') { if (set.reason === 'removed-set') reduced = true; else unsafeOrUnknown = true; continue; }
+        if (set.status === 'unmatched') { if (set.reason === 'removed-set') reduced = true; else if (!(regrouped && set.reason === 'added-set')) unsafeOrUnknown = true; continue; }
         if (set.deltaAmount < 0 || set.load?.delta < 0 || set.level && set.level.to < set.level.from || set.targetIntensity && set.targetIntensity.to < set.targetIntensity.from) reduced = true;
         if (set.deltaAmount > 0 || set.deltaRestSeconds < 0 || set.rir.status === 'known' && set.rir.delta < 0 || set.load?.delta > 0 || set.mode.from !== set.mode.to || set.machinePreset && set.machinePreset.from !== set.machinePreset.to || set.machineRmLevel && set.machineRmLevel.to < set.machineRmLevel.from || set.level && set.level.to > set.level.from || set.targetIntensity && set.targetIntensity.to > set.targetIntensity.from) unsafeOrUnknown = true;
       }
@@ -6955,6 +7217,7 @@ async function dispatchWithCoachingMemory(name, args = {}) {
       assertAccessoryConfirmationsUnchanged(existingApproval.accessoryConfirmations, accessoryConfirmations);
     }
   }
+  if (typeof followupTools === 'object' && FOLLOWUP_TOOL_NAMES.has(name)) return followupTools.dispatch(name, args); // 744
   if (scalableCycleToolNames.has(name)) return dispatchScalableCycle(name, args);
   if(args.importedRmPolicyId!==undefined&&!['speediance_preview_program','speediance_create_program','speediance_preview_saved_program_update','speediance_preview_saved_program_schedule'].includes(name))throw Error('Imported selector migration is unsupported for this workflow.');
   switch (name) {
@@ -7271,7 +7534,8 @@ async function dispatchWithCoachingMemory(name, args = {}) {
       if (!Array.isArray(args.queries) || args.queries.some((entry) => !TRAINING_EVIDENCE_CATEGORIES.includes(entry?.category))) {
         throw new Error('Każde zapytanie PubMed musi wskazywać obsługiwaną kategorię decyzji treningowej.');
       }
-      const rawBatch = await trainingResearch.search({ queries: args.queries, maxResultsPerQuery: args.maxResultsPerQuery, broadenEmpty: true });
+      // 739 (live: maxResultsPerQuery 8 → INVALID_LIMIT, one wasted round): an integer above 5 is clamped at the tool (the registry keeps its strict check).
+      const rawBatch = await trainingResearch.search({ queries: args.queries, maxResultsPerQuery: Number.isSafeInteger(args.maxResultsPerQuery) && args.maxResultsPerQuery > 5 ? 5 : args.maxResultsPerQuery, broadenEmpty: true });
       const emptyNextActions = typeof emptySearchNextActions === 'function' ? emptySearchNextActions(rawBatch.queries) : undefined;
       const batch = emptyNextActions ? { ...rawBatch, nextActions: emptyNextActions } : rawBatch;
       if (typeof recentResearchBatchIds !== 'undefined' && typeof rawBatch?.batchId === 'string') { recentResearchBatchIds.push(rawBatch.batchId); while (recentResearchBatchIds.length > 8) recentResearchBatchIds.shift(); }
@@ -7285,11 +7549,11 @@ async function dispatchWithCoachingMemory(name, args = {}) {
       return expandTrainingSchedule(args);
     }
     case 'gm_coach_check_plan_draft':
-      return checkPlanDraft(args ?? {});
+      return checkPlanDraftWithCatalog(args);
     case 'speediance_preview_training_cycle': {
       // 703: cycleDraftRef merges a partial correction into the previous complete input; the merged input is validated from scratch.
       let draftRef = null; const draftBinding = typeof cycleDraftRefBinding === 'function' ? cycleDraftRefBinding : null;
-      if (draftBinding && args && typeof args === 'object' && Object.hasOwn(args, 'cycleDraftRef')) args = await cycleDraftRefStore.merge(args, draftBinding);
+      if (draftBinding && args && typeof args === 'object' && Object.hasOwn(args, 'cycleDraftRef')) args = await (typeof mergeCycleDraftRefWithHint === 'function' ? mergeCycleDraftRefWithHint : (a, b) => cycleDraftRefStore.merge(a, b))(args, draftBinding);
       if (draftBinding && args && typeof args === 'object') try { draftRef = cycleDraftRefStore.save(args, await draftBinding(args.profile)); } catch { draftRef = null; }
       const draftArgs = args;
       try { return await (async () => { const result = await (async () => {
@@ -7308,10 +7572,13 @@ async function dispatchWithCoachingMemory(name, args = {}) {
         }
         // Read-only preparation is bounded; a late result is discarded and never stored as a preview.
         const previewProgress = { ready: 0 };
-        const prepared = await boundCyclePreviewPreparation(prepareTrainingCycle(input, profile, { previewCache: true, progress: previewProgress }), input.sessions.length, undefined, previewProgress)
+        let prepared = await boundCyclePreviewPreparation(prepareTrainingCycle(input, profile, { previewCache: true, progress: previewProgress }), input.sessions.length, undefined, previewProgress)
           // 698: science-gate failure lists every incomplete session/category and runs one bounded research search; the gate itself is unchanged.
           .catch(async error => { if (typeof attachCycleScienceGaps === 'function') await attachCycleScienceGaps(error, input, { trainingResearch, preflight: plan => preflightEvidenceExercises(plan), isScienceError: e => classifyGuardError(e) === 'science_gate' }); throw error; })
           .catch(error => { if (typeof collectCycleExpectedDecisions === 'function' && (error?.guardCode === 'science_decision_mismatch' || /wartość nie odpowiada znormalizowanej wartości/.test(String(error?.message ?? '')))) { try { error.guardDetails = { ...(error.guardDetails ?? {}), expectedDecisionsAllSessions: collectCycleExpectedDecisions(input) }; } catch { /* diagnostics only */ } } throw error; });
+        // 737: same plan after an MCP restart → the persisted frozen context of the first preview (same key) is adopted.
+        if (typeof loadFrozenCycleContext === 'function' && typeof adoptFrozenCycleContext === 'function') { const persisted = loadFrozenCycleContext(prepared); if (persisted) prepared = adoptFrozenCycleContext(persisted, prepared); else if (typeof persistFrozenCycleContext === 'function') persistFrozenCycleContext(prepared); }
+        if (typeof assertCycleWriteRoom === 'function') await assertCycleWriteRoom(profile, prepared.sessions ?? [], input.occurrences); // 744
         const publicCycle = publicTrainingCycle(prepared);
         const draftBytes = Buffer.byteLength(JSON.stringify({ input, prepared }), 'utf8');
         cycleJsonClone({ input, prepared }, 16_000_000);
@@ -7349,6 +7616,11 @@ async function dispatchWithCoachingMemory(name, args = {}) {
         cyclePreviews.delete(reviewInput.cyclePreviewId);
         throw new Error('Cycle preview expired or does not exist. Prepare a new complete cycle preview.');
       }
+      // 744: only the style assessment was missing → the science part of the previous call is used again and validated again below
+      const scienceFields = ['rationale', 'evidence', 'decisionEvidence'];
+      if (draft.pendingReview && scienceFields.every(key => reviewInput[key] === undefined)) Object.assign(reviewInput, cycleJsonClone(draft.pendingReview));
+      const missingScience = scienceFields.filter(key => reviewInput[key] === undefined && (key === 'rationale' || draft.scienceDeclinedByUser !== true));
+      if (missingScience.length) throw Object.assign(new Error('Ocena cyklu wymaga pól: ' + missingScience.join(', ') + '. Samo styleCompatibilityReview wystarczy dopiero po odpowiedzi z nextCall dla tego podglądu.'), { guardCode: 'plan_input_invalid' });
       const profile = draft.prepared.profile;
       return withProfileMutationLock(profile, async () => {
         if (cyclePreviews.get(reviewInput.cyclePreviewId) !== draft || draft.expiresAt <= Date.now()) throw new Error('Cycle preview expired during review.');
@@ -7364,8 +7636,14 @@ async function dispatchWithCoachingMemory(name, args = {}) {
         const normalized = normalizeTrainingEvidence(reviewInput.rationale, scienceDeclinedByUser ? [] : reviewInput.evidence, { allowEmpty: scienceDeclinedByUser });
         const verified = validateTrainingResearchSources(normalized.evidence);
         const decisions = scienceDeclinedByUser ? [] : normalizeCycleEvidenceCoverage(verified, reviewInput.decisionEvidence, current.facts.bindingValues);
-        if (reviewInput.prepareStyleReview === true) return {styleReviewPreparation:true,styleCompatibility:current.facts.styleCompatibility,scientificReviewDigest:cycleStyleScienceDigest(normalized.evidence,decisions),mutationAuthorized:false,scientificApproval:false};
-        const styleCompatibilityReview = assertCycleStyleReview(current.facts.styleCompatibility, reviewInput.styleCompatibilityReview, cycleStyleScienceDigest(normalized.evidence, decisions));
+        const scientificReviewDigest = cycleStyleScienceDigest(normalized.evidence, decisions);
+        // 744: a missing style assessment keeps the science part of this call for the next one; the assessment itself stays with the coach
+        const styleNextCall = { tool: 'gm_coach_review_training_cycle', arguments: { cyclePreviewId: reviewInput.cyclePreviewId, styleCompatibilityReview: { scopeDigest: current.facts.styleCompatibility?.scopeDigest, scientificReviewDigest, decision: '<Twoja ocena>', rationale: '<Twoje uzasadnienie>' } } };
+        const keepScience = () => { draft.pendingReview = cycleJsonClone({ rationale: reviewInput.rationale, evidence: reviewInput.evidence, decisionEvidence: reviewInput.decisionEvidence }); };
+        if (reviewInput.prepareStyleReview === true) { keepScience(); return {styleReviewPreparation:true,styleCompatibility:current.facts.styleCompatibility,scientificReviewDigest,nextCall:styleNextCall,mutationAuthorized:false,scientificApproval:false}; }
+        let styleCompatibilityReview;
+        try { styleCompatibilityReview = assertCycleStyleReview(current.facts.styleCompatibility, reviewInput.styleCompatibilityReview, scientificReviewDigest); }
+        catch (error) { if (error?.guardCode === 'cycle_style_review_required') { keepScience(); error.guardDetails = { nextCall: styleNextCall }; } throw error; }
         validateEvidenceExcerptAnchors(decisions, verified);
         if (cyclePreviews.get(reviewInput.cyclePreviewId) !== draft || draft.expiresAt <= Date.now()) throw new Error('Cycle preview expired during research checks.');
         draft.review = { rationale: normalized.rationale, evidence: normalized.evidence, decisions, styleCompatibilityReview, styleScienceDigest: cycleStyleScienceDigest(normalized.evidence, decisions), ...(scienceDeclinedByUser ? { scienceDeclinedByUser: true } : {}) };
@@ -7377,7 +7655,8 @@ async function dispatchWithCoachingMemory(name, args = {}) {
       });
     }
     case 'speediance_execute_training_cycle': {
-      cycleExactKeys(args, ['profile', 'cyclePreviewId', 'confirm', ...(Object.hasOwn(args, 'approve_template_deletions') ? ['approve_template_deletions'] : [])], 'cycle execution');
+      cycleExactKeys(args, ['profile', 'cyclePreviewId', 'confirm', ...(Object.hasOwn(args, 'approve_template_deletions') ? ['approve_template_deletions'] : []), ...(Object.hasOwn(args, 'replace_reservations') ? ['replace_reservations'] : [])], 'cycle execution');
+      const replacedReservations = args.replace_reservations === undefined ? null : normalizeReplacedReservations(args.replace_reservations);
       if (args.confirm !== true) throw new Error('Cycle execution requires explicit user approval of all displayed sessions and dates. Po zgodzie użytkownika: {"profile":"<profil>","cyclePreviewId":"<z podglądu>","confirm":true} (approve_template_deletions tylko gdy podgląd go wymaga).');
       const profile = await resolveProfile(args.profile), draft = cyclePreviews.get(args.cyclePreviewId);
       if (!draft?.review || draft.prepared.profile !== profile || draft.expiresAt <= Date.now()) throw new Error('Fresh reviewed cycle for this exact profile is required.');
@@ -7416,6 +7695,8 @@ async function dispatchWithCoachingMemory(name, args = {}) {
               `Zapis cyklu wstrzymany przed jakąkolwiek zmianą na koncie: nierozstrzygnięty wcześniejszy zapis pojedynczego programu koliduje z tym cyklem (${colliding.map(formatPendingProgramWrite).join('; ')}). Następny krok: gm_coach_reconcile_pending_program_write z marker_id — sprawdzi konto bez zapisu i oznaczy zapis jako zapisany albo niezapisany; gdy nie da się tego ustalić, poda użytkownikowi opcje.`,
               { pendingProgramWrites: colliding.map(publicPendingProgramWrite) });
           }
+          if (typeof assertCycleWriteRoom === 'function') await assertCycleWriteRoom(profile, current.sessions ?? [], current.facts.occurrences, { copies: (replacedReservations?.length ?? 0) + (args.approve_template_deletions?.length ?? 0) }); // 744
+          if (typeof followupTools === 'object') await followupTools.preflight(profile, (replacedReservations?.length ?? 0) + (args.approve_template_deletions?.length ?? 0)); // 744: room for every copy before the first change
           const dossierDigest = cycleHash({ prescriptionDigest: current.facts.prescriptionDigest, contextDigest: current.contextDigest });
           const rows = current.facts.occurrences.map(({ date, occurrenceId, sessionId }) => ({ date, occurrenceId, sessionId }));
           if (new Set(rows.map(row => row.date)).size !== rows.length) throw new Error('Current calendar executor supports one cycle reservation per day; do not overwrite or merge same-day sessions.');
@@ -7474,6 +7755,7 @@ async function dispatchWithCoachingMemory(name, args = {}) {
               return await send();
             }
           };
+          let reservationSwap = null;
           const checkCalendar = async record => {
             const { templates, complete } = await cycleTemplateList();
             const codes = templates.map(getTemplateCode);
@@ -7491,7 +7773,7 @@ async function dispatchWithCoachingMemory(name, args = {}) {
               const absent = inspectTemplateReservationReadback(data, { date: row.date, templateCode: 'cycle-validation-sentinel', deviceType: config.deviceType, add: false });
               if (!absent.verified) throw new Error('Calendar coverage/shape unavailable; cycle mutation blocked.');
               const day = data.find(day => day.date === row.date);
-              const reservations = day.trainingPlanList.filter(plan => classifyCalendarTemplateEntry(plan)?.isReservation);
+              const reservations = day.trainingPlanList.filter(plan => { const entry = classifyCalendarTemplateEntry(plan); return entry?.isReservation && !(entry.code !== code && reservationSwap?.approves(row.date, entry.code)); });
               if (reservations.length && (!code || reservations.some(plan => classifyCalendarTemplateEntry(plan)?.code !== code) || reservations.length !== 1)) conflictSeen = true;
             }
             if (conflictSeen) {
@@ -7552,6 +7834,20 @@ async function dispatchWithCoachingMemory(name, args = {}) {
               }
             }
           }
+          if (!continuationIdentity) {
+            // 742: names of a finished cycle are never used again for another plan
+            const planned = new Map(saving.sessions.map(row => [row.sessionId, row.executionDigest]));
+            for (const file of adoptableJournals) {
+              let old; try { old = JSON.parse(await readFile(file, 'utf8')); } catch { continue; }
+              if (typeof isCompleteCycleJournal !== 'function' || !isCompleteCycleJournal(old) || Object.entries(old.sessions).every(([id, entry]) => planned.get(id) === entry.executionDigest)) continue;
+              let source = null; try { source = JSON.parse(await readFile(file.replace(/\.json$/, '.source.json'), 'utf8'))?.sourceArgs; } catch { source = null; }
+              const tag = typeof cycleTagOfArgs === 'function' && source ? cycleTagOfArgs(source) : null;
+              if (tag && current.sessions.some(session => parseTemplateName(session.payload?.name)?.cycleTag === tag)) throw Object.assign(new Error('Ten znacznik cyklu (' + tag + ') ma już zapisany w całości wcześniejszy plan. Poprawiony plan to nowy cykl: odśwież szkic w gm_coach_build_cycle (cycleDraftRef), serwer nada nowy znacznik, potem ocena i zapis. Nic nie wysłano i niczego nie trzeba usuwać.'), { code: 'cycle_tag_in_use' });
+            }
+            if (typeof createReservationSwap === 'function') reservationSwap = await createReservationSwap({ file: path.join(paths.dir, 'reservation-swap-' + cycleHash([saving.sessions.map(({ sessionId, executionDigest }) => [sessionId, executionDigest]), saving.occurrences]) + '.json'), approved: replacedReservations, profile,
+              readDay: async date => { const data = await calendarFor(date); const seen = inspectTemplateReservationReadback(data, { date, templateCode: 'cycle-validation-sentinel', deviceType: config.deviceType, add: false }); if (!seen.verified) throw new Error('Kalendarz dnia ' + date + ' nieczytelny; stary termin zostaje.'); return data.find(day => day.date === date).trainingPlanList; },
+              remove: async ({ date, code }) => scheduleTemplate(profile, config.deviceType, code, date, false, null, null, (cfg, pwd) => { if (cfg && profileConfigFingerprint(cfg, pwd) !== current.profileFingerprint) throw new Error('Konto zmieniło się przed zwolnieniem terminu.'); }, { retryUncertain: true }) });
+          }
           let result;
           // 725: the exact preview input of this journal (written once, never overwritten) so a partial write can be finished
           // with exactly this plan later, even when a new build would differ (account state, new version).
@@ -7559,6 +7855,9 @@ async function dispatchWithCoachingMemory(name, args = {}) {
           try { result = await executeTrainingCycle({ adoptableJournals, journalPath: continuationIdentity?.journalPath??path.join(paths.dir, `cycle-${dossierDigest}.json`), accountFingerprint: savedIdentityAccountFingerprint(config), prescriptionDigest: continuationIdentity?.prescriptionDigest??dossierDigest, continuationCheckpointFloor:draft.continuation?.checkpointFloor??null,
             isRequestNotSent: (error, operation) => isRequestNotSent(error, profile, operation === 'create' ? '/app/v2/customTrainingTemplate' : '/app/templateReservation'),
             sessions: saving.sessions.map(({ sessionId, executionDigest }) => ({ sessionId, executionDigest })), occurrences: saving.occurrences, revalidate, checkCalendar, verifySession,
+            ...(reservationSwap ? { releaseReservation: row => reservationSwap.release(row.date), releaseOtherReservations: async () => { await revalidate(); await reservationSwap.releaseOthers(rows.map(row => row.date)); },
+              // 742: an uncertain write of a date is repeated only when a fresh complete read shows the day without it and time has passed
+              reservationNotApplied: async (row, code, entry) => Date.now() - (Date.parse(entry.dispatchedAt ?? '') || 0) >= 60_000 && inspectTemplateReservationReadback(await calendarFor(row.date), { date: row.date, templateCode: code, deviceType: config.deviceType, add: false }).verified === true } : {}),
             isDefinitiveCreateRejection: error => capacityRefusedErrors.has(error),
             reconcileSession: async (session, entry) => {
               // The exact code returned by the uncertain POST was journaled before readback; verifySession reads it exactly.
@@ -7645,10 +7944,11 @@ async function dispatchWithCoachingMemory(name, args = {}) {
                 if (draft.expiresAt <= Date.now()) throw new Error('Cycle review expired after dispatch checkpoint.');
                 draft.assertAuthorization?.();
                 draft.continuation?.assertCurrent(config,current);
-              });
+              }, reservationSwap ? { retryUncertain: true } : {});
             },
             verifyReservation: async (row, code) => inspectTemplateReservationReadback(await calendarFor(row.date), { date: row.date, templateCode: code, deviceType: config.deviceType, add: true }).verified === true
           }); } catch (error) {
+            if (reservationSwap?.started() && error instanceof Error) { const swap = reservationSwap.summary(); error.reservationSwap = swap; error.message += ' Podmiana terminów przerwana: nowe szablony są zapisane, stare szablony zostają. Zwolnione stare terminy: ' + (swap.released.map(row => row.date + ' ' + (row.name ?? row.code)).join(', ') || 'brak') + '; nadal stare: ' + (swap.stillBooked.map(row => row.date).join(', ') || 'brak') + '. Dokończ: ten sam plan i to samo wywołanie zapisu (lista jest zapisana na dysku; bez duplikatów). Gdy odpowiedź Speediance była niepewna, odczekaj minutę: serwer sprawdzi kalendarz i dopiero wtedy powtórzy wpis.'; }
             // Coded, non-fatal: the API refused a create for lack of template space (or a detected limit leaves no room).
             // Nothing was deleted; the refused session stays re-creatable in the journal; deletion needs explicit approval.
             if (error?.code === 'GM_COACH_CALENDAR_CONFLICT' && error.calendarConflict) {
@@ -7674,6 +7974,26 @@ async function dispatchWithCoachingMemory(name, args = {}) {
               progress: typeof cycleExecutionProgress === 'function' ? await cycleExecutionProgress(profile, current.sessions.map(row => row.sessionId)).catch(() => null) : null,
               nextStep: error.message, note: 'Wcześniej zweryfikowane sesje i daty zostają w dzienniku; po zgodzie użytkownika ponowne wywołanie z approve_template_deletions wznawia cykl od odrzuconej sesji, bez duplikatów i bez ponawiania niepewnych zapisów.' };
           }
+          let savedLoads = null;
+          if (typeof readSavedCycleLoads === 'function' && typeof saveLoadNotes === 'function') try {
+            // 744: the notes and gm_coach_check_saved_loads use the same kg of the account and the same comparison
+            const cycle = current.sessions.flatMap(session => { const code = result.programs[session.sessionId]?.templateCode, name = session.payload?.name, parsed = typeof name === 'string' ? parseTemplateName(name) : null; return code ? [{ code, name, session: parsed?.session ?? session.sessionId, weekFrom: parsed?.weekFrom, deload: parsed?.deload === true }] : []; });
+            const planned = Object.fromEntries(cycle.map(row => [row.code, []])); for (const [sessionId, program] of Object.entries(result.programs)) planned[program.templateCode] = draft.loadNotes?.sessions?.[sessionId] ?? [];
+            const read = await readSavedCycleLoads(profile, cycle), notes = { ...planned, ...savedLoadNotes(read.programs, read.low, planned) }, language = draft.loadNotes?.language ?? 'pl';
+            await saveLoadNotes(paths.dir, notes, language).catch(() => {});
+            savedLoads = cycle.flatMap(row => notes[row.code]?.length ? [{ template: row.name ?? row.code, lines: loadNoteLines(notes[row.code], language) }] : []);
+          } catch { savedLoads = null; }
+          if (savedLoads?.length) result = { ...result, loadAdjustmentNotes: savedLoads, loadAdjustmentHow: 'OBOWIĄZKOWO przekaż te uwagi użytkownikowi; przypomnij je przy pokazywaniu treningu na dany dzień.' };
+          if (!savedLoads && draft.loadNotes?.sessions && typeof saveLoadNotes === 'function') {
+            const byCode = {}, rows = Object.entries(result.programs).filter(([sessionId]) => draft.loadNotes.sessions[sessionId]?.length);
+            for (const [sessionId, program] of rows) byCode[program.templateCode] = draft.loadNotes.sessions[sessionId];
+            // the kg Speediance really computed replace the guess (best effort: the note stays without it)
+            for (const code of Object.keys(byCode)) { try { const read = await dispatchWithCoachingMemory('gm_coach_get_saved_plan_baselines', { profile, program_codes: [code] }); byCode[code] = settleLoadNotes(byCode[code], read?.programs?.[0]?.exercises ?? []); } catch { /* unreadable: keep */ } }
+            try { await saveLoadNotes(paths.dir, byCode, draft.loadNotes.language); } catch { /* the result below still names them */ }
+            const lines = rows.flatMap(([, program]) => byCode[program.templateCode].length ? [{ template: current.sessions.find(session => result.programs[session.sessionId]?.templateCode === program.templateCode)?.payload?.name ?? program.templateCode, lines: loadNoteLines(byCode[program.templateCode], draft.loadNotes.language) }] : []);
+            if (lines.length) result = { ...result, loadAdjustmentNotes: lines, loadAdjustmentHow: 'OBOWIĄZKOWO przekaż te uwagi użytkownikowi; przypomnij je przy pokazywaniu treningu na dany dzień.' };
+          }
+          if (reservationSwap) { const swap = reservationSwap.summary(); result = { ...result, replacedReservations: swap, oldTemplatesHow: 'Stare szablony zostały na koncie bez terminów. Usuń je tylko, gdy użytkownik tego chce: speediance_delete_saved_program dla każdego kodu z replacedReservations.oldTemplates (nieodwracalne, może usunąć historię wykonań).' }; }
           return { ...result, profile, deloadPolicy: cycleJsonClone(current.facts.organization.deloadPolicy), cyclePrescriptionDigest: current.facts.prescriptionDigest, calendarReadbackVerified: true, note: 'Programy i daty zweryfikowano odczytem. Dziennik blokuje ponowne tworzenie/rezerwacje po niepewnym wyniku; wpis nie uruchamia maszyny automatycznie ani nie monitoruje readiness-triggered.' };
         } finally { draft.executing = false; }
       });
@@ -7827,7 +8147,10 @@ async function dispatchWithCoachingMemory(name, args = {}) {
           note: 'Wynik dotyczy wyłącznie propozycji w rozmowie. Czas, cardio intensity i opór taśmy są osobnymi rodzajami dawki; nie są obciążeniem ani rmLevel.'
         };
       }
-      if (args.goal !== undefined && !['strength', 'muscle', 'maintenance', 'endurance'].includes(args.goal)) throw new Error('Dla ćwiczenia siłowego goal musi być strength, muscle, maintenance albo endurance.');
+      // 739: one goal vocabulary across tools (preview trainingGoal uses hypertrophy); a unit without any anchor is ignored.
+      if (args.goal === 'hypertrophy') args.goal = 'muscle';
+      if (args.unit !== undefined && args.one_rep_max === undefined && args.working_weight === undefined && args.working_reps === undefined) delete args.unit;
+      if (args.goal !== undefined && !['strength', 'muscle', 'maintenance', 'endurance'].includes(args.goal)) throw new Error('Dla ćwiczenia siłowego goal musi być strength, muscle (= hypertrophy), maintenance albo endurance.');
       if (args.goal === undefined) return {
         profile: await resolveProfile(args.profile),
         exerciseId: args.exercise_id,
@@ -8113,7 +8436,12 @@ async function dispatchWithCoachingMemory(name, args = {}) {
       }
       const draftStore = {
         save: async input => buildCycleDraftStore.save(input, await cycleDraftRefBinding(input?.profile)),
-        alias: async (previewRef, buildRef) => { buildCycleDraftAliases.set(previewRef, buildRef); while (buildCycleDraftAliases.size > 64) buildCycleDraftAliases.delete(buildCycleDraftAliases.keys().next().value); },
+        // 740: which plan the last preview of this draft really got (tables are drawn from it)
+        annotate: async (ref, key, value) => typeof buildCycleDraftStore.annotate === 'function' ? buildCycleDraftStore.annotate(ref, key, value) : false,
+        alias: async (previewRef, buildRef) => { buildCycleDraftAliases.set(previewRef, buildRef); while (buildCycleDraftAliases.size > 64) buildCycleDraftAliases.delete(buildCycleDraftAliases.keys().next().value);
+          // 737: both directions persisted — build_cycle accepts the preview ref and speediance_preview_training_cycle accepts the build ref after an MCP restart.
+          try { if (typeof buildCycleDraftStore.alias === 'function') buildCycleDraftStore.alias(previewRef, buildRef); } catch { /* in-memory alias still valid */ }
+          try { if (typeof cycleDraftRefStore === 'object' && typeof cycleDraftRefStore.alias === 'function') cycleDraftRefStore.alias(buildRef, previewRef); } catch { /* optional */ } },
         peek: async ref => {
           let entry;
           try { entry = buildCycleDraftStore.peek(ref); } catch (error) { if (!buildCycleDraftAliases.has(ref)) throw error; entry = buildCycleDraftStore.peek(buildCycleDraftAliases.get(ref)); }
@@ -8191,9 +8519,14 @@ async function dispatchWithCoachingMemory(name, args = {}) {
         return out; };
       // 734: account 1RM already read in this session (no new account read here).
       const observedOneRepMaxes = async wanted => { if (typeof observedAccountOneRepMaxList !== 'function') return []; const profile = await resolveProfile(wanted ?? buildArgs.profile); const state = await readProfileConfig(profile); return observedAccountOneRepMaxList(profile, profileConfigFingerprint(state.config, state.password)); };
+      // 740: the plan stored for writing under a cyclePreviewId (exact preview input); null = expired
+      const previewSource = async id => { const entry = typeof cyclePreviews === 'object' ? cyclePreviews.get(id) : null; return entry && entry.expiresAt > Date.now() ? entry.sourceArgs ?? null : null; };
       const confirmedSupersetPairs = async wanted => readSupersetPairs(await resolveProfile(wanted ?? buildArgs.profile));
       const keepSupersetPairs = async (pairs, wanted) => storeSupersetPairs(await resolveProfile(wanted ?? buildArgs.profile), pairs);
-      const result = await runBuildCycle(buildArgs, { unilateralLookup, confirmedSupersetPairs, keepSupersetPairs, resolveExercise, draftStore, precheckEvidence, preferredActionIds, loadPreviousVariants, loadPreviousPrograms, recoveryBinding, preferenceFields, recentResearch, profileData, observedOneRepMaxes, overrideAuthorizes: typeof overrideAuthorizes === 'function' ? overrideAuthorizes : undefined, recordOverride: typeof recordOverride === 'function' ? recordOverride : undefined, preflight: plan => preflightEvidenceExercises(plan), library: loadScienceLibrary(),
+      // 739: server-side science draft: generic category queries only; the batch is registered like a normal search.
+      const autoResearch = typeof trainingResearch === 'undefined' ? undefined : async query => { const batch = await trainingResearch.search(query); if (typeof recentResearchBatchIds !== 'undefined' && typeof batch?.batchId === 'string') { recentResearchBatchIds.push(batch.batchId); while (recentResearchBatchIds.length > 8) recentResearchBatchIds.shift(); } return batch; };
+      const autoResearchById = typeof trainingResearch === 'undefined' || typeof trainingResearch.fetchByIds !== 'function' ? undefined : async query => { const batch = await trainingResearch.fetchByIds(query); if (typeof recentResearchBatchIds !== 'undefined' && typeof batch?.batchId === 'string') { recentResearchBatchIds.push(batch.batchId); while (recentResearchBatchIds.length > 8) recentResearchBatchIds.shift(); } return batch; };
+      const result = await runBuildCycle(buildArgs, { autoResearch, autoResearchById, unilateralLookup, confirmedSupersetPairs, keepSupersetPairs, resolveExercise, draftStore, previewSource, keepLoadNotes: async (id, notes) => { const entry = typeof cyclePreviews === 'object' ? cyclePreviews.get(id) : null; if (entry) entry.loadNotes = notes; }, previewPayload: async id => { const sessions = typeof cyclePreviews === 'object' ? cyclePreviews.get(id)?.prepared?.sessions : null; return Array.isArray(sessions) ? new Map(sessions.map(session => [session.sessionId, session.payload?.actionLibraryList])) : null; }, savedCycleOneRepMaxes: async wanted => typeof savedCycleOneRepMaxes === 'function' ? savedCycleOneRepMaxes(await resolveProfile(wanted ?? buildArgs.profile)) : [], completedCycles: async () => typeof completedCyclePlans === 'function' ? completedCyclePlans(await resolveProfile(buildArgs.profile)) : [], precheckEvidence, preferredActionIds, loadPreviousVariants, loadPreviousPrograms, recoveryBinding, preferenceFields, recentResearch, profileData, observedOneRepMaxes, overrideAuthorizes: typeof overrideAuthorizes === 'function' ? overrideAuthorizes : undefined, recordOverride: typeof recordOverride === 'function' ? recordOverride : undefined, preflight: plan => preflightEvidenceExercises(plan), library: loadScienceLibrary(),
         preview: previewArgs => dispatchWithCoachingMemory('speediance_preview_training_cycle', previewArgs),
         describeError: error => { const code = classifyGuardError(error); return { code, message: String(error?.message ?? error).split('\n[GM Coach 703]')[0] }; } });
       return { ...result, catalogStatus };
@@ -8629,7 +8962,9 @@ async function dispatchWithCoachingMemory(name, args = {}) {
       const profile = await resolveProfile(args.profile);
       const { config } = await readProfileConfig(profile);
       const result = await speedianceApiRequest(profile, `/app/v5/trainingCalendar/monthNew?date=${encodeURIComponent(month)}&selectedDeviceType=${encodeURIComponent(config.deviceType)}`);
-      return markReadOnlyProgramResult({ profile, month, deviceType: config.deviceType, calendar: result.data, calendarCoverage: inspectCalendarReadCoverage(result.data, { month, deviceType: config.deviceType }), note: 'To wyłącznie odczyt istniejącego stanu kalendarza Speediance; nie utworzono ani nie zmieniono programu. API jest reverse-engineered.' });
+      const monthNotes = typeof readLoadNotes === 'function' && Array.isArray(result.data) ? await readLoadNotes(profilePaths(profile).dir) : {}, noted = new Map();
+      for (const day of Array.isArray(result.data) ? result.data : []) for (const plan of day?.trainingPlanList ?? []) if (plan?.isFinish === 0 && monthNotes[plan.code]?.notes?.length) noted.set(plan.code, { title: plan.title, dates: [...(noted.get(plan.code)?.dates ?? []), day.date], lines: loadNoteLines(monthNotes[plan.code].notes, monthNotes[plan.code].language) });
+      return markReadOnlyProgramResult({ profile, month, deviceType: config.deviceType, ...(noted.size ? { loadAdjustmentNotes: [...noted.values()] } : {}), calendar: result.data, calendarCoverage: inspectCalendarReadCoverage(result.data, { month, deviceType: config.deviceType }), note: 'To wyłącznie odczyt istniejącego stanu kalendarza Speediance; nie utworzono ani nie zmieniono programu. API jest reverse-engineered.' });
     }
     case 'speediance_get_period_statistics': {
       if (args.consent_to_read_speediance !== true) throw new Error('Odczyt statystyk okresu wymaga zgody użytkownika.');
@@ -8707,7 +9042,7 @@ async function dispatchWithCoachingMemory(name, args = {}) {
     }
     case 'gm_coach_get_saved_plan_baselines': {
       cycleExactKeys(args,['profile','program_codes','output_view'],'saved plan baselines');
-      if(args.output_view!==undefined&&!['full','identity'].includes(args.output_view))throw new Error('Unknown saved baseline output_view.');
+      if(args.output_view!==undefined&&!['full','identity','audit'].includes(args.output_view))throw new Error('Unknown saved baseline output_view.');
       if (!Array.isArray(args.program_codes) || args.program_codes.length < 1 || args.program_codes.length > 4 || new Set(args.program_codes).size !== args.program_codes.length || args.program_codes.some(code=>typeof code!=='string'||!/^[A-Za-z0-9._-]{1,128}$/.test(code))) throw new Error(Array.isArray(args.program_codes) && args.program_codes.length > 4 ? 'gm_coach_get_saved_plan_baselines przyjmuje najwyżej 4 kody na wywołanie; podano ' + args.program_codes.length + '. Nic nie odczytano; pominięte byłyby: ' + args.program_codes.slice(4).join(', ') + '. Podziel kody na wywołania po 4.' : 'Provide 1–4 unique exact saved program codes. Przykład: {"profile":"<profil>","program_codes":["<kod z speediance_list_saved_programs>"]}.');
       const profile=await resolveProfile(args.profile);
       const {config}=await readProfileConfig(profile);
@@ -8720,6 +9055,21 @@ async function dispatchWithCoachingMemory(name, args = {}) {
         if (readable.exercises.length>100 || readable.exercises.some(row=>!Array.isArray(row.sets)||row.sets.length>40)) throw new Error('Saved baseline exceeds bounded read limit.');
         return {code:template.code,name:template.name,baseDigest:savedTemplateDigest(template),exerciseCatalogRead:readable.exerciseCatalogRead,displayWeightUnit:readable.displayWeightUnit,exercises:readable.exercises.map(row=>({groupId:row.exerciseId,actionLibraryId:row.actionLibraryId,name:row.exerciseName,nameStatus:row.exerciseNameStatus,loadType:row.loadType,sets:row.sets.map(set=>({set:set.set,unit:set.unit,unitResolution:set.unitResolution,rawWorkValue:set.rawWorkValue,displayDose:set.displayDose,side:set.side,sideLabel:set.sideLabel,loadType:set.loadType,displayLoad:set.displayLoad,loadUnit:set.loadUnit,restSeconds:set.restSeconds,restStatus:set.restStatus,sportModeCode:set.sportModeCode,resistanceModeName:set.resistanceModeName}))}))};
       };
+      if(args.output_view==='audit'){
+        const programs=[], unavailable=[];
+        for(const code of args.program_codes){
+          try { programs.push(await readBaseline(code)); }
+          catch(error){
+            if(error?.code!=='SPEEDIANCE_APP_VERSION_REQUIRED') throw error;
+            // 739: partial fallback from the list record (actionInfoList: order + ids, no sets) — never verified.
+            const listed=(observedSnapshot?.templates??[]).find(row=>row?.code===code);
+            unavailable.push({code,reason:error.code,apiCode:98,...(listed&&typeof partialReadFromActionInfoList==='function'?{partialRead:partialReadFromActionInfoList(listed)}:{}),...(listed&&typeof listRecordDigest==='function'?{deleteWithoutBackup:{program_code:code,program_name:listed.name,template_id:Number(listed.id),list_digest:listRecordDigest(listed),warning:'Tylko na wyraźne życzenie: speediance_delete_saved_program z tymi polami, delete_without_backup=true i confirm=true. Nieodwracalne; serii tego szablonu nie da się odczytać ani odtworzyć.'}}:{})});
+          }
+          await assertUnitMemoryAccountCurrent(profile,readBinding);
+        }
+        return {view:'audit',readComplete:unavailable.length===0,programs,unavailable,
+          writeAuthorized:false,verified:false};
+      }
       const firstProgram=await readBaseline(args.program_codes[0]);
       const remaining=await Promise.allSettled(args.program_codes.slice(1).map(readBaseline));
       await assertUnitMemoryAccountCurrent(profile,readBinding);
@@ -8741,7 +9091,23 @@ async function dispatchWithCoachingMemory(name, args = {}) {
         }
         return {profile,programSummary,identities:[...identities.values()],unresolved,identityComplete:unresolved.length===0,readOnly:true,programCreatedByThisCall:false,writeAuthorized:false, note:'Observed saved-template IDs only. Exact catalog variant and accessory preflight still required; this view omits set dose.'};
       }
-      return {profile,programSummary,programs,...(typeof analyzeSavedProgramStructure==='function'?{programStructure:analyzeSavedProgramStructure(programs)}:{}),readOnly:true,programCreatedByThisCall:false,writeAuthorized:false,note:'Every requested code is listed in programSummary. programStructure lists weeks/blocks/deload, per-exercise week-to-week progression, techniques and suggestedBaseline (last working week before deload). Preserve all sets; exact catalog variant/accessories, dose, science and preview remain separate gates.'};
+      return {profile,programSummary,programs,...(typeof SMART_RM_LEGEND==='string'?{loadLegend:SMART_RM_LEGEND}:{}),...(typeof analyzeSavedProgramStructure==='function'?{programStructure:analyzeSavedProgramStructure(programs)}:{}),readOnly:true,programCreatedByThisCall:false,writeAuthorized:false,note:'Every requested code is listed in programSummary. programStructure lists weeks/blocks/deload, per-exercise week-to-week progression, techniques and suggestedBaseline (last working week before deload). Preserve all sets; exact catalog variant/accessories, dose, science and preview remain separate gates.'};
+    }
+    case 'gm_coach_check_saved_loads': {
+      cycleExactKeys(args, ['profile', 'cycle_tag'], 'saved loads check');
+      const profile = await resolveProfile(args.profile);
+      const listed = (await dispatchWithCoachingMemory('speediance_list_saved_programs', { profile }))?.programs ?? [];
+      const named = listed.map(row => ({ row, parsed: parseTemplateName(row.name) })).filter(({ parsed }) => parsed?.scheme === 'gm-726');
+      const tag = args.cycle_tag ?? [...named].sort((a, b) => (Number(b.row.id) || 0) - (Number(a.row.id) || 0))[0]?.parsed.cycleTag;
+      const cycle = named.filter(({ parsed }) => parsed.cycleTag === tag);
+      if (!cycle.length) return { profile, cycleTag: tag ?? null, status: 'not_found', note: 'Nie znaleziono szablonów cyklu na widocznej liście (API zwraca najwyżej 50). Podaj cycle_tag.', readOnly: true };
+      const { programs, unreadable, low } = await readSavedCycleLoads(profile, cycle.map(({ row, parsed }) => ({ code: row.code, name: row.name, session: parsed.session, weekFrom: parsed.weekFrom, deload: parsed.deload })));
+      const stored = await readLoadNotes(profilePaths(profile).dir), notes = savedLoadNotes(programs, low, Object.fromEntries(programs.map(row => [row.code, stored[row.code]?.notes ?? []])));
+      const noted = programs.flatMap(program => { const lines = loadNoteLines(notes[program.code].filter(note => !low.some(row => row.code === program.code && row.actionLibraryId === note.actionLibraryId))); return lines.length ? [{ template: program.name, lines }] : []; });
+      return { profile, cycleTag: tag, status: low.length ? 'low_loads' : 'ok', checkedTemplates: programs.length, ...(unreadable.length ? { unreadable } : {}), ...(noted.length ? { otherNotes: noted } : {}),
+        lowLoads: low.map(row => ({ template: row.name, program_code: row.code, exercise: row.exercise, savedKg: row.savedKg, percent1RM: row.percent1RM, replaced: row.replaced, replacedKg: row.replacedKg, suggestedKg: row.suggestedKg, ...(row.why.length ? { cautiousBecause: row.why } : {}), note: loadNoteLines([{ exercise: row.exercise, x: row.savedKg, y: row.suggestedKg }])[0] })),
+        ...(low.length ? { firstSet: FIRST_SET_HOW, fix: { adjust: 'Smart RM zostaje: ustaw suggestedKg na maszynie w pierwszej serii; po tym treningu Speediance ma własny wynik do wyliczeń.', new_plan: 'gm_coach_build_cycle z cycleDraftRef tego planu i refreshSources:true: serwer weźmie kg z tych szablonów, przy równie dobrych ćwiczeniach wybierze to, którego ciężar konto zna, i poda spodziewane kg. Pokaż nowy podgląd, oceń, a po zgodzie zapisz przez speediance_execute_training_cycle z replace_reservations (stary plan działa, dopóki nowy nie jest zapisany i sprawdzony).' } } : {}),
+        loadLegend: SMART_RM_LEGEND, comparison: 'Porównywane są tylko ćwiczenia tej samej rodziny, sprzętu i pracy stron; suggestedKg to ostrożny szacunek, zaokrąglony w dół.', readOnly: true, writeAuthorized: false };
     }
     case 'gm_coach_prepare_plan_inputs': {
       const { planned_exercises: plannedExercises, ...planInputArgs } = args ?? {};
@@ -8851,7 +9217,10 @@ async function dispatchWithCoachingMemory(name, args = {}) {
         readResult.savedReadSemanticMetadataReadOnly={mode:'existing-account-bound-semantic-catalog',purpose:'preserve saved dose/load semantics including countType conflicts and Vita',maximumCatalogGET:256,forcedSameProgramDetailGETPerInvocation:1,detailGETCost:'One exact same-program detailByCode GET on every enriched invocation, including each continuation; may be additional versus legacy list-body read. Separate from K direct preset detail GETs plus one shared metadata batch GET for K attempted groups and cold catalogue cost.',requestCounts:readMetrics(),catalogCacheBinding:'same-account-region-client-device',catalogRetrievedAt:readable.exerciseCatalogRead?.retrieval?.retrievedAt??null,catalogCacheStatus:readable.exerciseCatalogRead?.retrieval?.cacheStatus??'unreported',historyHealthRead:false,recoveryAllowed:false,coldCacheCost:'Full existing returned-category catalog may be read; this is not exact-plan-only metadata or a measured speed improvement.',continuationPreconditionsCheckedBeforeCatalog:true};
       }
       if(readResult.nativeStaticDisplayReadOnly?.rows?.length)readResult.note+=' Do pojedynczej komórki Obciążenie użyj humanLoadPresentationReadOnly po dokładnym actionIndex/set/actionLibraryId. Zachowane oryginalne displayLoad i diagnostyka pozostają danymi technicznymi, nie drugą obowiązkową komórką tabeli. Istotny rzeczywisty konflikt konta/protokołu wyjaśnij raz pod tabelą. To odczyt widoku producenta, bez upoważnienia do zapisu.';
-      return presentSavedRead(readResult,{outputView});
+      const presentedRead = presentSavedRead(readResult,{outputView});
+      // 742: the day is never shown without the note about the first load of its new exercises
+      const dayNotes = typeof readLoadNotes === 'function' ? (await readLoadNotes(profilePaths(profile).dir))[template.code] : null;
+      return dayNotes?.notes?.length ? { ...presentedRead, loadAdjustmentNotes: loadNoteLines(dayNotes.notes, dayNotes.language) } : presentedRead;
       };
       if(enriched)return withSavedPresetReadScope({profile,accountScope:unitMemoryAccountFingerprint(readBinding),region:config.region,loginClientType:readBinding.loginClientType,deviceType:config.deviceType,programCode:enriched.programCode},(permitTemplateGroups,readMetrics)=>withSavedHeaderDiagnosticScope({profile,accountFingerprint:unitMemoryAccountFingerprint(readBinding),region:config.region,loginClientType:readBinding.loginClientType,deviceType:config.deviceType,code:enriched.programCode},()=>executeSavedRead(permitTemplateGroups,readMetrics)));
       return headerDiagnostic ? withSavedHeaderDiagnosticScope({profile,accountFingerprint:unitMemoryAccountFingerprint(readBinding),region:config.region,loginClientType:readBinding.loginClientType,deviceType:config.deviceType,code:capturedProgramCode},executeSavedRead) : executeSavedRead();
@@ -8878,6 +9247,8 @@ async function dispatchWithCoachingMemory(name, args = {}) {
         const editContext = await savedEditOccurrenceContext(profile, current, baseline, approval.plan, generated, config, approval.staticLoadContext, args.allowed_changes);
         const proposed = reconcileSavedEditPayload(baseline, generated, editContext, { allowedChanges: args.allowed_changes, generatedPresetDefaults: true });
         editDiff = diffSavedEditPayloads(baseline, proposed, editContext);
+        // 739: per-exercise set total of the wire payload = the approved plan (no merged/duplicated entries).
+        if (typeof assertSavedEditSetTotals === 'function') assertSavedEditSetTotals(generated, proposed);
         approval.editOccurrenceMapping = editContext.savedEditOccurrenceMapping ?? null;
         assertSavedEditScope(editDiff, args.allowed_changes);
         approval.editPatch = args.smart_rm_conversion !== undefined || args.resistance_mode_updates !== undefined
@@ -9205,17 +9576,32 @@ async function dispatchWithCoachingMemory(name, args = {}) {
     }
     case 'speediance_delete_saved_program': {
       if (args.confirm !== true) throw new Error('Kasowanie zablokowane: wymagana jest wyraźna zgoda użytkownika po pokazaniu nazwy, kodu i skutków. Po zgodzie: {"profile":"<profil>","program_code":"<kod>","program_name":"<dokładna nazwa>","base_digest":"<baseDigest z speediance_get_saved_program>","confirm":true}.');
-      if (typeof args.base_digest !== 'string' || !/^[a-f0-9]{64}$/.test(args.base_digest)) throw new Error('Przed kasowaniem pobierz speediance_get_saved_program i przekaż jego baseDigest (w widoku presentation: deleteBaseDigest).');
+      const withoutBackup = args.delete_without_backup === true;
+      if (!withoutBackup && (args.template_id !== undefined || args.list_digest !== undefined)) throw new Error('template_id i list_digest służą tylko do usunięcia nieczytelnego szablonu z delete_without_backup=true.');
+      if (withoutBackup && (args.base_digest !== undefined || !Number.isSafeInteger(args.template_id) || args.template_id < 1 || !/^[a-f0-9]{64}$/.test(args.list_digest ?? ''))) throw new Error('delete_without_backup wymaga template_id i list_digest z gm_coach_get_saved_plan_baselines (output_view=audit), bez base_digest.');
+      if (!withoutBackup && (typeof args.base_digest !== 'string' || !/^[a-f0-9]{64}$/.test(args.base_digest))) throw new Error('Przed kasowaniem pobierz speediance_get_saved_program i przekaż jego baseDigest (w widoku presentation: deleteBaseDigest).');
       if (typeof args.program_name !== 'string' || !args.program_name.trim()) throw new Error('Podaj dokładną nazwę szablonu widoczną w speediance_get_saved_program.');
       const profile = await resolveProfile(args.profile);
       return withProfileMutationLock(profile, async () => {
         const { config } = await readProfileConfig(profile);
         assertWritableDeviceType(config.deviceType);
-        const current = await getSavedTemplateByCode(profile, config.deviceType, args.program_code, { exactCodeLookup: true });
-        if (current.name !== args.program_name.trim() || savedTemplateDigest(current) !== args.base_digest) {
+        if (typeof followupTools === 'object') followupTools.freshReads(profile); // 744: the copy and the version check use the state of now
+        let current;
+        if (withoutBackup) {
+          // 742: only a confirmed API 98 opens this path; the identity comes from a list read right before the DELETE
+          let unreadable = false;
+          try { await getSavedTemplateByCode(profile, config.deviceType, args.program_code, { exactCodeLookup: true }); }
+          catch (error) { if (error?.code !== 'SPEEDIANCE_APP_VERSION_REQUIRED') throw error; unreadable = true; }
+          if (!unreadable) throw new Error('Ten szablon da się odczytać. Usuń go zwykłą drogą: speediance_get_saved_program i base_digest (deleteBaseDigest). Niczego nie skasowano.');
+          current = identifyListedTemplate((await getVerifiedSavedCustomTemplates(profile, config.deviceType, speedianceApiRequest)).templates, { code: args.program_code, name: args.program_name.trim(), id: args.template_id });
+          if (listRecordDigest(current) !== args.list_digest) throw new Error('Rekord szablonu na liście zmienił się od odczytu. Niczego nie skasowano; odczytaj go ponownie i poproś o zgodę.');
+        } else current = await getSavedTemplateByCode(profile, config.deviceType, args.program_code, { exactCodeLookup: true });
+        if (!withoutBackup && (current.name !== args.program_name.trim() || savedTemplateDigest(current) !== args.base_digest)) {
           throw new Error('Nazwa lub wersja szablonu różni się od tej, którą użytkownik obejrzał. Niczego nie skasowano; odczytaj program ponownie i poproś o zgodę dla aktualnej wersji.');
         }
         const templateId = getSavedTemplateId(current);
+        // 744: copy (content, name, code, reservation dates) before the DELETE; a failed copy stops here
+        const deletionBackup = typeof followupTools === 'object' ? await followupTools.backupTemplate(profile, config, { template: withoutBackup ? null : current, code: getTemplateCode(current), name: current.name, ...(withoutBackup ? { unavailableReason: 'api-98' } : {}) }) : null;
         let result;
         try {
           result = await speedianceApiRequest(profile, `/app/customTrainingTemplate?ids=${encodeURIComponent(String(templateId))}`, { method: 'DELETE' });
@@ -9293,6 +9679,7 @@ async function dispatchWithCoachingMemory(name, args = {}) {
           return {
             deleted: true,
             verified: true,
+            ...(deletionBackup?.id ? { backup: { backup_id: deletionBackup.id, contentSaved: deletionBackup.contentAvailable, reservationDates: deletionBackup.reservationDates, restore: 'gm_coach_deletion_backups' } } : {}),
             ...(calendarAfterDelete ? { calendarAfterDelete } : {}),
             coachNotesRemoved,
             pendingMarkerResolved,
@@ -9644,11 +10031,35 @@ async function dispatchWithCoachingMemory(name, args = {}) {
       }
       const date = normalizeScheduleDate(args.date, undefined, !add);
       const profile = await resolveProfile(args.profile);
+      if (args.move_from !== undefined) {
+        const from = normalizeScheduleDate(args.move_from, undefined, true), name = args.program_name.trim();
+        if (args.add === false || args.quickTestSession !== undefined || args.schedule_preview_id !== undefined || !args.program_code || !/^[a-f0-9]{64}$/.test(args.base_digest ?? '') || from === date) throw new Error('Przeniesienie wymaga: program_code, program_name, move_from (obecna data), date (inna, nowa data), base_digest z odczytu szablonu i confirm=true; bez add i schedule_preview_id.');
+        return withProfileMutationLock(profile, async () => {
+          const { config: moveConfig, password } = await readProfileConfig(profile), fingerprint = profileConfigFingerprint(moveConfig, password);
+          const sameAccount = (cfg, pwd) => { if (cfg && profileConfigFingerprint(cfg, pwd) !== fingerprint) throw new Error('Konto zmieniło się podczas przenoszenia terminu.'); };
+          const month = async day => (await speedianceApiRequest(profile, `/app/v5/trainingCalendar/monthNew?date=${encodeURIComponent(day.slice(0, 7))}&selectedDeviceType=${encodeURIComponent(moveConfig.deviceType)}`))?.data;
+          const template = await getSavedTemplateByCode(profile, moveConfig.deviceType, args.program_code, { exactCodeLookup: true });
+          if (template.name !== name || savedTemplateDigest(template) !== args.base_digest) throw new Error('Szablon różni się od pokazanego (nazwa albo treść). Niczego nie przeniesiono; odczytaj go ponownie. Zmieniona treść wymaga zwykłego podglądu z oceną.');
+          if (!reservationForRemoval(await month(from), { date: from, name, code: args.program_code })) throw new Error('W dniu ' + from + ' nie ma rezerwacji dokładnie tego szablonu, więc nie ma czego przenieść. Dodanie nowego treningu wymaga podglądu z oceną. Niczego nie zmieniono.');
+          // 744: the copy first, so a failed copy never leaves two dates
+          if (typeof followupTools === 'object') await followupTools.backupReservation(profile, moveConfig, args.program_code, from);
+          // scheduleTemplate refuses a day that already has any entry
+          const added = await scheduleTemplate(profile, moveConfig.deviceType, args.program_code, date, true, null, null, sameAccount);
+          if (added.calendarReadbackVerified !== true) return { profile, programName: name, moved: false, from, to: date, oldReservationKept: true, newReservation: added, note: 'Nowego terminu nie potwierdzono, więc stary (' + from + ') zostaje. Sprawdź kalendarz przed ponowieniem.' };
+          const removed = await scheduleTemplate(profile, moveConfig.deviceType, args.program_code, from, false, null, null, sameAccount);
+          const done = removed.calendarReadbackVerified === true;
+          return { profile, programName: name, templateCode: args.program_code, moved: done, from, to: date, contentUnchanged: true, newReservationVerified: true, oldReservationRemoved: done, ...(done ? {} : { oldReservation: removed }), note: done ? 'Trening przeniesiony: nowy termin jest w kalendarzu, stary zniknął (odczyt).' : 'Nowy termin jest zapisany, ale usunięcia starego (' + from + ') nie potwierdzono. Są teraz dwa terminy; sprawdź kalendarz i usuń stary przez add=false.' };
+        });
+      }
       const quickTestRecoveryRequest = args.quickTestSession === true;
       if (quickTestRecoveryRequest && (!add || typeof args.program_code !== 'string')) throw new Error('QuickTest recovery requires add=true and the exact saved program_code.');
       const { config } = await readProfileConfig(profile);
       let uniqueCodes;
-      if (quickTestRecoveryRequest) {
+      // 741: removing a reservation needs only its identity (exact date + code + name from the calendar), not the template's sets.
+      // Templates the account cannot read (API 98) keep their reservations removable; the template and the history stay.
+      const booked = add || typeof reservationForRemoval !== 'function' ? null : reservationForRemoval((await speedianceApiRequest(profile, `/app/v5/trainingCalendar/monthNew?date=${encodeURIComponent(date.slice(0, 7))}&selectedDeviceType=${encodeURIComponent(config.deviceType)}`))?.data, { date, name: args.program_name.trim(), code: args.program_code });
+      if (booked) uniqueCodes = [booked.code];
+      else if (quickTestRecoveryRequest) {
         const current = await getSavedTemplateByCode(profile, config.deviceType, args.program_code, { exactCodeLookup: true });
         if (current.name !== args.program_name.trim()) throw new Error('Nazwa nie zgadza się z dokładnym zapisanym quickTest szablonem.');
         uniqueCodes = [args.program_code];
@@ -10206,6 +10617,8 @@ async function dispatchWithCoachingMemory(name, args = {}) {
       };
     }
     case 'speediance_preview_program': {
+      // 739: a read-back plan is valid preview input (derived read fields dropped, never trusted).
+      if (typeof stripReadDerivedPlanFields === 'function' && Array.isArray(args.exercises)) { const stripped = stripReadDerivedPlanFields(args.exercises); if (stripped.dropped.length) args.exercises = stripped.exercises; }
       if (args.preparePreferenceReviews !== undefined && typeof args.preparePreferenceReviews !== 'boolean') throw new Error('preparePreferenceReviews musi być boolean.');
       // Keep the cheap shape guard inside the dispatch case: isolated public
       // dispatch fixtures execute this case without the module's helper closure.
@@ -10271,7 +10684,7 @@ async function dispatchWithCoachingMemory(name, args = {}) {
             templateSlots = summarizeTemplateDemand(observed.templates.length, requiredNewTemplates);
           } else if (observed.completeness.status === 'partial' && observed.completeness.issues.length === 1 && issue?.code === 'total_below_rows' && issue.declaredCount === 0 && issue.returnedCount === observed.templates.length && observed.templates.length > 0) {
           bindUniqueCreateName(plan);
-          payload.name = plan.name;
+          payload.name = typeof addCardioIntensityTags === 'function' ? addCardioIntensityTags(plan.name, plan.exercises) : plan.name; // 742: the same name as the create call serializes
           directCodeRequired = true;
           templateList = { ...observed.completeness, observedCount: observed.templates.length, deviceType: profileConfig.deviceType, completenessVerified: false, source: '/app/v4/customTrainingTemplate/appPage?pageNo=1&pageSize=-1', usableForMutation: false, directCodeRequired: true };
           templateSlots = { used: null, observedCount: observed.templates.length, limit: null, left: null, shortage: null, requiredNewTemplates, quotaStatus: 'unknown', accountLimitVerified: false, note: 'Lista szablonów jest niekompletna: total=0 przy niepustej liście. Nowy plan ma unikalną nazwę; zapis wymaga jednoznacznego kodu z POST i dokładnego odczytu zwrotnego.' };
@@ -10393,6 +10806,8 @@ async function dispatchWithCoachingMemory(name, args = {}) {
         })),
         preview,
         previewId: id,
+        ...(typeof repairPlanRests === 'function' ? (rows => rows.length ? { zeroRestWarning: { exercises: rows.map(row => ({ exercise: row.title ?? row.entryId, sets: row.sets.map(set => set.set) })), note: 'Przerwa 0 s poza drop setem i superserią. Popraw restSeconds i ponów podgląd, chyba że użytkownik tak chciał.' } } : {})(repairPlanRests(structuredClone(args))) : {}),
+        ...(typeof catalogUnitProblems === 'function' ? (titles => titles.length ? { catalogUnitWarning: { exercises: titles, note: 'Katalog nie podaje, czy te ćwiczenia idą na czas, czy na powtórzenia. Sekundy zostały; po zapisie serwer sprawdzi odczyt.' } } : {})(catalogUnitProblems(args, exerciseCatalog).unconfirmed) : {}),
         importedSelectorMigration: importedPolicy ? {originVerified:false,selectorPreservation:true,scientificReviewFresh:true} : null,
         writeReady,
         approvalIssued: writeReady,
@@ -10425,6 +10840,7 @@ async function dispatchWithCoachingMemory(name, args = {}) {
       }
       return withProfileMutationLock(profile, async () => {
         if (writeApprovals.get(args.previewId) !== approval || approval.expiresAt < Date.now()) throw new Error('Podgląd wygasł albo został już wykorzystany.');
+        if (typeof followupTools === 'object') await followupTools.preflight(profile, (approval.replacesReservation ? 1 : 0) + (args.approve_template_deletions?.length ?? 0)); // 744: room for every copy before the first change
         const { config: profileConfig, password } = await readProfileConfig(profile);
         assertWritableDeviceType(profileConfig.deviceType);
         const fingerprint = profileConfigFingerprint(profileConfig, password);
@@ -10586,13 +11002,17 @@ async function dispatchWithCoachingMemory(name, args = {}) {
             return { created: true, readbackVerified: true, readbackWarnings: verification.warnings, templateSlots, scheduled: false, profile, programName: approval.payload.name, templateCode, ...localSaveStatus, preview: approval.preview, result: { code: result.code, message: result.message || 'OK', data: result.data ?? null }, note: 'Zapisano szablon programu, porównano go z odczytem zwrotnym i zachowano lokalne notatki GM Coach; nie dodano go do kalendarza, ponieważ nie podano daty.' };
           }
           try {
+            // 744: a one-day exercise swap frees the old reservation only now, after the new template is verified
+            if (approval.replacesReservation) await followupTools.releaseReservation(profile, profileConfig.deviceType, approval.replacesReservation, plan.scheduleDate, fingerprint, approval.expiresAt);
             const schedule = await scheduleTemplate(profile, profileConfig.deviceType, templateCode, plan.scheduleDate, true, null, null, (config,password) => {
               recoveryBeforeSend(profile,fingerprint,plan)(config,password);
               assertCycleTrainingProfileCurrent(profilePaths(profile).coachingProfile,approval.trainingProfileDigest);
               if(approval.expiresAt < Date.now()) throw new Error('Podgląd wygasł przed dodaniem do kalendarza. Nie ponawiaj tworzenia programu.');
             });
+            if (approval.replacesReservation) await followupTools.confirmReplacement(profile, profileConfig.deviceType, approval.replacesReservation, schedule);
             return { created: true, readbackVerified: true, readbackWarnings: verification.warnings, templateSlots, ...schedule, profile, programName: approval.payload.name, templateCode, ...localSaveStatus, preview: approval.preview, result: { code: result.code, message: result.message || 'OK' }, note: `Program zapisano i zweryfikowano, a lokalne notatki GM Coach zachowują rozgrzewkę i rozciąganie tej sesji. ${schedule.note} Wpis kalendarzowy nie uruchamia maszyny automatycznie.` };
           } catch (scheduleError) {
+            if (approval.replacesReservation) scheduleError = await followupTools.returnReservation(profile, profileConfig.deviceType, approval.replacesReservation, scheduleError);
             const calendarPreflightBlocked = scheduleError?.code === 'GM_COACH_CALENDAR_PREFLIGHT_BLOCKED';
             const calendarRequestNotSent = calendarPreflightBlocked || isRequestNotSent(scheduleError, profile, '/app/templateReservation');
             // A stopped request does not prove the absence of an existing reservation.
@@ -10717,6 +11137,7 @@ async function handleMessage(message) {
   }
 }
 
+if (typeof followupToolDefinitions === 'function') tools.push(...followupToolDefinitions(profileProperty())); // 744
 const TOOL_READ_ONLY_LOCAL = new Set(["gm_coach_check_plan_draft","gm_coach_get_body_measurements","gm_coach_get_local_diagnostics","gm_coach_get_memory","speediance_setup_info","speediance_list_accounts","gm_coach_get_training_profile","gm_coach_inspect_reference_client_workout_json","gm_coach_expand_training_schedule","gm_coach_derive_training_cycle_prescription","gm_coach_audit_training_cycle","gm_coach_audit_training_interview","gm_coach_prepare_science_scope","gm_coach_derive_evidence_bindings","gm_coach_find_science_guidance","gm_coach_calculate_sketch_time","gm_coach_calculate_compact_sketch_time","gm_coach_derive_multi_session_evidence_scope"]);
 const TOOL_READ_ONLY_REMOTE = new Set(["gm_coach_get_progress_report","speediance_list_workouts","speediance_get_today","speediance_get_training_calendar","speediance_get_period_statistics","speediance_get_reported_session_summary","speediance_browse_official_courses","speediance_browse_official_programs","speediance_list_saved_programs","gm_coach_get_saved_plan_baselines","gm_coach_get_completed_session_details","speediance_get_saved_program","speediance_get_session_detail","speediance_read_exercise_catalog","speediance_search_exercises","speediance_get_owned_equipment","speediance_get_exercise_presets","speediance_get_exercise_statistics","gm_coach_get_strength_profile","gm_coach_get_exercise_history","gm_coach_get_athlete_snapshot","gm_coach_get_reported_health","gm_coach_compare_completed_sessions","gm_coach_suggest_load"]);
 const TOOL_DESTRUCTIVE = new Set(["speediance_delete_saved_program","gm_coach_delete_training_profile","speediance_remove_account","gm_coach_forget_fact"]);

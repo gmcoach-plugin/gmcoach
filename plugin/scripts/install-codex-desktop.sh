@@ -121,7 +121,6 @@ required_files=(
   'THIRD_PARTY_NOTICES.md' 'skills/speediance-coach/references/reference-client-feature-parity.md' 'skills/speediance-coach/references/speediance-api-knowledge.md'
 )
 for required in "${required_files[@]}"; do
-  [[ "$required" == tests/* ]] && continue
   found=0
   for relative in "${files[@]}"; do [[ "$relative" == "$required" ]] && found=1; done
   (( found == 1 )) || { echo "Canonical package list is missing required file: $required" >&2; exit 1; }

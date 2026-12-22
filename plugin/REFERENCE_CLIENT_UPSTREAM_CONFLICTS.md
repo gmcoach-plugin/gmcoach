@@ -4,7 +4,7 @@ ANPC commit `591e212042f10839271eea9fdb1187aa9293c9c1` writes Customize weight v
 
 The hbui3 [calendar renderer371–410](https://github.com/hbui3/UnofficialSpeedianceWorkoutManager/blob/4e12bc6108f43c2705e935aa3d5db563cb8a3c06/templates/index.html#L371-L410) displays entries using date and `isReservation`, and uses `code || templateCode` for active drag/delete. It does not match or verify a course reservation by `courseId`, date, device and returned status. Future official-program styling is not exact course-reservation readback. CourseReservation POST existence and catalog-detail rendering do not establish full executable prescription or scientific approval. Public course mutation remains unwired; do not report a submitted unverified request as scheduled.
 
-These are public source observations only. Source commits were checked through public GitHub APIs; no account API, physical device verification, changed tests or native-platform checks were performed for this knowledge correction. Research files and SHA-256 values are retained in `C:/TQ3D/gm-coach-297-writer-research/FINDINGS.md` and `C:/TQ3D/gm-coach-297-official-contract-research/FINDINGS.md`.
+These are public source observations only. Source commits were checked through public GitHub APIs; no account API, physical device verification, changed tests or native-platform checks were performed for this knowledge correction. Research files and SHA-256 values are retained in `FINDINGS.md` and `FINDINGS.md`.
 
 # Speediance upstream protocol conflicts
 

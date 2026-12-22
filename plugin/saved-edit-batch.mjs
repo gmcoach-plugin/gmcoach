@@ -1,6 +1,7 @@
 // Wsadowa edycja zapisanych szablonów: jedno wywołanie podglądu i jedno wywołanie zapisu dla wielu szablonów.
 // Każda pozycja przechodzi pełną ścieżkę pojedynczego narzędzia (te same bramki, zgody i odczyt zwrotny);
 // wspólne pola (źródła, decyzje naukowe, oceny preferencji, wywiad) są dziedziczone z wywołania głównego.
+import { DEFAULT_RECOVERY_CONTEXT_DECLARATION } from './recovery-context.mjs';
 export const BATCH_MAX_ITEMS = 30;
 export const BATCH_CONCURRENCY = 3;
 // Podgląd: pozycja dziedziczy wszystkie pola główne poza polami opisującymi konkretny szablon.
@@ -51,14 +52,19 @@ export async function dispatchWithScopedReviews(dispatch, name, item) {
 // i wartości tego szablonu i przepisuje na nie tę samą ocenę (te same źródła, cytaty i oceny).
 export async function retargetDecisions(dispatch, item) {
   if (!Array.isArray(item.decisionEvidence) || !item.decisionEvidence.length) return item;
-  const bindings = await dispatch('gm_coach_derive_evidence_bindings', { ...(item.profile ? { profile: item.profile } : {}), exercises: item.exercises, warmup: item.warmup, postWorkoutStretching: item.postWorkoutStretching, supersetBlocks: item.supersetBlocks ?? [], ...(item.intakeAnswers?.primaryGoal ? { primaryGoal: item.intakeAnswers.primaryGoal } : {}) });
+  // 744: recovery_context is bound to the declaration of the plan (none given = declined), so its value comes from the resolver
+  const recovery = item.decisionEvidence.some((d) => d?.category === 'recovery_context')
+    ? await dispatch('gm_coach_resolve_recovery_context', { ...(item.profile ? { profile: item.profile } : {}), recoveryContext: item.recoveryContext ?? structuredClone(DEFAULT_RECOVERY_CONTEXT_DECLARATION) }).catch(() => null) : null;
+  const bindings = await dispatch('gm_coach_derive_evidence_bindings', { ...(recovery?.resolvedRecoveryContext ? { recoveryContext: recovery.resolvedRecoveryContext } : {}), ...(item.profile ? { profile: item.profile } : {}), exercises: item.exercises, warmup: item.warmup, postWorkoutStretching: item.postWorkoutStretching, supersetBlocks: item.supersetBlocks ?? [], ...(item.intakeAnswers?.primaryGoal ? { primaryGoal: item.intakeAnswers.primaryGoal } : {}) });
   const categories = Array.isArray(bindings?.categories) ? bindings.categories : null;
   if (!categories) return item;
   const decisions = [];
   for (const c of categories) {
     const template = item.decisionEvidence.find((d) => d?.category === c.category && (!c.requiredStatus || d.status === c.requiredStatus)) ?? item.decisionEvidence.find((d) => d?.category === c.category);
     if (!template) continue;
-    const value = c.exampleValue ?? template.value;
+    const given = typeof template.value === 'string' && template.value.trim() ? template.value : null;
+    if (c.category === 'recovery_context' && given) { decisions.push({ ...template, target: c.exampleTarget }); continue; } // the gate checks the value of the caller
+    const value = c.category === 'recovery_context' ? recovery?.recoveryDecisionBinding?.value ?? c.exampleValue : c.exampleValue ?? template.value;
     decisions.push({ ...template, target: c.exampleTarget, value, ...(Array.isArray(template.sourceAssessments) ? { sourceAssessments: template.sourceAssessments.map((a) => ({ ...a, reviewedValue: value })) } : {}) });
   }
   return { ...item, decisionEvidence: decisions };

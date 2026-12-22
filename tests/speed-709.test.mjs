@@ -48,7 +48,7 @@ function continuationInput() {
 // (45 s warm-up, 2 × 30 s stretching per side). The server must copy the working week.
 function previousPrograms(catalog, { deloadName = true } = {}) {
   const resolve = createCatalogResolver(catalog);
-  const program = (template, week, deload) => ({ code: `W${week}${template.templateId}`, name: `HYP GM1 W${week} ${template.templateId}${deload && deloadName ? ' DELOAD' : ''}`, exercises: template.exercises.map(row => {
+  const program = (template, week, deload) => ({ code: `W${week}${template.templateId}`, name: `ABC GM1 W${week} ${template.templateId}${deload && deloadName ? ' DELOAD' : ''}`, exercises: template.exercises.map(row => {
     const hit = resolve(row.exercise);
     const timed = Number.isSafeInteger(row.durationSec) || Number.isSafeInteger(row.rows?.[0]?.durationSec);
     const section = row.section ?? 'main';

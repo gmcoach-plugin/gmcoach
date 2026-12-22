@@ -719,6 +719,13 @@ Przed pierwszym wywołaniem nieznanego narzędzia, gdy ściągawka z instrukcji 
 - **Typowe błędy:** program_code [A-Za-z0-9._-] 1–128. Edycji nie rób tutaj — idź do preview_saved_program_update.
 - **Następny krok:** speediance_preview_saved_program_update albo speediance_preview_saved_program_schedule.
 
+### gm_coach_check_saved_loads
+
+Tylko odczyt (1.0.742). Porównuje kg wyliczone przez Speediance w zapisanych szablonach cyklu z ćwiczeniem, które dana pozycja zastąpiła, i wskazuje dużo za małe ciężary. Wywołaj zaraz po zapisie cyklu z rotacją. Uwagi po zapisie (`loadAdjustmentNotes`) i to narzędzie liczą kg z tego samego odczytu (1.0.744); `otherNotes` = pozostałe uwagi.
+
+- **Wymagane:** brak
+- **Opcjonalne:** `profile`, `cycle_tag`
+
 ### gm_coach_get_saved_plan_baselines
 
 - **Do czego / kiedy:** Zwięzły rejestr ćwiczeń i serii 1–4 szablonów.
@@ -1569,17 +1576,21 @@ te same pola co speediance_preview_program + "previewId":"<48 znaków>","confirm
 
 ### speediance_delete_saved_program
 
-- **Do czego / kiedy:** Usuń jeden szablon (nieodwracalne, może usunąć historię wykonań).
+- **Do czego / kiedy:** Usuń jeden szablon (może usunąć historię wykonań). Przed usunięciem GM Coach zapisuje lokalną kopię i podaje jej backup_id (1.0.744); nieudana kopia zatrzymuje usunięcie kodem deletion_backup_failed.
 - **Znacznik pending (1.0.680):** po zweryfikowanym usunięciu lokalny znacznik pending o tej samej nazwie programu jest przenoszony do `resolved-pending-writes-<RRRRMMDD>`; wynik podaje `pendingMarkerResolved`.
-- **Dostęp i zgoda:** ZAPIS do konta Speediance — tylko po pokazaniu dokładnego wyniku i wyraźnej zgodzie użytkownika (confirm=true); operacja nieodwracalna
-- **Wymagane:** `program_code`, `program_name`, `base_digest`, `confirm`
+- **Dostęp i zgoda:** ZAPIS do konta Speediance — tylko po pokazaniu dokładnego wyniku i wyraźnej zgodzie użytkownika (confirm=true); plan wraca tylko jako nowy szablon przez gm_coach_deletion_backups
+- **Wymagane:** `program_code`, `program_name`, `confirm`
+- **Szablon nieczytelny (błąd API 98, 1.0.742):** zamiast base_digest podaj template_id, list_digest i delete_without_backup=true z `gm_coach_get_saved_plan_baselines` (output_view=audit, unavailable[].deleteWithoutBackup). Nieodwracalne i bez kopii serii. Czytelny szablon zawsze wymaga base_digest.
 - **Argumenty, limity i wartości:**
 
 | Pole | Typ | Wymagane | Limity / wartości |
 |---|---|---|---|
 | program_code | string | tak | min. znaków 1; maks. znaków 128; wzorzec `^[A-Za-z0-9._-]+$` |
 | program_name | string | tak | min. znaków 1; maks. znaków 80 |
-| base_digest | string | tak | wzorzec `^[a-f0-9]{64}$` |
+| delete_without_backup | boolean | nie | stała true; tylko API 98 |
+| template_id | integer | nie | tylko API 98 |
+| list_digest | string | nie | wzorzec `^[a-f0-9]{64}$`; tylko API 98 |
+| base_digest | string | tak, gdy szablon da się odczytać | wzorzec `^[a-f0-9]{64}$` |
 | confirm | boolean | tak | stała true |
 
 - **Inne pola:** profile
@@ -1602,6 +1613,8 @@ te same pola co speediance_preview_program + "previewId":"<48 znaków>","confirm
 | Pole | Typ | Wymagane | Limity / wartości |
 |---|---|---|---|
 | schedule_preview_id | string | nie | min. znaków 48; maks. znaków 48 |
+| move_from | string | nie | 1.0.742: przeniesienie niezmienionego treningu z tej daty na date (z program_code i base_digest) |
+| base_digest | string | nie | tylko z move_from |
 | program_name | string | tak | min. znaków 1; maks. znaków 80 |
 | program_code | string | nie | min. znaków 1; maks. znaków 128; wzorzec `^[A-Za-z0-9._-]+$` |
 | date | string | tak | wzorzec `^\d{4}-\d{2}-\d{2}$` |
@@ -1684,6 +1697,48 @@ te same pola co speediance_preview_program + "previewId":"<48 znaków>","confirm
 - **Typowe błędy:** Świeży digest i unikalna nazwa GM.
 - **Następny krok:** —
 
+### gm_coach_deletion_backups
+
+- **Do czego / kiedy:** Lista kopii usuniętych planów i terminów oraz ich odtworzenie (1.0.744). Kopia powstaje sama przed każdym usunięciem szablonu lub rezerwacji.
+- **Dostęp i zgoda:** list i preview tylko czytają; restore to ZAPIS do konta po pokazaniu podglądu i zgodzie (confirm=true).
+- **Wymagane:** brak
+- **Opcjonalne:** `profile`, `action` (list, preview, restore), `backup_id`, `preview_id`, `confirm`, `limit`
+- **Kroki:** action=list → action=preview z backup_id → zgoda → action=restore z preview_id i confirm=true. preview_id działa 30 minut i raz.
+- **Co wraca:** Ta sama treść planu (bez nowej oceny naukowej, z odczytem kontrolnym) oraz przyszłe, wolne terminy. Zajęte i minione dni są wymienione. Historia treningów i zapis oceny naukowej nie wracają.
+- **Odmowy:** content_unavailable (API 98, znane tylko nazwa, kod i daty), template_changed, content_not_verified, duplicate_name, nothing_to_restore.
+- **Limit:** 600 kopii i 64 MB na profil; miejsce na kopie serwer sprawdza przed pierwszą zmianą na koncie; najstarsze kopie terminów znikają pierwsze. Kopie są lokalne, osobne dla konta, bez tokenów.
+
+### gm_coach_review_workout
+
+- **Do czego / kiedy:** Po treningu: wykonane serie, powtórzenia i kg kontra zapisany plan; propozycja na następny raz: utrzymaj, dołóż, odejmij, popraw 1RM (1.0.744).
+- **Dostęp i zgoda:** Tylko odczyt; wymaga zgody na historię treningów.
+- **Wymagane:** `consent_to_read_history`
+- **Opcjonalne:** `profile`, `training_id`, `date`, `program_code`, `effort` (easier, as_planned, harder, dont_know), `efforts`, `language`
+- **Pytanie:** Speediance nie zapisuje zapasu powtórzeń. Gdy wynik ma question, zadaj ją jako klikane opcje i ponów z effort.
+- **Zasady:** Jeden słaby trening nie zmienia planu; „odejmij” dopiero po dwóch z rzędu. nextKg ustawia użytkownik na maszynie. planChangeNextStep to osobny podgląd i zgoda.
+- **Statusy bez oceny:** not_found, session_id_unknown, details_unavailable, plan_unavailable; partial = niepełny odczyt.
+
+### gm_coach_missed_workouts
+
+- **Do czego / kiedy:** Znajduje zaplanowane, niewykonane treningi i proponuje: przenieś, połącz albo pomiń, z powodem (1.0.744).
+- **Dostęp i zgoda:** Tylko odczyt; wymaga zgody na historię treningów.
+- **Wymagane:** `consent_to_read_history`
+- **Opcjonalne:** `profile`, `lookback_days` (1–28, domyślnie 14), `language`
+- **Co uwzględnia:** Dzień przerwy między tymi samymi partiami, preferredWeekdays i sessionMinutes z profilu, kolejność bloku, deload, zajęte dni.
+- **Dalej:** Opcja move ma gotowe call dla speediance_schedule_saved_program (move_from); wykonaj po wyborze użytkownika. merge to zwykła edycja planu przez podgląd.
+
+### gm_coach_swap_exercise
+
+- **Do czego / kiedy:** Zamiana jednego ćwiczenia w zapisanym planie: ból, zajęty lub brakujący sprzęt, nuda (1.0.744). Serie, powtórzenia, %1RM, tryb, przerwy i superserie zostają.
+- **Dostęp i zgoda:** propose, prepare i preview nie zapisują na koncie; save to ZAPIS po zgodzie na podgląd (confirm=true).
+- **Wymagane:** `action`
+- **Opcjonalne:** `profile`, `program_code`, `actionLibraryId`, `reason` (pain, equipment, boredom), `red_flags`, `pain_area`, `unavailable_accessory_ids`, `replacement_id`, `scope` (day, all), `other_program_codes`, `date`, `start_kg`, `swap_ref`, `science_confirmed`, `decision_evidence`, `evidence`, `preference_reviews`, `user_declined_science`, `confirm`, `language`, `userOverride`
+- **Kroki:** propose → prepare (swap_ref, projekt oceny naukowej) → preview (science_confirmed=true, w razie potrzeby preference_reviews po jednej na field) → save.
+- **Zakres:** day przy kilku terminach: osobny plan na ten dzień zajmuje miejsce starego terminu. Gdy nie da się sprawdzić wszystkich terminów, day zawsze tworzy taki osobny plan. all: ten plan i plany tego samego cyklu (znacznik w nazwie) z tym ćwiczeniem i terminami w najbliższych 12 miesiącach; bez znacznika tylko ten plan. Inne plany: otherPlans z nazwami, zmieniane tylko po wyborze użytkownika (other_program_codes). Pokaż changes, skipped i coverage (do kiedy sprawdzono kalendarz).
+- **Ból:** Bez red_flags i pain_area zwraca pytanie. Objawy alarmowe: status=stop, bez zamiany.
+- **Ciężar:** loadNote, gdy konto nie zna 1RM zamiennika. Plan ze stałymi kg pyta o start_kg; stare kg nie przechodzą na nowe ćwiczenie.
+- **Kontrola:** Podgląd, który zmienia coś poza wybranym ćwiczeniem, jest odrzucany.
+
 ## 8. Cykle wielotygodniowe
 
 ### gm_coach_audit_training_cycle
@@ -1724,8 +1779,8 @@ te same pola co speediance_preview_program + "previewId":"<48 znaków>","confirm
 
 ### gm_coach_check_plan_draft
 
-- **Do czego / kiedy:** Szybka kontrola szkicu planu lub cyklu (sessionTemplates+blocks) przed preview, bez nauki; wszystkie problemy naraz z kodami.
-- **Dostęp i zgoda:** odczyt lokalny, bez konta; zgoda niepotrzebna
+- **Do czego / kiedy:** Szybka kontrola szkicu planu lub cyklu (sessionTemplates+blocks) przed preview, bez nauki; wszystkie problemy naraz z kodami. `duration_for_reps_exercise` = sekundy przy ćwiczeniu, które Speediance prowadzi na powtórzenia (`substitutes` = zamienniki na czas).
+- **Dostęp i zgoda:** odczyt lokalny; katalog konta czytany tylko dla ćwiczeń w sekundach (`profile` opcjonalnie; bez konta `catalogUnits: not_checked`); zgoda niepotrzebna
 - **Wymagane:** brak
 
 ### gm_coach_expand_training_schedule
@@ -1779,15 +1834,17 @@ te same pola co speediance_preview_program + "previewId":"<48 znaków>","confirm
 
 - **Do czego / kiedy:** Podgląd całego cyklu (normalizacja, nauka każdej sesji); zwraca cyclePreviewId.
 - **Dostęp i zgoda:** podgląd: czyta katalog/konto i bramkę naukową, niczego nie zapisuje
-- **Wymagane:** `startDate`, `totalWeeks`, `organization` (oraz sessions+occurrences albo sessionTemplates+blocks)
+- **Wymagane:** brak
+- **Nowy plan:** `startDate`, `totalWeeks`, `organization` oraz sessions+occurrences albo sessionTemplates+blocks. **Poprawka lub wznowienie:** samo `cycleDraftRef`, ewentualnie ze zmienionymi polami.
+- **Miejsce (744):** `local_write_room` = notatki, dziennik, kalendarz (jeden trening dziennie) albo dysk nie pomieszczą zapisu; konto pozostaje bez zmian.
 - **Argumenty, limity i wartości:**
 
 | Pole | Typ | Wymagane | Limity / wartości |
 |---|---|---|---|
-| organization | object | tak | — |
+| organization | object | nie (z cycleDraftRef) | — |
 | cyclePreferenceReviews | array | nie | maks. elementów 7 |
-| startDate | string | tak | wzorzec `^\d{4}-\d{2}-\d{2}$` |
-| totalWeeks | integer | tak | min 1; max 52 |
+| startDate | string | nie (z cycleDraftRef) | wzorzec `^\d{4}-\d{2}-\d{2}$` |
+| totalWeeks | integer | nie (z cycleDraftRef) | min 1; max 52 |
 | claimedWeeklySessionCounts | array | nie | maks. elementów 52 |
 | sessions | array | tak | min. elementów 1; maks. elementów 364 |
 | sharedDecisionEvidence | array | nie | maks. elementów 1575 |
@@ -1808,15 +1865,17 @@ te same pola co speediance_preview_program + "previewId":"<48 znaków>","confirm
 
 - **Do czego / kiedy:** Ocena 4 decyzji cyklu (weekly_volume, frequency, progression_rotation, recovery_deload).
 - **Dostęp i zgoda:** odczyt lokalny, bez konta; zgoda niepotrzebna
-- **Wymagane:** `cyclePreviewId`, `rationale`, `evidence`, `decisionEvidence`
+- **Wymagane:** `cyclePreviewId`
+- **Pierwsze wywołanie:** także `rationale`, `evidence`, `decisionEvidence`.
+- **Ocena stylu (744):** bez niej odpowiedź ma kod `cycle_style_review_required` i `guard.nextCall` z gotowymi digestami. Oceń plan i wyślij tylko `cyclePreviewId` + `styleCompatibilityReview`; badania serwer pamięta dla tego podglądu i sprawdza ponownie. Nie potwierdzaj planu, który nie pasuje do stylu.
 - **Argumenty, limity i wartości:**
 
 | Pole | Typ | Wymagane | Limity / wartości |
 |---|---|---|---|
 | cyclePreviewId | string | tak | wzorzec `^[a-f0-9]{48}$` |
-| rationale | string | tak | min. znaków 1; maks. znaków 2000 |
-| evidence | array | tak | min. elementów 0; maks. elementów 12 |
-| decisionEvidence | array | tak | min. elementów 4; maks. elementów 4 |
+| rationale | string | nie | min. znaków 1; maks. znaków 2000 |
+| evidence | array | nie | min. elementów 0; maks. elementów 12 |
+| decisionEvidence | array | nie | min. elementów 4; maks. elementów 4 |
 
 - **Inne pola:** prepareStyleReview, styleCompatibilityReview, userOverride, detail (domyślnie compact ≤ 20 KB: decyzje, digesty, cyclePreviewId, sesje i daty; zapis potrzebuje tylko cyclePreviewId; detail:"full" zwraca pełne fakty)
 - **Minimalny przykład:**
@@ -1840,6 +1899,7 @@ te same pola co speediance_preview_program + "previewId":"<48 znaków>","confirm
 | cyclePreviewId | string | tak | wzorzec `^[a-f0-9]{48}$` |
 | confirm | boolean | tak | stała true |
 | approve_template_deletions | array | nie | maks. elementów 100 |
+| replace_reservations | array | nie | 1.0.742: 1–120 pozycji {date, program_code} starego planu; tylko za wyraźną zgodą |
 
 - **Inne pola:** profile, userOverride
 - **Minimalny przykład:**
@@ -2382,5 +2442,5 @@ Nie twórz skryptów ani plików (Python, PowerShell) do budowy planu. Raportuj 
 - Cofnięcie przyjętej propozycji: `rejectSuggestions:["<id>"]` albo `acceptSuggestions:["undo:<id>"]` z `cycleDraftRef`.
 - Tryb oporu w `mode` może być kodem (1 Standard, 2 Chain, 3 Eccentric) albo nazwą PL/EN (np. "Eccentric", "łańcuch").
 - `exercise` przyjmuje też actionLibraryId zapisany jako tekst.
-- Nazwy szablonów cyklu: `<CEL> <TAG> · <tytuł sesji> · <tydzień>`, np. PL „HIP K3F7 · Góra A · T1-2”, „HIP K3F7 · Góra A · Deload”, EN „HYP K3F7 · Upper A · Wk1-2”. TAG (4 znaki) jest stały dla cyklu i niezależny od języka; język z `language` (pl/en), inaczej `GM_COACH_LANGUAGE`, inaczej pl. `keepTitles:true` zostawia gołe tytuły. Wtyczka rozpoznaje też stare nazwy („HYP GM1 W5 DB”, „HYP2 Gora A”, „GM1 · … [GM-…]”).
+- Nazwy szablonów cyklu: `<CEL> <TAG> · <tytuł sesji> · <tydzień>`, np. PL „HIP K3F7 · Góra A · T1-2”, „HIP K3F7 · Góra A · Deload”, EN „HYP K3F7 · Upper A · Wk1-2”. TAG (4 znaki) jest stały dla cyklu i niezależny od języka; język z `language` (pl/en), inaczej `GM_COACH_LANGUAGE`, inaczej pl. `keepTitles:true` zostawia gołe tytuły. Wtyczka rozpoznaje też stare nazwy („ABC GM1 W5 DB”, „ABC9 Session A”, „GM1 · … [GM-…]”).
 - Nieukończony dziennik zapisu cyklu po zastąpieniu planu: za zgodą użytkownika `gm_coach_reconcile_pending_program_write` z `confirm:true` i `abandon_cycle_journal:"cycle-<hex>.json"` (z `cycleWritesInProgress`). Serwer sprawdza odczytem, że szablonów dziennika nie ma już na koncie, i archiwizuje dziennik (bez kasowania, bez zmian na koncie).

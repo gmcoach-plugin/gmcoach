@@ -12,7 +12,7 @@ export const USER_OVERRIDE_TOOLS = new Set([
   'speediance_preview_saved_program_schedule', 'speediance_schedule_saved_program',
   'gm_coach_preflight_selected_accessories', 'gm_coach_audit_training_interview',
   'gm_coach_prepare_science_scope', 'gm_coach_derive_evidence_bindings', 'gm_coach_calculate_sketch_time', 'gm_coach_calculate_compact_sketch_time',
-  'gm_coach_build_cycle', 'gm_coach_reconcile_pending_program_write'
+  'gm_coach_build_cycle', 'gm_coach_reconcile_pending_program_write', 'speediance_delete_saved_program', 'gm_coach_swap_exercise'
 ]);
 
 export const OVERRIDABLE_GUARDS = {
@@ -31,7 +31,8 @@ export const OVERRIDABLE_GUARDS = {
   deload_policy: 'wymagania dotyczące deloadu',
   cycle_progression_missing: 'cykl ≥3 tygodni bez progresji dawki roboczej poza deloadem',
   coaching_quality: 'rażące ostrzeżenie jakości planu (np. deload bez redukcji serii)',
-  pending_write_unknown: 'niepewny wynik wcześniejszego zapisu (wymaga confirmPendingWriteDidNotHappen)'
+  pending_write_unknown: 'niepewny wynik wcześniejszego zapisu (wymaga confirmPendingWriteDidNotHappen)',
+  deletion_backup_failed: 'nieudana kopia przed usunięciem planu lub terminu (usunięcie bez kopii jest nieodwracalne)'
 };
 
 export const NON_OVERRIDABLE_GUARDS = {
@@ -47,6 +48,8 @@ export const NON_OVERRIDABLE_GUARDS = {
   cycle_preview_timeout: 'Przygotowanie podglądu cyklu przekroczyło limit czasu; nic nie zapisano. Zmniejsz liczbę różnych sesji (powtarzaj sessionId w occurrences) albo użyj ścieżki szkicu cyklu i powtórz.',
   saved_template_list_incomplete: 'Speediance nie potwierdził pełnej listy zapisanych szablonów (np. hasMore=true, sprzeczne liczniki albo dokładnie 50 pozycji przy total=0). Bez pełnej listy GM Coach nie może wykluczyć duplikatu ani zweryfikować zapisu. Konto może mieć więcej niż 50 szablonów; nie usuwaj ich z tego powodu. Zapis nowych planów i cykli działa przez kod zwrócony przez zapis i dokładny odczyt; operacje na istniejącym szablonie podaj z jego dokładnym kodem.',
   technique_not_serializable: 'Technika intensyfikacji (drop-set, rest-pause, cluster, myo-reps) nie da się zapisać w programie Speediance. guard.detectedSetRows wskazuje ćwiczenia i serie wykryte jako technika; zmień te serie na zwykłe (przerwa powyżej 30 s) albo je usuń, potem wywołaj gm_coach_derive_evidence_bindings i wpisz decyzję intensity_techniques z value=not_used i status=not_used. Gdy detectedSetRows jest puste, popraw tylko samą decyzję.',
+  local_write_room: 'Zapis nie zmieści się na tym komputerze. Usuń przyczynę z komunikatu (guard.problems) i przygotuj podgląd ponownie; na koncie nic nie zmieniono.',
+  cycle_style_review_required: 'Oceń, czy plan pasuje do stylu treningu użytkownika, i wyślij guard.nextCall z decision "reviewed-compatible" i własnym rationale; badań nie wysyłaj ponownie. Gdy plan nie pasuje, popraw go i przygotuj nowy podgląd.',
   preview_expired: 'Zgoda na podgląd jest ważna 30 min (approvalExpiresAt). Odnów podgląd tego samego planu i pokaż go ponownie; nie zmieniaj dawek. Potem uzyskaj zgodę użytkownika i zapisz z nowym previewId.'
 };
 

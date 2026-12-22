@@ -113,3 +113,13 @@ Dla zwykłego nowego planu lub prostego deloadu czytaj dwa lekkie moduły wskaza
 Czytaj całe wymagane pliki bez obcięcia. Gdy wynik odczytu jest obcięty, pobierz brakujący zakres mniejszą porcją; nie powtarzaj już przeczytanych fragmentów. Wyszukiwanie fraz służy nawigacji i nie zastępuje lektury wybranych modułów. Nie wczytuj pozostałych tras, gdy nie dotyczą zadania.
 
 
+
+## Mięsień prosty brzucha i mięśnie skośne
+
+- W wywiadzie każdego profilu zapytaj osobno o bezpośredni trening mięśnia prostego brzucha i mięśni skośnych. Jeśli odpowiedzi brak, zaproponuj „Uwzględnij oba (domyślnie)” i pozwól wybrać tylko jedną grupę albo zrezygnować. Zapamiętaj rzeczywistą odpowiedź w `absPreference` i `obliquesPreference`.
+- Domyślnie uwzględnij bezpośrednie ćwiczenia na obie grupy w każdym tygodniu roboczym cyklu siłowego lub hipertroficznego. Dla pojedynczej sesji sprawdź jej rolę w tygodniu. Rozłóż ćwiczenia między sesjami zgodnie z czasem i regeneracją. Zapisane wykluczenia, ograniczenia i instrukcje użytkownika mają pierwszeństwo.
+- W podglądzie wskaż oddzielnie ćwiczenie na mięsień prosty i ćwiczenie na skośne oraz ich dawki. Sama stabilizacja podczas przysiadu, martwego ciągu lub zwykłej deski nie wypełnia obu kategorii. Przy braku jednej grupy uzupełnij plan przed przedstawieniem podglądu albo wyjaśnij ograniczenie. W deloadzie zmniejsz dawkę według planu.
+
+## Zasady prowadzenia rozmowy (739)
+
+Gdy klikane pytania znikają: zadaj je jako listę numerowaną w treści odpowiedzi, maksymalnie 5 pytań. Po `needs_*`/`blocked` z gotowym nextCall wykonaj `nextCall` w tej samej turze. Przed zapisem powtórz jednym zdaniem, jak rozumiesz wykluczenie. Szczegóły: skill coach.

@@ -8,7 +8,7 @@ const ev={id:'e12',researchSourceId:'pubmed:34125411',researchBatchIds:['80f8e53
 const rm=(reps,rest)=>({unit:'reps',reps,rmLevel:13,rirTarget:5,mode:1,rest});
 const sec=(d,side)=>({unit:'sec',durationSeconds:d,mode:1,rest:10,...(side?{side}:{})});
 const cust=(reps,w,rest)=>({unit:'reps',reps,weight:w,weightUnit:'kg',rirTarget:3,mode:1,rest});
-function w6(){return {name:'HYP GM1 W6 GA DELOAD',rationale:'Deload.',evidence:[ev],decisionEvidence:[],exercises:[
+function w6(){return {name:'ABC GM1 W6 GA DELOAD',rationale:'Deload.',evidence:[ev],decisionEvidence:[],exercises:[
  {entryId:1001,section:'warmup',id:423504428269569,title:'Cross Leg Dynamic Thoracic Rotation',loadType:'bodyweight',actionLibraryId:428365809057793,sets:[sec(30)]},
  {entryId:1002,section:'warmup',id:2267,title:'Dynamic Shoulder Circles',loadType:'bodyweight',actionLibraryId:426190404583425,sets:[sec(30)]},
  {entryId:1003,section:'warmup',id:235,title:'Incline Barbell Bench Press',loadType:'customize-manual',actionLibraryId:424958774411265,sets:[cust(8,23,60)],staticLoadRequested:true},

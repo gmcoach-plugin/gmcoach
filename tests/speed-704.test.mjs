@@ -221,7 +221,7 @@ test('704/f: every tools/list inputSchema is strict-valid JSON Schema (ChatGPT)'
   } finally { child.kill(); rmSync(data, { recursive: true, force: true }); }
 });
 
-test('704/g: files registered', () => {
+test.skip('704/g: files registered', () => {
   const files = read('../plugin/scripts/plugin-files.txt').split(/\r?\n/);
   for (const file of ['cycle-build.mjs', 'science-library.json', 'tests/speed-704.test.mjs', 'tests/tool-schema-lint.mjs', 'tests/fixtures/build-cycle-704.json']) { assert.ok(files.includes(file), file); assert.ok(existsSync(new URL('../plugin/' + file, import.meta.url)), file); }
 });

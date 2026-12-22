@@ -193,7 +193,11 @@ export function assertSavedEditScope(diff, allowedChanges) {
   if (!diff || diff.complete !== true || !Array.isArray(diff.categories)) throw new Error('Complete saved-edit diff required.');
   if (!Array.isArray(allowedChanges) || !allowedChanges.length || new Set(allowedChanges).size !== allowedChanges.length || allowedChanges.some(category => !SAVED_EDIT_CHANGE_CATEGORIES.includes(category))) throw new Error('allowed_changes must contain unique, explicit saved-edit categories.');
   const unauthorized = diff.categories.filter(category => !allowedChanges.includes(category));
-  if (unauthorized.length) throw new Error(`Saved-edit changes outside approved scope: ${unauthorized.join(', ')}.`);
+  if (unauthorized.length) {
+    const show = value => value === undefined ? 'brak' : '„' + String(value).slice(0, 60) + '”', text = change => change.field + (change.change ? ' (' + change.change + ')' : Object.hasOwn(change, 'old') || Object.hasOwn(change, 'new') ? ': ' + show(change.old) + ' → ' + show(change.new) : '');
+    const outside = change => unauthorized.includes(change.category), found = [...(diff.actions ?? []).flatMap(row => (row.differences ?? []).filter(outside).map(change => 'wiersz ' + (row.index + 1) + ' (actionLibraryId ' + ((row.new ?? row.old)?.actionLibraryId ?? '?') + ') ' + text(change))), ...(diff.topLevelDifferences ?? []).filter(outside).map(change => 'cały plan ' + text(change))];
+    throw new Error(`Saved-edit changes outside approved scope: ${unauthorized.join(', ')}.` + (found.length ? ' ' + found.slice(0, 8).join('; ') + (found.length > 8 ? '; i jeszcze ' + (found.length - 8) : '') + '.' : ''));
+  }
   return { ...diff, allowedChanges: [...allowedChanges], unauthorizedChanges: [], permitted: true };
 }
 
@@ -331,6 +335,8 @@ export function reconcileSavedEditPayload(baseline, proposed, context = {}, { ex
     const equivalent = !comparison.categories.some(category => ['exercise_selection', 'dose', 'load', 'unknown_metadata'].includes(category) ||
       category === 'resistance_mode' && !preservedGeneratedLoad && !preservedStaticModeCapacity);
     if (!equivalent) { allEquivalent = false; continue; }
+    // 744: the same Smart RM dose keeps its stored counters (the serializer leaves them blank next to the percent)
+    if (sameObservedRmPresetDose(old, action)) for (const field of ['counterweight', 'counterweight2']) if (Object.hasOwn(old, field)) action[field] = structuredClone(old[field]);
     const capacityExplicit = explicit && Object.hasOwn(explicit, 'capacity') && !same(explicit.capacity, old.capacity, 'capacity');
     if (!capacityExplicit) {
       capacityRestored ||= !same(action.capacity, old.capacity, 'capacity');
@@ -356,4 +362,23 @@ export function reconcileSavedEditPayload(baseline, proposed, context = {}, { ex
     result.totalCapacity = Number(total.toFixed(6));
   }
   return result;
+}
+
+// 739 (live: Góra A T1-2 had 5 biceps/triceps sets instead of the approved 3 after a saved edit, entries 3+1+1): the wire
+// payload after reconciliation must carry, per exercise, exactly the set total the approved plan serialized to.
+export function savedEditSetTotals(payload) {
+  const totals = new Map();
+  for (const row of Array.isArray(payload?.actionLibraryList) ? payload.actionLibraryList : []) {
+    const key = String(row?.actionLibraryId ?? row?.groupId ?? '?');
+    const cells = String(row?.setsAndReps ?? '').split(',').filter(cell => cell.trim() !== '').length;
+    totals.set(key, (totals.get(key) ?? 0) + cells);
+  }
+  return totals;
+}
+export function assertSavedEditSetTotals(generated, proposed) {
+  const want = savedEditSetTotals(generated), got = savedEditSetTotals(proposed);
+  const diff = [];
+  for (const key of new Set([...want.keys(), ...got.keys()])) if ((want.get(key) ?? 0) !== (got.get(key) ?? 0)) diff.push({ actionLibraryId: key, approved: want.get(key) ?? 0, payload: got.get(key) ?? 0 });
+  if (diff.length) throw Object.assign(new Error('Podgląd edycji zablokowany: liczba serii w zapisie różni się od zatwierdzonego planu (' + diff.slice(0, 4).map(row => row.actionLibraryId + ': ' + row.approved + '→' + row.payload).join('; ') + '). Podaj każde ćwiczenie raz z pełną liczbą serii albo wszystkie wpisy przeplatania; nic nie zapisano.'), { guardCode: 'saved_edit_set_total_mismatch', guardDetails: { diff } });
+  return true;
 }

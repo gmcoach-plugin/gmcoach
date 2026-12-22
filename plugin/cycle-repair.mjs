@@ -65,7 +65,7 @@ export function createCycleDraftRefStore({ ttlMs = CYCLE_DRAFT_REF_TTL_MS, maxEn
       if (typeof ref !== 'string' || !/^[a-f0-9]{32}$/.test(ref)) throw refError('format', 'cycleDraftRef ma nieprawidłowy format (32 znaki hex z poprzedniego wyniku speediance_preview_training_cycle).');
       let entry = entries.get(ref);
       if (!entry && persist?.read) { try { const stored = persist.read(ref); if (stored && typeof stored === 'object' && stored.expiresAt > now() && stored.args && stored.binding) { entry = stored; entries.set(ref, entry); } } catch { entry = undefined; } }
-      if (!entry) throw refError('unknown_or_expired', 'cycleDraftRef nie istnieje albo wygasł (48 h, ten sam proces MCP). Wyślij pełny plan raz; wynik poda nowy cycleDraftRef.');
+      if (!entry) throw refError('unknown_or_expired', 'cycleDraftRef nie istnieje albo wygasł (48 h od zapisu; szkic przetrwa restart MCP, ale nie zmianę profilu). Wyślij pełny plan raz; wynik poda nowy cycleDraftRef.');
       return entry;
     },
     merge(patch, bindingFor) {
@@ -75,6 +75,24 @@ export function createCycleDraftRefStore({ ttlMs = CYCLE_DRAFT_REF_TTL_MS, maxEn
         if ((entry.binding.profile ?? null) !== (binding?.profile ?? null) || (entry.binding.fingerprint ?? null) !== (binding?.fingerprint ?? null)) throw refError('other_profile_or_account', 'cycleDraftRef należy do innego profilu lub konta. Wyślij pełny plan dla bieżącego profilu.');
         return merged;
       });
+    },
+    /** 737: the same entry is also reachable under another ref (e.g. the preview ref of a build_cycle draft) and is persisted, so the alias survives an MCP restart. */
+    alias(fromRef, toRef) {
+      if (typeof fromRef !== 'string' || !/^[a-f0-9]{32}$/.test(fromRef) || fromRef === toRef) return false;
+      const entry = this.peek(toRef);
+      entries.set(fromRef, entry);
+      try { persist?.write?.(fromRef, entry); } catch { /* memory copy still valid */ }
+      prune();
+      return true;
+    },
+    /** 740: server-side note of a draft (which plan the last preview really got); same entry, persisted, never plan input. */
+    annotate(ref, key, value) {
+      const entry = this.peek(ref);
+      entry.args = { ...entry.args, _buildMeta: { ...(entry.args._buildMeta ?? {}), [key]: JSON.parse(JSON.stringify(value)) } };
+      entry.bytes = Buffer.byteLength(JSON.stringify(entry.args), 'utf8');
+      try { persist?.write?.(ref, entry); } catch { /* memory copy still valid */ }
+      prune();
+      return true;
     },
     size() { prune(); return entries.size; }
   };
@@ -86,7 +104,7 @@ export function attachCycleDraftRefToError(error, ref, report) {
   try {
     error.guardDetails = { ...(error.guardDetails ?? {}), ...(ref ? { cycleDraftRef: ref.cycleDraftRef, cycleDraftRefExpiresAt: ref.expiresAt } : {}), ...(report ? { cycleRepairReport: report } : {}) };
     const lines = [];
-    if (ref) lines.push(`cycleDraftRef=${ref.cycleDraftRef}: poprawkę wyślij jako speediance_preview_training_cycle({cycleDraftRef, startDate, totalWeeks, organization, …tylko zmienione pola}); sessionTemplates/blocks/sessions scalane po id, pozostałe pola zastępowane. Nie przepisuj całego planu.`);
+    if (ref) lines.push(`cycleDraftRef=${ref.cycleDraftRef}: poprawkę wyślij jako speediance_preview_training_cycle({cycleDraftRef, …tylko zmienione pola}); sessionTemplates/blocks/sessions scalane po id, pozostałe pola zastępowane. Nie przepisuj całego planu.`);
     if (report?.summary) lines.push(report.summary);
     if (report?.sharedDecisionEvidenceSkeleton?.length) lines.push('sharedDecisionEvidenceSkeleton (uzupełnij REVIEW, value/reviewedValue wylicza serwer): ' + JSON.stringify(report.sharedDecisionEvidenceSkeleton).slice(0, 6000));
     if (lines.length && typeof error.message === 'string' && !error.message.includes('cycleDraftRef=')) error.message += '\n[GM Coach 703] ' + lines.join('\n');

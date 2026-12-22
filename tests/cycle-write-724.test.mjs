@@ -10,18 +10,18 @@ import { verifyCreatedTemplateReadback } from '../plugin/saved-templates.mjs';
 import { executeTrainingCycle } from '../plugin/training-cycle-executor.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
-const CODE = '6b25a26de4b04f0ce7f94680';
+const CODE = '5fcca71e5a2eaa2a140a1e47';
 const hex = value => createHash('sha256').update(String(value)).digest('hex');
 
-// Shapes from the real 1.0.721 write of "HYP2 Gora A" (2026-12-18): timed no-load warmup and Smart RM %1RM rows.
+// Shapes from the real 1.0.721 write of "ABC9 Session A" (2026-12-18): timed no-load warmup and Smart RM %1RM rows.
 function sentPayload() {
-  return { name: 'HYP2 Gora A', deviceType: 1, totalCapacity: 100, actionLibraryList: [
+  return { name: 'ABC9 Session A', deviceType: 1, totalCapacity: 100, actionLibraryList: [
     { groupId: 9001, actionLibraryId: 9101, templatePresetId: -1, setsAndReps: '45', breakTime: '10', breakTime2: '10', sportMode: '1', leftRight: '0', selectCompletionMethod: '1', completionMethod: '2', countType: '2', weights: '0', counterweight: '', counterweight2: '', level: '0', capacity: 0 },
     { groupId: 57, actionLibraryId: 157, templatePresetId: 1, setsAndReps: '8,8', breakTime: '150,150', breakTime2: '150,150', sportMode: '3,3', leftRight: '0,0', selectCompletionMethod: '1,1', completionMethod: '1,1', countType: '1,1', weights: '74,74', counterweight: '13,13', counterweight2: '13,13', percent1rmStr: '75,75', level: '0,0', capacity: 57.2 }
   ] };
 }
 function serverReadback() {
-  return { code: CODE, name: 'HYP2 Gora A', deviceType: 1, totalCapacity: 1290, actionLibraryList: [
+  return { code: CODE, name: 'ABC9 Session A', deviceType: 1, totalCapacity: 1290, actionLibraryList: [
     { groupId: 9001, actionLibraryId: 9101, templatePresetId: -1, setsAndReps: '45', breakTime: '10', breakTime2: '10', sportMode: '1', leftRight: '0', selectCompletionMethod: '1', completionMethod: 1, countType: 2, weights: '2.0', counterweight: '', counterweight2: '', level: '0' },
     { groupId: 57, actionLibraryId: 157, templatePresetId: 1, templatePresetName: 'Gain Muscle', setsAndReps: '8,8', breakTime: '150,150', breakTime2: '150,150', sportMode: '3,3', leftRight: '0,0', selectCompletionMethod: '1,1', completionMethod: 1, countType: 2, weights: '75.0,75.0', counterweight2: '13,13', percent1rmStr: '75,75', level: '0,0' }
   ] };
@@ -117,7 +117,7 @@ test('724 readback failure leaves a resolvable journal and resume after 1/16 cre
     const done = await executeTrainingCycle({ ...base, journalPath: second, prescriptionDigest: hex('p2'), adoptableJournals: [first, second], ...healed });
     assert.equal(done.complete, true);
     assert.equal(account.posts, 16, 'only the 15 missing templates were created');
-    assert.equal(done.programs.S0.templateCode, 'code001', 'existing HYP2-like template reused, not duplicated');
+    assert.equal(done.programs.S0.templateCode, 'code001', 'existing ABC9-like template reused, not duplicated');
     assert.equal(new Set(Object.values(done.programs).map(row => row.templateCode)).size, 16);
     assert.equal(account.reservations.size, 16);
   } finally { await rm(dir, { recursive: true, force: true }); }

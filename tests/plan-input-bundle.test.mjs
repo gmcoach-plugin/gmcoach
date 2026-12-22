@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {collectPlanInputs} from '../plugin/plan-input-bundle.mjs';
 
-const args={profile:'example-profile',month:'2026-11',program_codes:['code1','code2'],days:14,consent_to_read_history:true};
+const args={profile:'athlete',month:'2026-11',program_codes:['code1','code2'],days:14,consent_to_read_history:true};
 test('one bounded read per section with exact scope and no health or writes',async()=>{
   const calls=[];
   const result=await collectPlanInputs(args,{
@@ -14,14 +14,14 @@ test('one bounded read per section with exact scope and no health or writes',asy
     readAthlete:async(...values)=>{calls.push(['athlete',...values]);return {history:{mobileSessions:[{training_id:727216,kind:'program',type:'',date:'2026-11-02',title:'Góra A'}]}};}
   });
   assert.deepEqual(calls.map(row=>row[0]),['profile','trainingProfile','calendar','baselines','athlete']);
-  assert.deepEqual(calls.at(-1),['athlete','example-profile',14]);
+  assert.deepEqual(calls.at(-1),['athlete','athlete',14]);
   assert.deepEqual(result.completedSessionDetailKeys,[{sourceCollection:'mobileSessions',training_id:'727216',type:'program',date:'2026-11-02',title:'Góra A'}]);
   for(const phase of ['trainingProfile','calendar','baselines','history','total'])assert.ok(Number.isInteger(result.phaseTimingsMs[phase])&&result.phaseTimingsMs[phase]>=0,phase);
   assert.equal(result.readOnly,true);assert.equal(result.healthRead,false);assert.equal(result.writeAuthorized,false);
 });
 test('refuses missing consent before any reader and detects account change',async()=>{
   let reads=0;
-  const deps={resolveProfile:async()=>{reads++;return 'example-profile';},readProfileConfig:async()=>({config:{id:++reads}}),accountFingerprint:value=>value.config.id,readTrainingProfile:async()=>({}),readCalendar:async()=>({}),readBaselines:async()=>({}),readAthlete:async()=>({})};
+  const deps={resolveProfile:async()=>{reads++;return 'athlete';},readProfileConfig:async()=>({config:{id:++reads}}),accountFingerprint:value=>value.config.id,readTrainingProfile:async()=>({}),readCalendar:async()=>({}),readBaselines:async()=>({}),readAthlete:async()=>({})};
   await assert.rejects(collectPlanInputs({...args,consent_to_read_history:false},deps),/explicit history read consent/);
   assert.equal(reads,0);
   await assert.rejects(collectPlanInputs(args,deps),/Account changed/);

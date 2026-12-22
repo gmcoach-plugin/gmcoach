@@ -2,10 +2,11 @@ import { createHash, randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
+import { isCompleteCycleJournal } from './cycle-replacement.mjs';
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const queues = new Map();
-const maxBytes = 1_000_000;
+const maxBytes = 4_000_000; // 744: = CYCLE_JOURNAL_MAX_BYTES of write-room.mjs
 async function locked(file, operation) {
   const previous = queues.get(file) ?? Promise.resolve();
   const next = previous.then(operation, operation);
@@ -64,7 +65,7 @@ function validate(record, identity, sessions, occurrences) {
 /** Production orchestrator. Callbacks must perform real science/context checks,
  * remote mutations and readback; none of their success is inferred here. */
 export async function executeTrainingCycle({ journalPath, accountFingerprint, prescriptionDigest, sessions, occurrences, continuationCheckpointFloor = null, adoptableJournals = null,
-  revalidate, checkCalendar, createSession, reconcileSession, verifySession, reserve, verifyReservation, isRequestNotSent = () => false, isDefinitiveCreateRejection = () => false }) {
+  revalidate, checkCalendar, createSession, reconcileSession, verifySession, reserve, verifyReservation, releaseReservation = null, releaseOtherReservations = null, reservationNotApplied = null, isRequestNotSent = () => false, isDefinitiveCreateRejection = () => false }) {
   if (!/^[a-f0-9]{64}$/.test(accountFingerprint ?? '') || !/^[a-f0-9]{64}$/.test(prescriptionDigest ?? '') || !Array.isArray(sessions) || !sessions.length || sessions.length > 364 || !Array.isArray(occurrences) || !occurrences.length || occurrences.length > 364) throw new Error('Invalid cycle execution identity.');
   for (const fn of [revalidate, checkCalendar, createSession, reconcileSession, verifySession, reserve, verifyReservation]) if (typeof fn !== 'function') throw new Error('Missing cycle execution capability.');
   if (new Set(sessions.map(row => row.sessionId)).size !== sessions.length || new Set(occurrences.map(row => row.occurrenceId)).size !== occurrences.length) throw new Error('Duplicate cycle operation identities.');
@@ -116,6 +117,8 @@ export async function executeTrainingCycle({ journalPath, accountFingerprint, pr
           const started = Object.values(old.sessions).some(entry => entry.state !== 'new') || Object.values(old.occurrences).some(entry => entry.state !== 'new');
           if (!started) continue;
           const same = sessions.every(row => old.sessions[row.sessionId].executionDigest === row.executionDigest) && Object.keys(old.occurrences).length === occurrences.length && occurrences.every(row => old.occurrences[row.occurrenceId]);
+          // 742: only an UNFINISHED journal blocks another payload; a finished one belongs to a finished cycle
+          if (!same && isCompleteCycleJournal(old)) continue;
           if (!same) { const created = Object.entries(old.sessions).filter(([, entry]) => entry.templateCode || entry.returnedCode).map(([id, entry]) => id + '=' + (entry.templateCode ?? entry.returnedCode)); const changed = sessions.filter(row => old.sessions[row.sessionId].executionDigest !== row.executionDigest).map(row => row.sessionId); throw Object.assign(new Error('Wcześniejszy dziennik tego cyklu ma rozpoczęte sesje z innym payloadem (zmienione: ' + changed.join(', ') + '; szablony już na koncie: ' + (created.join(', ') || 'brak') + '); nowe tworzenie zablokowano, aby uniknąć duplikatów. Decyzja użytkownika: (1) zostaw istniejące szablony i przygotuj podgląd dokładnie tego samego planu co wcześniej, żeby dokończyć zapis; (2) zastąp poprawionym planem (za zgodą użytkownika): gm_coach_reconcile_pending_program_write {confirm:true, abandon_cycle_journal:"' + String(other).split(/[\\/]/).pop() + '", replace_journal_templates:true} — usuwa tylko szablony tego dziennika i archiwizuje go; potem zapisz nowy plan.'), { cycleJournalConflict: { journal: String(other).split(/[\\/]/).pop(), changedSessions: changed, createdTemplates: created } }); }
           record = { ...old, identity };
           await save(journalPath, record);
@@ -167,13 +170,17 @@ export async function executeTrainingCycle({ journalPath, accountFingerprint, pr
       for (const row of occurrences) {
         const entry = record.occurrences[row.occurrenceId], code = record.sessions[row.sessionId]?.templateCode;
         if (!code) throw new Error('Cycle occurrence has no verified program.');
+        // 742: only inside a consented swap: a lost response (never confirmed) whose date is verifiably empty may be sent again
+        if (entry.state === 'pending' && reservationNotApplied && !await verifyReservation(row, code) && await reservationNotApplied(row, code, entry) === true) { entry.state = 'preparing'; await save(journalPath, record); }
         if (!['new', 'preparing'].includes(entry.state)) {
           if (!await verifyReservation(row, code)) throw new Error('Pending/verified reservation missing or unavailable; no automatic resend.');
           entry.state = 'verified'; await save(journalPath, record); continue;
         }
         await checkCalendar(record); await verifySession(sessions.find(session => session.sessionId === row.sessionId), code).then(valid => { if (!valid) throw new Error('Cycle program changed before scheduling.'); });
         await revalidate(); entry.state = 'preparing'; await save(journalPath, record);
-        try { await reserve(row, code, async () => { entry.state = 'pending'; await save(journalPath, record); }); }
+        // 742: with the user's consent the old reservation of this date goes only now, when every new template is verified
+        if (releaseReservation) await releaseReservation(row);
+        try { await reserve(row, code, async () => { entry.state = 'pending'; if (reservationNotApplied) entry.dispatchedAt = new Date().toISOString(); await save(journalPath, record); }); }
         catch (error) {
           if (isRequestNotSent(error) === true) { entry.state = 'preparing'; await save(journalPath, record); }
           throw error;
@@ -182,6 +189,7 @@ export async function executeTrainingCycle({ journalPath, accountFingerprint, pr
         if (!await verifyReservation(row, code)) throw new Error('Cycle calendar readback failed; no automatic resend.');
         entry.state = 'verified'; await save(journalPath, record);
       }
+      if (releaseOtherReservations) await releaseOtherReservations();
       // Historical checkpoints never replace current account state at completion.
       await revalidate(); await checkCalendar(record);
       for (const session of sessions) if (!await verifySession(session, record.sessions[session.sessionId].templateCode)) throw new Error('Final cycle template readback failed.');

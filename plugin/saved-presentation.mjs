@@ -1,3 +1,4 @@
+import { SMART_RM_LEGEND } from './rotation-loads.mjs';
 const sharedNames = new Set(['unitEvidence','unitNote','restSourceFields','resistanceModeContract','displayLoad','loadDiagnostics']);
 const envelopeNames = new Set(['profile','id','code','name','deviceType','displayWeightUnit','displayWeightUnitSource','accountWeightUnit','accountWeightUnitSource','staticLoadProtocolDiagnostic','unitMemoryWarning','listCompleteness','coachNotesIdentityStatus','operationStatus','mutationSent','programCreatedByThisCall','programModifiedByThisCall','canUseListForMutation','exerciseCatalogRead','nativeStaticDisplayReadOnly','presetDisplayReadOnly','savedReadSemanticMetadataReadOnly','humanLoadPresentationReadOnly']);
 function jsonClone(value,{preserveFullValues=false}={}) {
@@ -33,7 +34,7 @@ export function assertSavedPresentationArguments(args){
  return view;
 }
 export function encodeSavedPresentation(source){
- const value=jsonClone(source,{preserveFullValues:true});value.humanLoadPresentationReadOnly=projectSavedHumanLoads(value);if(!Array.isArray(value.exercises))throw new TypeError('Presentation exercises missing.');
+ const value=jsonClone(source,{preserveFullValues:true});value.humanLoadPresentationReadOnly=withSmartRmLegend(projectSavedHumanLoads(value));if(!Array.isArray(value.exercises))throw new TypeError('Presentation exercises missing.');
  for(const [field,limit]of [['nativeStaticDisplayReadOnly',16000],['presetDisplayReadOnly',16384],['savedReadSemanticMetadataReadOnly',4096]])if(value[field]!==undefined&&Buffer.byteLength(JSON.stringify(value[field]),'utf8')>limit)throw new TypeError('Presentation control envelope exceeds bound.');
  const out={};for(const [key,v]of Object.entries(value))if(envelopeNames.has(key))out[key]=v;
  out.outputView='presentation';out.presentationSchema='gm-coach.saved-presentation.v1';out.writeReady=false;out.scientificApproval=false;out.requiresFullReadForMutation=true;
@@ -55,7 +56,7 @@ export function decodeSavedPresentation(input){
 }
 export function presentSavedRead(source,{outputView='presentation'}={}){
  const value=jsonClone(source,{preserveFullValues:true});
- if(outputView==='full')return {...value,humanLoadPresentationReadOnly:projectSavedHumanLoads(value)};
+ if(outputView==='full')return {...value,humanLoadPresentationReadOnly:withSmartRmLegend(projectSavedHumanLoads(value))};
  if(outputView!=='presentation')throw new TypeError('Invalid output view.');
  try{return encodeSavedPresentation(value);}catch(error){
   if(error.message!=='Presentation reserved-field-collision.')throw error;
@@ -63,6 +64,8 @@ export function presentSavedRead(source,{outputView='presentation'}={}){
  }
 }
 // Software presentation only: original normalized sets and diagnostics are never replaced.
+/** 742: the same words as in the plan preview: %1RM is stored, kg are computed by Speediance. */
+const withSmartRmLegend=human=>human?.rows?.some(row=>/% 1RM/.test(row.label??''))?{...human,loadLegend:SMART_RM_LEGEND}:human;
 export function projectSavedHumanLoads(source){
  const unavailable=reason=>({schema:'gm-coach.saved-human-loads.v1',readOnly:true,writeReady:false,scientificApproval:false,status:'unavailable',reason,rows:[]});
  try{

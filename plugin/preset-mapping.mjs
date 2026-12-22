@@ -119,7 +119,10 @@ export function expandObservedRmPresetAction(action) {
   const minReps = rules?.minReps ?? 1;
   const maxReps = rules?.maxReps ?? MAX_PRESET_REPS;
   if (reps.some((value) => !Number.isSafeInteger(value) || value < minReps || value > maxReps)) return null;
-  if (rules && !readbackShape && counterweight.some((value) => value < rules.minRmLevel || value > rules.maxRmLevel)) return null;
+  // 744: the preset limits the level only when the level is the prescription. With a valid percent per set and both counters equal
+  // (a readback row whose counterweight was filled in) the percent rules: a drop set of 50% has level 20 in every preset.
+  const percentShape = percentCells !== null && percentCells.every(value => value > 0 && value <= 100);
+  if (rules && !percentShape && counterweight.some((value) => value < rules.minRmLevel || value > rules.maxRmLevel)) return null;
   if (weights.some((value) => Math.abs(value - 3.5) > 1e-9)) return null;
   if (counterweight.some((value, index) =>
     !Number.isSafeInteger(value) || value < 1 || value > 20 || value !== counterweight2[index]

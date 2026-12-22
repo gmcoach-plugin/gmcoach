@@ -703,7 +703,37 @@ export function createTrainingResearchRegistry(options = {}) {
     return records;
   }
 
-  return Object.freeze({ search, verifyCitation, getBatch, getCitationBatchRevision, clearExpired });
+  // 739: curated sources fetched by PMID (one efetch request) as a normal batch: matchedCategories come from the curated
+  // category of each PMID, so citations pass the unchanged gate (verifyCitation) like searched ones. Blocked types are dropped.
+  async function fetchByIds({ entries } = {}) {
+    if (!Array.isArray(entries) || entries.length < 1 || entries.length > 60) throw new PubMedResearchError('INVALID_QUERIES', 'entries must contain 1–60 category/pmid pairs.');
+    const clean = entries.map((entry, index) => {
+      const category = typeof entry?.category === 'string' ? entry.category.trim() : '';
+      const pmid = typeof entry?.pmid === 'string' ? entry.pmid.trim() : '';
+      if (!TRAINING_EVIDENCE_CATEGORIES.includes(category)) throw new PubMedResearchError('INVALID_CATEGORY', `Entry ${index + 1} has an unsupported training-evidence category.`);
+      if (!/^\d{1,12}$/.test(pmid)) throw new PubMedResearchError('INVALID_QUERY', `Entry ${index + 1} needs a numeric PMID.`);
+      return { category, pmid };
+    });
+    const ids = [...new Set(clean.map(entry => entry.pmid))].slice(0, 40);
+    const createdAt = now();
+    const records = await fetchRecords(ids);
+    const byId = new Map();
+    for (const record of records) { if (findBlockedPublicationType(record.publicationTypes)) continue; byId.set(record.pmid, { ...record, matchedCategories: [...new Set(clean.filter(entry => entry.pmid === record.pmid).map(entry => entry.category))] }); }
+    const categories = [...new Set(clean.map(entry => entry.category))];
+    const batchId = randomUUID();
+    const batch = { batchId, createdAt, expiresAt: createdAt + config.batchTtlMs,
+      queries: categories.map(category => ({ category, context: 'curated-id', query: 'curated PMID', searchTier: 'curated-id', sourceIds: clean.filter(entry => entry.category === category && byId.has(entry.pmid)).map(entry => `pubmed:${entry.pmid}`) })),
+      sources: [...byId.values()].map(publicRecord) };
+    freezeJson(batch);
+    batches.set(batchId, batch);
+    batchRevisions.set(batch, nextBatchRevision++);
+    trimBatches();
+    pruneExpired(now());
+    persistBatches();
+    return clone(batch);
+  }
+
+  return Object.freeze({ search, fetchByIds, verifyCitation, getBatch, getCitationBatchRevision, clearExpired });
 }
 
 export class PubMedResearchError extends Error {

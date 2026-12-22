@@ -272,3 +272,17 @@ test('duplicate catalog exercises use entry IDs without replacing actual API ide
   assert.throws(() => expandPlanForSerialization({ exercises: [exercises[0], exercises[0]] }), /unikalne/);
   assert.throws(() => normalizeSupersetBlocks([{ members: [{ exerciseId: 101, setupKey: 'mat-only' }, { exerciseId: 102, setupKey: 'mat-only' }] }], [{ ...exercises[0], section: 'warmup' }, exercises[1]]), /main/);
 });
+
+test('catalog setup guard rejects identical declared keys when hardware differs', async () => {
+  const { assertSupersetSetupCompatibility } = await import('../plugin/superset-pairing.mjs');
+  const exercises = [{entryId:1,actionLibraryId:101},{entryId:2,actionLibraryId:102}];
+  const blocks = [{members:[{exerciseId:1,setupKey:'same'},{exerciseId:2,setupKey:'same'}]}];
+  const setup = {isUseDevice:1,outPositionShow:3,accessories:'1,5',foldingStoolAngle:'0'};
+  const check = changes => assertSupersetSetupCompatibility(blocks,exercises,async exercise =>
+    exercise.entryId === 1 ? setup : {...setup,...changes});
+  await check({});
+  await assert.rejects(() => check({outPositionShow:5}), /różna wysokość/);
+  await assert.rejects(() => check({accessories:'1,4'}), /różne akcesoria/);
+  await assert.rejects(() => check({foldingStoolAngle:'30'}), /kąt ławki/);
+  await assert.rejects(() => check({outPositionShow:null}), /nieznana wysokość/);
+});

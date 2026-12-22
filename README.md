@@ -80,6 +80,18 @@ When the plan is ready, GM Coach shows the full workout, explains its choices an
   <img src="docs/gm-coach-plan-approval.png" alt="GM Coach showing a complete Saturday workout with Eccentric mode, ready for approval" width="640">
 </p>
 
+## What's new in 1.0.744
+
+- **Backup before deletion:** before a saved workout or a calendar date is removed, GM Coach stores a local copy with the workout and its dates and can restore it later. If the copy cannot be made, nothing is deleted.
+- **Correction after a workout:** compares what you planned with what you did and proposes a weight and repetition change for the next session.
+- **Missed workout:** finds a skipped session and proposes moving, merging or skipping it.
+- **Quick exercise swap:** replace one exercise for a single day, for the whole workout or for the whole plan. The preview says which dates are affected.
+- **Changing only the rest time** of an exercise with a drop set works again and leaves the weights alone.
+- **Fixes:** repetition exercises are no longer saved as timed ones, an added set before a drop set gets a normal rest, the preview shows different rests set by set, and local free space is checked before a long save.
+- **Since 1.0.736:** exercises rotate between blocks by default, a saved plan can be replaced safely, long plans save completely, and rowing and skiing plans work on accounts with many templates.
+
+Full list of changes: [releases](https://github.com/gmcoach-plugin/gmcoach/releases).
+
 ## What's new in 1.0.736
 
 - **Interrupted cycle write can be finished:** if saving a multi-week cycle stops partway, it can be resumed without a false "cycle prescription changed" error.
@@ -90,8 +102,6 @@ When the plan is ready, GM Coach shows the full workout, explains its choices an
 - **Full plan in tables before consent** to save.
 - **New skills:** posture correction and nutrition; local body measurements and a progress report.
 - **Readable template names** in Polish or English and a Speediance-based session time estimate.
-
-Full list of changes: [releases](https://github.com/gmcoach-plugin/gmcoach/releases).
 
 ## What's new in 1.0.694
 

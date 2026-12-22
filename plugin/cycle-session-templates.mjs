@@ -6,6 +6,8 @@ import { allowedPercents, getReferenceClientRmPresetRules, resolvePercent1RMSet,
 import { inferSmartRmPresetName } from './goal-preset-routing.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { sessionTemplateName } from './cycle-template-names.mjs';
+import { addWorkSets, isDropRow, ordinaryRest, repairPlanRests, restoreAfterDrop } from './set-rests.mjs';
+import { supersetRests } from './superset-serialization.mjs';
 
 const ID = /^[A-Za-z0-9._-]{1,60}$/;
 /**
@@ -77,7 +79,7 @@ export const templateBlocksSchema = {
     templateIds: { type: 'array', minItems: 1, maxItems: 14, uniqueItems: true, items: { type: 'string', pattern: '^[A-Za-z0-9._-]{1,60}$' }, description: 'Opcjonalnie: szablony obecne w tym bloku (domyślnie wszystkie).' },
     changes: { type: 'array', maxItems: 200, items: { type: 'object', additionalProperties: false, properties: {
       templateId: { type: 'string' }, exercise: { type: 'integer', minimum: 1 }, setIndexes: { type: 'array', minItems: 1, maxItems: 24, items: { type: 'integer', minimum: 1, maximum: 24 } },
-      sets: { type: 'integer', minimum: 1, maximum: 24 }, reps: { type: 'integer', minimum: 1, maximum: 100 }, durationSec: { type: 'integer', minimum: 1, maximum: 3600 },
+      sets: { type: 'integer', minimum: 0, maximum: 24, description: '0 = ćwiczenie usunięte w tym bloku (739; tylko z exercise).' }, reps: { type: 'integer', minimum: 1, maximum: 100 }, durationSec: { type: 'integer', minimum: 1, maximum: 3600 },
       percent1RM: { type: 'integer', minimum: 1, maximum: 100 }, percentReason: { type: 'string', minLength: 1, maxLength: 200, description: 'Powód %1RM innego niż automatyczny (709).' }, preset: { type: 'string', enum: ['Gain Muscle', 'Strength', 'Stamina'] },
       rir: { type: 'integer', minimum: 0, maximum: 5 }, restSec: { type: 'integer', minimum: 0, maximum: 600 }, resistanceMode: { type: 'integer', enum: [1, 2, 3] },
       technique: { type: 'string', enum: ['none', 'dropSet'] }, weight: { type: 'number', minimum: 0 }, weightUnit: { type: 'string', enum: ['kg', 'lb'] }
@@ -98,13 +100,21 @@ function applyChange(plan, change, issues, where) {
   const exercises = Array.isArray(plan.exercises) ? plan.exercises : [];
   const targets = change.exercise === undefined ? exercises : exercises.filter(ex => entryOf(ex) === change.exercise);
   if (change.exercise !== undefined && !targets.length) { issues.push({ code: 'cycle_block_change_invalid', ...where, problem: 'exercise_not_in_template', exercise: change.exercise, knownExercises: exercises.map(entryOf) }); return; }
+  // 739 (live: a deload entry with 0 sets was rejected and removed by hand): sets 0 = the exercise is removed in this block.
+  if (change.sets === 0) {
+    if (change.exercise === undefined) { issues.push({ code: 'cycle_block_change_invalid', ...where, problem: 'zero_sets_without_exercise', hint: 'sets:0 usuwa jedno ćwiczenie: podaj exercise (entryId).' }); return; }
+    const gone = new Set(targets.map(entryOf));
+    plan.exercises = exercises.filter(ex => !gone.has(entryOf(ex)));
+    if (Array.isArray(plan.supersetBlocks)) { plan.supersetBlocks = plan.supersetBlocks.filter(block => !(block?.members ?? []).some(member => gone.has(member?.exerciseId))); if (!plan.supersetBlocks.length) delete plan.supersetBlocks; }
+    return;
+  }
   for (const exercise of targets) {
     if (!Array.isArray(exercise.sets) || !exercise.sets.length) { issues.push({ code: 'cycle_block_change_invalid', ...where, problem: 'exercise_without_sets', exercise: entryOf(exercise) }); continue; }
+    // 744: which sets lead into a drop set, and the usual rest, before this change
+    const beforeDrop = new Set(exercise.sets.filter((_, i) => isDropRow(exercise.sets[i + 1]))), usualRest = ordinaryRest(exercise.sets);
     if (change.sets !== undefined) {
-      const work = exercise.sets.filter(set => set?.dropSet !== true);
-      const base = work.at(-1) ?? exercise.sets.at(-1);
       if (change.sets < exercise.sets.length) exercise.sets = exercise.sets.slice(0, change.sets);
-      while (exercise.sets.length < change.sets) exercise.sets.push(clone(base));
+      else if (change.sets > exercise.sets.length) exercise.sets = addWorkSets(exercise.sets, change.sets - exercise.sets.length).sets;
     }
     // 706: a preset change is a per-exercise adaptation: its goal follows the preset (as in build_cycle templates).
     if (change.preset !== undefined) { exercise.smartRmPresetName = change.preset; exercise.trainingGoal = PRESET_TRAINING_GOAL[change.preset]; delete exercise.smartRmPresetId; }
@@ -132,6 +142,7 @@ function applyChange(plan, change, issues, where) {
       if (change.technique === 'none') delete set.dropSet;
       if (change.technique === 'dropSet') set.dropSet = true;
     }
+    if (change.restSec === undefined && (change.sets !== undefined || change.technique === 'none')) restoreAfterDrop(exercise.sets, beforeDrop, usualRest);
   }
 }
 
@@ -154,7 +165,7 @@ export function expandCycleTemplatesCollect(args) {
     templates.set(template.templateId, template);
   }
   const totalWeeks = Number.isSafeInteger(args.totalWeeks) ? args.totalWeeks : null;
-  const weekOwner = new Map(), blockIds = new Set(), sessions = [], sessionKeys = new Map();
+  const restFixes = [], weekOwner = new Map(), blockIds = new Set(), sessions = [], sessionKeys = new Map();
   for (const [index, block] of blocks.entries()) {
     if (!isObj(block) || !ID.test(block.blockId ?? '') || blockIds.has(block.blockId)) { issues.push({ code: 'cycle_template_invalid', index, blockId: block?.blockId ?? null, problem: blockIds.has(block?.blockId) ? 'duplicate_blockId' : 'blockId_format' }); continue; }
     blockIds.add(block.blockId);
@@ -183,6 +194,8 @@ export function expandCycleTemplatesCollect(args) {
         if (change.preset !== undefined && !Object.values(PRESETS).includes(change.preset)) { issues.push({ code: 'cycle_block_change_invalid', ...where, problem: 'preset_unknown', preset: change.preset }); continue; }
         applyChange(plan, change, issues, where);
       }
+      // 744: the whole plan of the session: 0 s only directly before a drop set or inside a superset
+      for (const row of repairPlanRests(plan)) restFixes.push({ templateId: template.templateId, blockId: block.blockId, ...row });
       // 726: a base name of the cycle naming scheme gets its week label (or Deload) per block: unique, readable names.
       if (typeof plan.name === 'string') plan.name = sessionTemplateName(plan.name, weeks, { deload: /deload/i.test(String(block.blockId)) });
       const sessionId = `${template.templateId}.${block.blockId}`;
@@ -241,7 +254,8 @@ export function expandCycleTemplatesCollect(args) {
   const unused = sessions.filter(s => !usedSessions.has(s.sessionId)).map(s => s.sessionId);
   const expansion = { mode: 'sessionTemplates', templates: templates.size, blocks: blockIds.size, sessions: expanded.sessions.length, occurrences: Array.isArray(occurrences) ? occurrences.length : 0, unusedTemplateBlockPairs: unused,
     sessionIds: expanded.sessions.map(s => s.sessionId), note: 'Każda rozwinięta sesja przechodzi pełną walidację jak zwykły plan (nauka, katalog, %1RM, progresja). sessionId = templateId.blockId.' };
-  return { args: expanded, issues, expansion };
+  // a direct cycle preview names the corrections too (build_cycle: autoFixes zero_rest_fixed)
+  return { args: expanded, issues, expansion: expansion && restFixes.length ? { ...expansion, zeroRestFixed: restFixes.slice(0, 12) } : expansion, restFixes };
 }
 
 export function cycleTemplateIssuesError(issues) {
@@ -375,14 +389,13 @@ export function sessionWorkSeconds(plan, { lookup } = {}) {
     return seconds;
   }
   // 727: superset members rest as the serializer writes them (Speediance counts the wire breakTime): transition
-  // (block.transitionRestSeconds, default 1 s) after a non-final member, recovery (block.recoveryRestSeconds, default 90 s)
+  // (block.transitionRestSeconds, default 1 s) after a non-final member, recovery (block.recoveryRestSeconds, else the rest of the last member)
   // after the final member of every round — the members' own restSeconds are discarded by the serializer.
   const supersetRest = new Map();
   for (const block of Array.isArray(plan?.supersetBlocks) ? plan.supersetBlocks : []) {
     const members = Array.isArray(block?.members) ? block.members : [];
     if (members.length < 2) continue;
-    const transition = Math.max(1, Number.isSafeInteger(block.transitionRestSeconds) ? block.transitionRestSeconds : 1);
-    const recovery = Math.max(1, Number.isSafeInteger(block.recoveryRestSeconds) ? block.recoveryRestSeconds : 90);
+    const { transition, recovery } = supersetRests(block, plan.exercises ?? []); // 742: as the writer
     members.forEach((member, i) => { if (Number.isSafeInteger(member?.exerciseId)) supersetRest.set(member.exerciseId, i === members.length - 1 ? recovery : transition); });
   }
   for (const exercise of Array.isArray(plan?.exercises) ? plan.exercises : []) {

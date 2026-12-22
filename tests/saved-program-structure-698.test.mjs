@@ -12,15 +12,15 @@ const row = { groupId: 777, actionLibraryId: 901, name: 'Single Arm Row', sets: 
 const curl = { groupId: 888, actionLibraryId: 902, name: 'Curl', sets: [set(10, '20 kg', 10), set(8, '15 kg', 60, { resistanceModeName: 'Eccentric' })] };
 const program = (code, name, exercises) => ({ code, name, exercises });
 const programs = [
-  program('c1', 'HYP GM1 W1 GA', [bench(8, '60 kg'), fly, row, curl]),
-  program('c2', 'HYP GM1 W2 GA', [bench(9, '60 kg'), fly, row, curl]),
-  program('c3', 'HYP GM1 W5 GA', [bench(10, '62.5 kg', 4), fly, row, curl]),
-  program('c4', 'HYP GM1 W6 GA DELOAD', [bench(8, '50 kg', 2), fly, row, curl])
+  program('c1', 'ABC GM1 W1 GA', [bench(8, '60 kg'), fly, row, curl]),
+  program('c2', 'ABC GM1 W2 GA', [bench(9, '60 kg'), fly, row, curl]),
+  program('c3', 'ABC GM1 W5 GA', [bench(10, '62.5 kg', 4), fly, row, curl]),
+  program('c4', 'ABC GM1 W6 GA DELOAD', [bench(8, '50 kg', 2), fly, row, curl])
 ];
 
 test('698: names parse into week, session label and deload', () => {
-  assert.deepEqual(parseSavedProgramName('HYP GM1 W6 DB DELOAD'), { name: 'HYP GM1 W6 DB DELOAD', week: 6, block: null, deload: true, planPrefix: 'HYP GM1', sessionLabel: 'DB' });
-  assert.equal(parseSavedProgramName('HYP GM1 W5 GA').sessionLabel, 'GA');
+  assert.deepEqual(parseSavedProgramName('ABC GM1 W6 DB DELOAD'), { name: 'ABC GM1 W6 DB DELOAD', week: 6, block: null, deload: true, planPrefix: 'ABC GM1', sessionLabel: 'DB' });
+  assert.equal(parseSavedProgramName('ABC GM1 W5 GA').sessionLabel, 'GA');
   assert.equal(parseSavedProgramName('Push B2 W3').block, 2);
 });
 

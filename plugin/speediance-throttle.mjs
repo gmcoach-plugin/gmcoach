@@ -73,12 +73,14 @@ export function createSpeedianceThrottle({ minIntervalMs = 300, maxAttempts = 5,
   }
   /** Any write for a profile/account drops its short-lived template/calendar entries. */
   function invalidate(scope) { for (const [key, entry] of memory) if (entry.scope === scope) memory.delete(key); }
+  /** 744: a deletion, restore or swap must not trust a read up to a minute old. */
+  function invalidateProfile(profile) { for (const [key, entry] of memory) if (entry.scope?.startsWith(profile + ':')) memory.delete(key); }
   function rateLimitError(attempts, write) {
     const seconds = Math.ceil(cooldownMs / 1000);
     const error = new Error(`API Speediance ogranicza liczbę żądań (kod 2001, Request too frequent). GM Coach ponowił żądanie ${attempts} razy z rosnącą przerwą. Spróbuj ponownie za około ${seconds} s.${write ? ' Zapis został odrzucony przed wykonaniem; niczego nie zapisano.' : ''}`);
     error.code = 'SPEEDIANCE_RATE_LIMITED'; error.retryAfterSeconds = seconds; error.retryAt = new Date(now() + cooldownMs).toISOString();
     return error;
   }
-  return Object.freeze({ acquire, delay, sleep, maxAttempts, cacheGet, cacheSet, invalidate, ttlFor, rateLimitError, isRateLimited: isSpeedianceRateLimited, isRejectedBeforeExecution });
+  return Object.freeze({ acquire, delay, sleep, maxAttempts, cacheGet, cacheSet, invalidate, invalidateProfile, ttlFor, rateLimitError, isRateLimited: isSpeedianceRateLimited, isRejectedBeforeExecution });
 }
 
