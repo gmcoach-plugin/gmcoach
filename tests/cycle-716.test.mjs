@@ -31,7 +31,10 @@ test('716/1: gate — %1RM up with fewer, realistic reps (same preset/mode) is t
   assert.deepEqual(gateLevers([one(66, 10)], [one(70, 9)]), [['load']]);
   assert.deepEqual(gateLevers([one(66, 10)], [one(70, 10)]), [[]], '%1RM alone (same reps) is still no lever');
   assert.deepEqual(gateLevers([one(66, 10)], [one(73, 9)]), [[]], '9 reps + RIR 2 at 73% is above reps to failure (10)');
-  assert.deepEqual(gateLevers([one(66, 8)], [one(70, 7, 2, { preset: 'Strength' })]), [[]], 'another preset: direction unknown');
+  // 745: both presets read their % from one table of the same 1RM, so Gain Muscle → Strength is known; the other presets stay unknown
+  assert.deepEqual(gateLevers([one(66, 8)], [one(70, 7, 2, { preset: 'Strength' })]), [['load']], 'Gain Muscle → Strength: heavier, fewer reps');
+  assert.deepEqual(gateLevers([one(66, 8)], [one(66, 7, 2, { preset: 'Strength' })]), [[]], 'the same % in another preset is no progress');
+  assert.deepEqual(gateLevers([one(62, 14, 2, { preset: 'Stamina' })], [one(66, 12)]), [[]], 'another preset: direction unknown');
   assert.deepEqual(gateLevers([one(66, 10)], [one(70, 9, 2, { mode: 2 })]), [['mode']], 'another mode: only the mode lever');
   assert.deepEqual(gateLevers([one(70, 9)], [one(66, 10)]), [['reps']], 'a lower %1RM is never the load lever');
 });
@@ -89,10 +92,10 @@ function deps() {
   return { resolveExercise: createCatalogResolver(structuredClone(fixture.catalog)), draftStore, overrideAuthorizes: code => code === 'science_gate', preview: async () => ({ cyclePreviewId: 'p'.repeat(32), expiresAt: 'x' }) };
 }
 
-test('716/2: preview result of 6 wk × 4 sessions × 8 exercises fits under 12 KB with every table and its min (lossless rows)', async () => {
+test('716/2: preview result of 6 wk × 4 sessions × 8 exercises fits under 14 KB (745: isolations change in every block) with every table and its min (lossless rows)', async () => {
   const result = await runBuildCycle(bigPlan(), deps());
   assert.equal(result.status, 'preview', JSON.stringify(result.issues?.slice(0, 3)));
-  assert.ok(bytes(result) < 12_000, 'preview ' + bytes(result));
+  assert.ok(bytes(result) < 14_000, 'preview ' + bytes(result));
   assert.equal(result.truncated, undefined);
   assert.equal(result.previewTablesOmitted, undefined);
   assert.equal(result.previewTables.length, 16);

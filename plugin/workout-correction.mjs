@@ -4,6 +4,8 @@
 // result twice. Smart RM stays; the user sets the kg on the machine (Customize only on request).
 import { titleKey } from './exercise-rotation.mjs';
 import { floorKg } from './rotation-loads.mjs';
+import { isOneSided } from './catalog-types.mjs';
+import { currentMachine, maxOf } from './machine-limits.mjs'; // 745
 
 export const EFFORTS = ['easier', 'as_planned', 'harder', 'dont_know'];
 const LB = 2.2046226218, round = value => Math.round(value * 10) / 10;
@@ -14,7 +16,7 @@ const toKg = (value, unit) => unit === 'lb' ? value / LB : value;
 function plannedSets(exercise) {
   return (exercise.sets ?? []).map(set => { const load = loadOf(set.displayLoad), seconds = set.unit === 'seconds' || set.unit === 'sec'; return { seconds, side: set.side ?? 0, amount: Number(set.rawWorkValue ?? set.reps ?? set.targetCount), percent: percentOf(set.displayLoad), kg: load && load.value > 0 ? toKg(load.value, load.unit) : null, unknown: !['reps', 'seconds', 'sec'].includes(set.unit) }; });
 }
-function performedSets(exercise) {
+export function performedSets(exercise) {
   return (exercise.sets ?? []).map(set => {
     const seconds = set.unit === 'seconds' || set.unit === 'sec', value = seconds ? set.elapsedSeconds ?? set.reps : set.reps, unit = set.summaryWeightUnit ?? set.weightUnit;
     const weight = set.summaryWeight > 0 ? set.summaryWeight : set.weightMax > 0 ? set.weightMax : null;
@@ -55,7 +57,9 @@ const TEXT = {
     skipped: 'Ćwiczenie pominięte: ciężar bez zmian, bo nie ma czego ocenić.', unclear: 'Speediance nie podał serii w tej samej jednostce co plan; bez oceny.',
     ask: 'Serie zrobione zgodnie z planem. O dołożeniu zdecyduje zapas powtórzeń, którego Speediance nie zapisuje.',
     askShort: 'Zabrakło powtórzeń albo serii. Nie wiadomo, czy przez ciężar.',
+    lighterPlan: 'Lżejszy trening, zgodnie z planem: na jego podstawie nie zmieniaj ciężaru. W następnym zwykłym treningu wróć do ciężaru z planu.',
     asPlanned: 'Plan wykonany i zapas zgodny z planem: ciężar jest dobry, dalszą progresję daje plan.',
+    atLimit: max => 'Zapas większy niż w planie, ale maszyna daje najwyżej ' + max + ' kg: zostaw ciężar i dołóż 1–2 powtórzenia.',
     easier: kg => 'Zapas większy niż w planie: następnym razem ustaw na maszynie ' + (kg ? 'ok. ' + kg + ' kg' : 'o 2,5–5% więcej') + '.',
     harderDone: 'Powtórzenia zrobione, ale zapas mniejszy niż w planie: następnym razem nie dokładaj.',
     once: 'Jeden słabszy trening to nie powód do zmiany planu. Powtórz ten sam ciężar; jeśli pierwsza seria znów będzie za ciężka, odejmij 5% na maszynie.',
@@ -72,7 +76,9 @@ const TEXT = {
     skipped: 'Exercise skipped: the weight stays, there is nothing to rate.', unclear: 'Speediance did not report the sets in the unit of the plan; not rated.',
     ask: 'Sets done as planned. Whether to add weight depends on the reps in reserve, which Speediance does not store.',
     askShort: 'Reps or sets were missing. It is not known whether the weight was the reason.',
+    lighterPlan: 'A lighter workout, as planned: do not change the weight because of it. Return to the planned weight in the next normal workout.',
     asPlanned: 'Plan done with the planned reserve: the weight is right, the plan itself gives the progression.',
+    atLimit: max => 'More reserve than planned, but the machine gives at most ' + max + ' kg: keep the weight and add 1–2 reps.',
     easier: kg => 'More reserve than planned: next time set ' + (kg ? 'about ' + kg + ' kg' : '2.5–5% more') + ' on the machine.',
     harderDone: 'Reps done, but with less reserve than planned: do not add weight next time.',
     once: 'One weaker workout is no reason to change the plan. Repeat the same weight; if the first set is too heavy again, take 5% off on the machine.',
@@ -108,7 +114,9 @@ export function adviseExercise(facts, { effort, earlier = [], language = 'pl' } 
   if (effort === 'dont_know') return out('keep', t.unknownEffort);
   if (effort === 'harder') return out('keep', t.harderDone);
   if (facts.kgComparison === 'heavier' && oneRm) return out('fix_1rm', t.fixUp(shown, oneRm), { estimatedOneRepMaxKg: oneRm, nextKg: shown });
-  if (effort === 'easier') { const next = base ? Math.max(floorKg(base * 1.05), floorKg(base) + (base <= 10 ? 0.5 : 1)) : null; return out('add', t.easier(next), { ...(next ? { nextKg: next } : {}), planChange: prior?.result === 'done' && prior.overSets > 0 }); }
+  if (effort === 'easier') { const max = maxOf(currentMachine(), isOneSided(facts.groupId) || facts.oneSided === true), next = base ? Math.max(floorKg(base * 1.05), floorKg(base) + (base <= 10 ? 0.5 : 1)) : null;
+    if (next > max) return out('keep', t.atLimit(max), { nextKg: Math.min(max, floorKg(base)) }); // 745: not above the machine
+    return out('add', t.easier(next), { ...(next ? { nextKg: next } : {}), planChange: prior?.result === 'done' && prior.overSets > 0 }); }
   return out('keep', t.asPlanned);
 }
 
@@ -116,10 +124,12 @@ export function adviseExercise(facts, { effort, earlier = [], language = 'pl' } 
  * plan: exercises of the saved template (baseline view); performed/earlier: planning views of the workout and of earlier ones, newest first.
  * effort: answer for all; efforts: {[actionLibraryId]: answer}.
  */
-export function reviewWorkout({ plan, performed, earlier = [], effort, efforts = {}, language = 'pl' }) {
+export function reviewWorkout({ plan, performed, earlier = [], effort, efforts = {}, lighter = false, language = 'pl' }) {
   const t = TEXT[language] ?? TEXT.pl, now = matchExercises(plan, performed), before = earlier.map(list => matchExercises(plan, list).rows);
   const rows = now.rows.map(({ exercise, done }, index) => {
     const facts = compareExercise(exercise, done), past = before.map(list => list[index].done ? compareExercise(exercise, list[index].done) : null);
+    // 745: a deload or a lighter day is easier on purpose; it says nothing about the weight of the next normal workout
+    if (lighter && !['skipped', 'unclear'].includes(facts.result)) return { ...facts, verdict: 'keep', label: t.keep, reason: t.lighterPlan, planChange: false };
     return { ...facts, ...adviseExercise(facts, { effort: efforts[exercise.actionLibraryId] ?? effort, earlier: past, language }) };
   });
   const asked = rows.filter(row => row.needsAnswer);

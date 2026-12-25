@@ -80,6 +80,21 @@ Gdy plan jest gotowy, GM Coach pokazuje cały trening, wyjaśnia swoje wybory i 
   <img src="docs/gm-coach-plan-approval.png" alt="GM Coach pokazuje kompletny sobotni trening z trybem Eccentric, gotowy do zatwierdzenia" width="640">
 </p>
 
+## Nowości w 1.0.745
+
+### Naprawione
+- **Narty i wiosła** zapisują się w całości. Speediance oddawał serie na czas pod kodem, którego GM Coach nie znał, i cały zapis stawał.
+- **Limity maszyny:** żaden ciężar w planie nie przekracza limitu Twojego Gym Monstera (łącznie 100 albo 120 kg, zależnie od modelu). Gdy potrzebujesz więcej, progres idzie powtórzeniami, krótszą przerwą albo dodatkową serią.
+- **Nowy plan po zakończonym:** GM Coach pyta, co zmienić, także w Codexie jako lista z numerami, odświeża ćwiczenia i pokazuje porównanie starego planu z nowym.
+- **Limit zapytań Speediance:** mniej zapytań, jedna wspólna pauza na konto i zapis wznawiany od miejsca przerwania, bez duplikatów.
+- Plany na redukcję nie są już odrzucane za „brak progresji”, a za długi plan jest skracany do limitu czasu zamiast odrzucany.
+
+### Nowe
+- **Ból nie blokuje planu.** Bolesne ruchy są zamieniane na inne na tę samą partię, a w ostateczności na lżejszy, bezbolesny wariant. Przy groźnych objawach GM Coach nadal najpierw kieruje do lekarza.
+- **Obwody** z ćwiczeniami z ciężarem i bez, bez zmiany sprzętu, wysokości wyciągów i ławki.
+- **Sesja kalibracyjna** dla ćwiczeń bez znanego 1RM, **lżejszy dzień** przy zmęczeniu i krótkie **podsumowanie tygodnia**.
+- Progres izolacji, przedramiona i rotacja dodanych ćwiczeń działają teraz domyślnie.
+
 ## Nowości w 1.0.744
 
 - **Kopia przed usunięciem:** zanim zniknie zapisany trening albo termin w kalendarzu, GM Coach zapisuje lokalną kopię treningu z terminami i potrafi ją później odtworzyć. Gdy kopii nie da się zrobić, nic nie jest usuwane.

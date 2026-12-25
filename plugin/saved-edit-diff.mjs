@@ -1,3 +1,4 @@
+import { correctedCounterCode } from './saved-counter-code.mjs';
 import { resolveSavedTemplateSetUnit } from './saved-templates.mjs';
 import { sameObservedRmPresetDose, expandObservedRmPresetAction, getTemplatePresetId, getReferenceClientRmPresetById } from './preset-mapping.mjs';
 import { getReferenceClientRmPresetRules } from './program-payload.mjs';
@@ -126,6 +127,7 @@ export function diffSavedEditPayloads(before, after, { exerciseMetadataByAction,
     // per-set countType changes stay strict.
     // Real GET returns countType as a JSON number (one cell for all sets); that shape is metadata when completionMethod agrees.
     if (Object.hasOwn(right, 'countType') && (sameExpanded(left.countType, right.countType) || ((typeof left.countType === 'number' || (cellsOf(left.countType).length === 1 && cellsOf(right.countType).length > 1)) && sameExpanded(left.completionMethod, right.completionMethod)))) row.countType = right.countType;
+    else if (correctedCounterCode(left, right, exerciseMetadataByAction?.get(`${Number(left.groupId)}:${Number(left.actionLibraryId)}`))) row.countType = right.countType; // 745: named by counterCodeNotes, not a dose change
     for (const key of ['counterweight', 'counterweight2']) if (blank(left[key]) && Object.hasOwn(right, key) && blank(right[key])) row[key] = right[key];
   }
   let derivedRmCapacity = false;

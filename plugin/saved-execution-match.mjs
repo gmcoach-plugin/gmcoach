@@ -56,6 +56,28 @@ export function reconcileSavedSourceRecord({record,identityStatus,currentWire,ac
  catch(error){return {status:'invalid',via:'execution-projection',detail:String(error?.message??error).slice(0,200)};}
 }
 
+/**
+ * 745: the account keeps a superset or a circuit as alternating single sets. The same 2–6 exercises, one set each (both sides = one set),
+ * repeated ≥2 times in the same order with the same two rests → one entry per exercise with all its rounds + the block.
+ */
+export function collapseAlternatingSets(exercises){
+ const out=[],blocks=[],one=ex=>ex.section==='main'&&(ex.sets.length===1&&ex.sets[0].side===undefined||ex.sets.length===2&&ex.sets[0].side===1&&ex.sets[1].side===2),key=ex=>[ex.id,ex.actionLibraryId,ex.loadType,ex.smartRmPresetName,ex.sets.length].join(':'),rest=ex=>ex.sets.at(-1).restSeconds;
+ for(let i=0;i<exercises.length;){
+  let found=null;
+  for(let size=6;size>=2&&blocks.length<3&&!found;size--){
+   const first=exercises.slice(i,i+size);if(first.length<size||!first.every(one)||new Set(first.map(ex=>ex.id)).size!==size||new Set(first.slice(0,-1).map(rest)).size!==1)continue;
+   const same=round=>first.every((ex,k)=>{const row=exercises[i+round*size+k];return row&&one(row)&&key(row)===key(ex)&&rest(row)===rest(ex);});
+   let rounds=1;while(rounds<12&&same(rounds))rounds++;
+   if(rounds>1)found={first,size,rounds};
+  }
+  if(!found){out.push(exercises[i++]);continue;}
+  const {first,size,rounds}=found,recovery=rest(first.at(-1)),loaded=first.some(ex=>ex.loadType!=='bodyweight'),shared=(size>2?'circuit-':'')+(loaded?'saved-setup':'mat');
+  first.forEach((ex,k)=>out.push({...ex,sets:Array.from({length:rounds},(_,round)=>exercises[i+round*size+k].sets).flat().map(set=>({...set,restSeconds:recovery}))}));
+  blocks.push({rounds,transitionRestSeconds:rest(first[0]),recoveryRestSeconds:recovery,members:first.map(ex=>({exerciseId:ex.entryId,setupKey:loaded&&ex.loadType==='bodyweight'?'mat-only':shared}))});
+  i+=rounds*size;
+ }
+ return {exercises:out,blocks};
+}
 const SECTION={3:'warmup',5:'stretching'};
 // Last-resort export: rebuild a source-only archive from the current account template.
 const PRESET={1:'Gain Muscle',3:'Stamina',5:'Strength'};
@@ -64,19 +86,23 @@ const PRESET={1:'Gain Muscle',3:'Stamina',5:'Strength'};
 export function reconstructPortableSourceFromAccountTemplate({currentWire,templateCode,name,reason,staticWeightUnit='lb',accountUnit,staticLoadProtocol='legacy-reference-client-wire-lb-get-kg'}){
  const flags={writeReady:false,scientificApproval:false,requiresFreshScientificReview:true,originVerified:false};
  let projection;try{projection=projectSavedExecution(currentWire);}catch(error){return {...flags,status:'unavailable',reason:'account-template-unreadable',detail:String(error?.message??error).slice(0,300)};}
- if(projection.length>30)return {...flags,status:'unavailable',reason:'account-template-too-large',detail:'Szablon ma ponad 30 ćwiczeń.'};
  const omissions=['rirTarget','sourceRmSelector','evidence','decisionEvidence','rationale','trainingGoal','supersetBlocks','warmup/stretching instructions'].map(field=>({field,reason:'not-recoverable-from-account-template'}));
  if(projection.some(ex=>ex.templatePresetId>0&&!PRESET[ex.templatePresetId]))return {...flags,status:'unavailable',reason:'account-template-not-representable',detail:'Nieznany preset Smart RM w szablonie konta.'};
  const toKg=staticWeightUnit==='lb'&&accountUnit==='kg',weightUnit=toKg?'kg':staticWeightUnit;
  const load=w=>!(w>0)?w:toKg?quantizeCustomizeLoad(w/2.2,'kg','nearest'):accountUnit==='lb'&&weightUnit==='lb'?quantizeCustomizeLoad(w,'lb','nearest'):w;
  let rmDefaulted=false;
  const rm=(ex,s)=>{if(ex.templatePresetId<=0||s.unit!=='reps')return {};try{return {sourceRmSelector:validateReferenceClientRmLevel({reps:s.amount,presetName:PRESET[ex.templatePresetId]}).rmLevel};}catch{return {};}finally{rmDefaulted=true;}};
- const exercises=projection.map((ex,i)=>{const sided=ex.sets.some(s=>s.side>0),manual=ex.templatePresetId<=0&&ex.sets.some(s=>s.weight>0);return {entryId:i+1,id:ex.groupId,actionLibraryId:ex.actionLibraryId,title:ex.title?.trim()?ex.title.trim().slice(0,200):'Ćwiczenie '+ex.groupId,section:SECTION[ex.tabId]??'main',...(sided?{unilateralPrescription:'explicit-sides'}:{}),
+ const percents=ex=>String(currentWire.actionLibraryList[ex].percent1rmStr??'').split(',').map(Number);
+ const flat=projection.map((ex,i)=>{const sided=ex.sets.some(s=>s.side>0),manual=ex.templatePresetId<=0&&ex.sets.some(s=>s.weight>0);return {entryId:i+1,id:ex.groupId,actionLibraryId:ex.actionLibraryId,title:ex.title?.trim()?ex.title.trim().slice(0,200):'Ćwiczenie '+ex.groupId,section:SECTION[ex.tabId]??'main',...(sided?{unilateralPrescription:'explicit-sides'}:{}),
   loadType:ex.templatePresetId>0?'smart-rm':manual?'customize-manual':'bodyweight',...(ex.templatePresetId>0?{smartRmPresetName:PRESET[ex.templatePresetId]}:{}),
-  sets:ex.sets.map(s=>({...(sided?{side:s.side}:{}),unit:s.unit,...(s.unit==='seconds'?{durationSeconds:s.amount}:{reps:s.amount}),restSeconds:s.rest,mode:s.mode,...(manual?{weight:load(s.weight),weightUnit}:{}),...rm(ex,s)}))};});
+  sets:ex.sets.map((s,at)=>({...(sided?{side:s.side}:{}),unit:s.unit,...(s.unit==='seconds'?{durationSeconds:s.amount}:{reps:s.amount}),restSeconds:s.rest,mode:s.mode,...(manual?{weight:load(s.weight),weightUnit}:{}),...rm(ex,s),...(ex.templatePresetId>0&&s.unit==='reps'&&percents(i)[at]>=50&&percents(i)[at]<=90?{percent1RM:percents(i)[at],percentReason:'Procent z zapisanego planu, bez zmian.'}:{})}))};});
+ const {exercises,blocks}=collapseAlternatingSets(flat);
+ if(blocks.length)omissions.splice(omissions.findIndex(row=>row.field==='supersetBlocks'),1);
+ // 745: said before anything is written to a file; the whole template goes out as a readable archive
+ if(exercises.length>30)return {...flags,status:'unavailable',reason:'account-template-too-large',detail:`Plan ma ${exercises.length} pozycji, a plik do importu mieści 30. Powiedz to użytkownikowi przed eksportem; fullArchive zawiera cały plan do zapisania i odczytu, ale nie do importu jednym plikiem.`,fullArchive:{kind:'gm-coach-full-template-archive',version:1,importable:false,name:String(name??currentWire?.name??templateCode),templateCode,exercises,supersetBlocks:blocks}};
  if(exercises.some(ex=>ex.loadType==='customize-manual'))omissions.push({field:'static weight unit',reason:toKg?'converted-from-lb-wire-to-account-kg':'inferred-from-static-load-protocol-unverified'});
  if(rmDefaulted)omissions[1]={field:'sourceRmSelector',reason:'not-recoverable-from-account-template-preset-default-applied'};
- const source={prescription:{name:(String(name??currentWire?.name??'').trim()||String(templateCode)).slice(0,80),exercises},research:{evidence:[],decisionEvidence:[]}};
+ const source={prescription:{name:(String(name??currentWire?.name??'').trim()||String(templateCode)).slice(0,80),exercises,...(blocks.length?{supersetBlocks:blocks}:{})},research:{evidence:[],decisionEvidence:[]}};
  try{
   // Barbell flag only selects reference client export load limits; inferred from the catalog title.
   const meta=exercises.map(ex=>({entryId:ex.entryId,exportIsUnilateral:ex.unilateralPrescription==='explicit-sides',exportIsBarbell:/barbell|sztang/i.test(ex.title)}));

@@ -44,6 +44,7 @@ export function suggestIntensityTechniques(exercises, { goal = 'hypertrophy', ti
     for (let i = 0; i < main.length; i++) for (let j = i + 1; j < main.length; j++) {
       const a = main[i], b = main[j];
       if (used.has(a.entryId) || used.has(b.entryId) || a.anchor || b.anchor) continue;
+      if (/sił|strength/.test(norm(goal)) && !hypertrophy && !isIsolation(a) && !isIsolation(b)) continue; // 745: main lifts of a strength plan stay apart
       if (compatibleSetup(a, b) && nonConflicting(a, b)) {
         supersets.push({ members: [a.entryId, b.entryId], transitionRestSeconds: 0, serializedAs: 'naprzemienne serie, przejście 0 s (zapis 1 s), przerwa po rundzie', reason: 'Niekolidujące partie, ten sam sprzęt, wysokość linek i ławka.' });
         used.add(a.entryId); used.add(b.entryId);

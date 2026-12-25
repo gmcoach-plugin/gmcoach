@@ -80,6 +80,21 @@ When the plan is ready, GM Coach shows the full workout, explains its choices an
   <img src="docs/gm-coach-plan-approval.png" alt="GM Coach showing a complete Saturday workout with Eccentric mode, ready for approval" width="640">
 </p>
 
+## What's new in 1.0.745
+
+### Fixed
+- **Ski and row sessions** now save completely. Speediance returned timed sets under a code GM Coach did not know, which stopped the whole save.
+- **Machine limits:** no planned weight exceeds the limit of your Gym Monster (100 kg or 120 kg in total, depending on the model). If you need more, progress comes from reps, shorter rest or an extra set.
+- **New plan after a finished one:** GM Coach asks what you want to change, also in Codex as a numbered list, refreshes exercises and shows an old/new comparison.
+- **Speediance request limit:** fewer requests, one shared pause per account, and saving that resumes where it stopped without duplicates.
+- Fat-loss plans are no longer refused for "no progression", and plans are shortened to fit your time limit instead of being rejected.
+
+### New
+- **Pain does not block the plan.** Painful moves are replaced with others for the same muscle, with a lighter, pain-free option as the last resort. Serious symptoms still point to a doctor first.
+- **Circuits** that mix loaded and bodyweight stations without changing equipment, pulley height or bench.
+- **Calibration session** for lifts without a known 1RM, a **lighter day** when you are tired, and a short **week summary**.
+- Isolation progress, forearm work and rotation of exercises you add are now the default.
+
 ## What's new in 1.0.744
 
 - **Backup before deletion:** before a saved workout or a calendar date is removed, GM Coach stores a local copy with the workout and its dates and can restore it later. If the copy cannot be made, nothing is deleted.

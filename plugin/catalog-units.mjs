@@ -1,10 +1,12 @@
 // 744 (live 1.0.742): an exercise the catalog runs on repetitions (dataStatType 1) was planned for 45 s; Speediance saved it as
 // 45 repetitions with a weight, so the write of a cycle stopped at its first template. dataStatType 1 = repetitions, 4/5 = seconds
 // (every saved set of the test fixtures agrees; observed, not a documented API contract). A missing or conflicting type decides nothing.
+// 745: 3 = cardio on the machine (ski, row), seconds; never offered as a warm-up or stretching substitute. Every type: catalog-types.mjs.
 import { exerciseTraits, titleKey } from './exercise-rotation.mjs';
 import { isReadGatedRow } from './read-gated-accessories.mjs';
+import { CARDIO_TYPE, TIMED_TYPES as TIMED } from './catalog-types.mjs';
 
-const TIMED = new Set([4, 5]), KNOWN = new Set([1, 4, 5, 6]); // 6 = own completion type of the catalog; any other value is not known
+const KNOWN = new Set([1, ...TIMED, 6]); // 6 = own completion type of the catalog; any other value is not known
 /** 'reps' | 'sec' | null for a catalog record or a resolver row. */
 export const catalogUnit = row => row?.dataStatTypeStatus !== undefined && row.dataStatTypeStatus !== 'available' ? null : row?.dataStatType === 1 ? 'reps' : TIMED.has(row?.dataStatType) ? 'sec' : null;
 /** The catalog was asked and has no usable answer (other than "never asked"). */
@@ -20,7 +22,7 @@ export function timedSubstitutes({ row, section = 'warmup', rows = [], usedIds =
   const part = section === 'stretching' ? 'stretching' : 'warmup', own = exerciseTraits(row, part), muscle = String(row?.muscleGroup ?? '').toLowerCase();
   const words = new Set(own.key.split(' ')), seen = new Set(), pool = [];
   for (const candidate of rows) {
-    if (catalogUnit(candidate) !== 'sec' || candidate.id === row.id || usedIds.has(candidate.actionLibraryId) || isReadGatedRow(candidate) || !Array.isArray(candidate.requiredAccessoryIds)) continue;
+    if (catalogUnit(candidate) !== 'sec' || candidate.dataStatType === CARDIO_TYPE || candidate.id === row.id || usedIds.has(candidate.actionLibraryId) || isReadGatedRow(candidate) || !Array.isArray(candidate.requiredAccessoryIds)) continue;
     const traits = exerciseTraits(candidate, part);
     if (seen.has(traits.key) || usedKeys.has(traits.key) || traits.plyo || traits.combo || isLoaded(traits)) continue;
     const sameRegion = own.region ? traits.family === own.family && traits.region === own.region : traits.family && muscle && String(candidate.muscleGroup ?? '').toLowerCase() === muscle;

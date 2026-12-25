@@ -79,13 +79,27 @@ async function readOptionalText(filePath) {
   }
 }
 
+// 745/7b (live: EPERM when several first calls of a new account ran at once): on Windows a rename over a file that another call
+// or a virus scanner has open is refused for a moment. Short, bounded waiting; any other error or a lasting refusal is thrown.
+const BUSY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const BUSY_WAITS_MS = [10, 25, 50, 100, 200, 400];
+async function retryWhileBusy(action) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await action(); }
+    catch (error) {
+      if (!BUSY_CODES.has(error?.code) || attempt >= BUSY_WAITS_MS.length) throw error;
+      await new Promise(resolve => setTimeout(resolve, BUSY_WAITS_MS[attempt]));
+    }
+  }
+}
+
 async function writeJsonAtomically(filePath, value) {
   const temporaryPath = `${filePath}.${randomBytes(8).toString('hex')}.vault-migration.tmp`;
   try {
     await writeFile(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, {
       encoding: 'utf8', mode: 0o600, flag: 'wx'
     });
-    await rename(temporaryPath, filePath);
+    await retryWhileBusy(() => rename(temporaryPath, filePath));
   } finally {
     await unlink(temporaryPath).catch(() => {});
   }
@@ -99,20 +113,31 @@ export function isUsableProfilePassword(value) {
   return isLegacyPassword(value);
 }
 
+const migrations = new Map();
+/** 745/7b: migrations of one profile run one after another; the next one finds the finished state and changes nothing. */
+export async function migrateLegacyProfileSecrets(options) {
+  const key = path.resolve(String(options?.configPath ?? ''));
+  const before = migrations.get(key) ?? Promise.resolve();
+  const current = before.catch(() => {}).then(() => migrateProfileSecretsOnce(options));
+  migrations.set(key, current);
+  try { return await current; }
+  finally { if (migrations.get(key) === current) migrations.delete(key); }
+}
+
 /**
  * Migrate legacy plaintext credentials and CLI token cache into the OS vault.
  * The original file is removed only after the vault returns the exact string
  * written. This function is idempotent and never falls back to plaintext when
  * vault access fails.
  */
-export async function migrateLegacyProfileSecrets({ profile, configPath, tokenPath, credentialStore }) {
+async function migrateProfileSecretsOnce({ profile, configPath, tokenPath, credentialStore }) {
   if (!credentialStore || typeof credentialStore.getSecret !== 'function'
       || typeof credentialStore.setSecret !== 'function') {
     throw new TypeError('Profile secret migration requires an OS credential store.');
   }
 
   let config;
-  try { config = JSON.parse(await readFile(configPath, 'utf8')); }
+  try { config = JSON.parse(await retryWhileBusy(() => readFile(configPath, 'utf8'))); }
   catch (error) {
     if (error?.code === 'ENOENT') return { config: null, password: null, session: null };
     if (error instanceof SyntaxError) throw new Error('Plik konfiguracji profilu nie zawiera poprawnego JSON.');

@@ -531,6 +531,26 @@ function hasPhrase(value, phrases) {
   });
 }
 
+// 745: a refusal or "I do not know" about ONE detail ("Bark: nie dotyczy", "nie wiem, ile białka") never erases the rest of the
+// answer. Clauses: sentences, lines and commas; a comma before "ile/czy/jak…" stays inside its clause.
+const softRefusalPhrases = ['nie dotyczy', 'n/a', 'skip'];
+const hardRefusalPhrases = refusalPhrases.filter(phrase => !softRefusalPhrases.includes(phrase));
+const clausesOf = value => normalizedPhraseText(typeof value === 'string' ? value.replace(/\n+/g, '; ') : '')
+  .split(/[;!?]+|\.(?=\s|$)|,(?!\d)(?!\s*(?:ile|czy|jak\w*|co|kiedy|ktor\w*|ze|how|whether|if|what|which)\b)|\s+(?:ale|lecz|but|i|a|oraz|and)\s+(?=(?:nie wiem|nie jestem pew|nie mam pewn|not sure|not certain|unsure|i do not know|i don't know)\b)/)
+  .map(clause => clause.trim()).filter(Boolean);
+/** True when the answer as a whole is a refusal; hardAnywhere: an explicit refusal counts even next to other text. */
+function isRefusal(value, { hardAnywhere = true } = {}) {
+  if (!hasPhrase(value, refusalPhrases)) return false;
+  if (hardAnywhere && hasPhrase(value, hardRefusalPhrases)) return true;
+  return clausesOf(value).every(clause => hasPhrase(clause, refusalPhrases));
+}
+/** Uncertainty that concerns energy: a bare "nie wiem" or one naming calories; "nie wiem, ile białka" is about protein only. */
+function energyUncertain(value) {
+  return clausesOf(value).some(clause => hasPhrase(clause, uncertaintyPhrases)
+    && !(/\b(?:bia[lł]k[aouiey]\w*|protein\w*|wegl\w*|carb\w*|t[lł]uszcz\w*|fats?|b[lł]onnik\w*|fib(?:er|re)|makro\w*|macro\w*|wod[ayey]\w*|water|posi[lł]k\w*|meals?|suplement\w*|supplement\w*|witamin\w*|vitamin\w*)\b/.test(clause)
+      && !/kalor|kcal|calori|bilans|deficyt|deficit|nadwyzk|surplus|balance/.test(clause)));
+}
+
 function hasText(value) {
   return typeof value === 'string' && value.trim().length > 0;
 }
@@ -545,7 +565,7 @@ export function classifyCoachingContextText(value) {
   // Structured status spellings sometimes reach these legacy free-text fields.
   // Recognize them using the same phrase boundaries as explicit prose answers.
   const statusText = value.replace(/[_-]+/g, ' ');
-  if (hasPhrase(statusText, [...refusalPhrases, 'declined', 'decline', 'refused'])) return 'declined';
+  if (isRefusal(statusText) || hasPhrase(statusText, ['declined', 'decline', 'refused'])) return 'declined';
   if (hasPhrase(statusText, ['not requested', 'not collected', 'nie pytano', 'nie pobrano', 'nie odczytano'])) return 'not_requested';
   if (hasPhrase(statusText, ['unavailable', 'not provided', 'no data', 'brak danych', 'nie podano', 'nie uzyskano'])) return 'unavailable';
   if (hasPhrase(statusText, uncertaintyPhrases)) return 'unknown';
@@ -571,8 +591,8 @@ export function nutritionContextEvidenceRequirement(profileData) {
   const profile = profileData && typeof profileData === 'object' && !Array.isArray(profileData) ? profileData : {};
   const nutritionText = normalizedPhraseText(profile.nutritionContext);
   const trendText = normalizedPhraseText(profile.weightTrend);
-  const declined = hasPhrase(profile.nutritionContext, refusalPhrases)
-    || hasPhrase(profile.weightTrend, refusalPhrases);
+  const declined = isRefusal(profile.nutritionContext)
+    || isRefusal(profile.weightTrend);
   if (declined) {
     return {
       status: 'unknown',
@@ -580,13 +600,13 @@ export function nutritionContextEvidenceRequirement(profileData) {
     };
   }
 
-  const caloriesUnknown = hasPhrase(profile.nutritionContext, uncertaintyPhrases)
+  const caloriesUnknown = energyUncertain(profile.nutritionContext)
     || /\b(?:nie\s+(?:sledze|licze|znam)\s+(?:kalori\w*|kcal)|(?:do\s+not|dont|don't|not)\s+(?:track|count|know)\s+(?:my\s+)?calori\w*|not\s+tracked)\b/u.test(nutritionText);
   const caloriesKnown = !caloriesUnknown && (hasNumeric(profile.averageCaloriesKcal)
     || /\b\d{3,5}(?:[.,]\d+)?\s*(?:kcal|kilokalori\w*|kalori\w*|calori\w*)\b/u.test(nutritionText));
   const energyBalanceKnown = ['deficit', 'maintenance', 'surplus'].includes(profile.energyBalance)
     || (profile.energyBalance !== 'unknown'
-      && !hasPhrase(profile.nutritionContext, uncertaintyPhrases)
+      && !energyUncertain(profile.nutritionContext)
       && /\b(?:deficyt\w*|deficit\w*|redukcj\w*|nadwyzk\w*|surplus\w*|utrzymani\w*|utrzymuj\w*|maintenance|bulk\w*|cut\w*|weight\s+(?:gain|loss)|przyty\w*|chud\w*)\b/u.test(nutritionText));
   const weightTrendUnknown = hasPhrase(profile.weightTrend, uncertaintyPhrases)
     || /\b(?:nie\s+(?:sledze|znam)|not\s+tracked|do\s+not\s+track)\b/u.test(trendText);
@@ -717,10 +737,10 @@ export function auditTrainingInterview(profileData, context = {}) {
     satisfied: machineAnswered && inventoryAnswered
   });
 
-  const injuryRefused = hasPhrase(profile.injuryLimitations, refusalPhrases);
+  const injuryRefused = isRefusal(profile.injuryLimitations, { hardAnywhere: false });
   const injuryAnswered = hasText(profile.injuryLimitations) && (injuryRefused
     || hasPhrase(profile.injuryLimitations, noLimitationPhrases)
-    || !hasPhrase(profile.injuryLimitations, uncertaintyPhrases));
+    || !clausesOf(profile.injuryLimitations).every(clause => hasPhrase(clause, [...uncertaintyPhrases, ...refusalPhrases])));
   addSection({
     id: 'injuries_limitations', label: 'Urazy i ograniczenia',
     requiredFields: ['injuryLimitations'], satisfied: injuryAnswered,
@@ -741,8 +761,8 @@ export function auditTrainingInterview(profileData, context = {}) {
   });
 
   const declinedGeneralPreferences = [
-    ...(hasPhrase(profile.exercisePreferences, refusalPhrases) ? ['exercisePreferences'] : []),
-    ...(hasPhrase(profile.exerciseRestrictions, refusalPhrases) ? ['exerciseRestrictions'] : [])
+    ...(isRefusal(profile.exercisePreferences) ? ['exercisePreferences'] : []),
+    ...(isRefusal(profile.exerciseRestrictions) ? ['exerciseRestrictions'] : [])
   ];
   const generalPreferenceRefused = declinedGeneralPreferences.length > 0;
   const generalPreferenceAnswered = hasText(profile.exercisePreferences) || hasText(profile.exerciseRestrictions);
@@ -794,9 +814,9 @@ export function auditTrainingInterview(profileData, context = {}) {
   // let an explicit unknown answer stand as unknown instead of inventing it.
   // A blanket refusal in nutritionContext resolves the optional section.
   const nutritionContext = normalizedPhraseText(profile.nutritionContext);
-  const nutritionContextRefused = hasPhrase(profile.nutritionContext, refusalPhrases);
+  const nutritionContextRefused = isRefusal(profile.nutritionContext);
   const calorieTextAnswered = /\b\d{3,5}(?:[.,]\d+)?\s*(?:kcal|kilokalori\w*|kalori\w*|calori\w*)\b/u.test(nutritionContext);
-  const calorieUnknown = hasPhrase(profile.nutritionContext, uncertaintyPhrases)
+  const calorieUnknown = energyUncertain(profile.nutritionContext)
     || /\b(?:nie\s+(?:sledze|licze|znam)\s+(?:kalori\w*|kcal)|(?:do\s+not|dont|don't|not)\s+(?:track|count|know)\s+(?:my\s+)?calori\w*|not\s+tracked)\b/u.test(nutritionContext);
   const calorieAnswered = hasNumeric(profile.averageCaloriesKcal) || calorieTextAnswered || calorieUnknown;
   const energyBalanceInContext = /\b(?:deficyt\w*|deficit\w*|redukcj\w*|nadwyzk\w*|surplus\w*|utrzymani\w*|utrzymuj\w*|maintenance|bulk\w*|cut\w*|weight\s+(?:gain|loss)|przyty\w*|chud\w*)\b/u.test(nutritionContext);
@@ -819,7 +839,7 @@ export function auditTrainingInterview(profileData, context = {}) {
     satisfied: nutritionAnswered && (recoveryAnswered || recoveryRefused),
     declinedFields: [
       ...(nutritionContextRefused ? ['nutritionContext'] : []),
-      ...(hasPhrase(profile.weightTrend, refusalPhrases) ? ['weightTrend'] : []),
+      ...(isRefusal(profile.weightTrend) ? ['weightTrend'] : []),
       ...(recoveryRefused ? ['recoveryContext'] : [])
     ]
   });
@@ -852,7 +872,7 @@ export function auditTrainingInterview(profileData, context = {}) {
   };
 }
 
-const INTAKE_PROMPTS = {
+export const INTAKE_PROMPTS = {
   personal_context: 'wiek i płeć lub inny istotny kontekst',
   goal_focus: 'cel główny i priorytetowe partie',
   experience_history: 'poziom zaawansowania i dotychczasowy trening',

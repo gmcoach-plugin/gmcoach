@@ -15,16 +15,37 @@ function sections(plan){const out={};for(const key of ['warmup','postWorkoutStre
 const exerciseKeys=['trainingGoal','entryId','id','actionLibraryId','title','section','loadType','smartRmPresetName','unilateralPrescription','sideTransitionSeconds','sideTransitionRationale'];
 const setKeys=['side','unit','reps','durationSeconds','rirTarget','intensity','weight','weightUnit','weightKg','mode','restSeconds','rest','percent1RM','percentReason','dropSet'];
 
+// 745: a normalized plan carries derived superset facts (setupKey, declaration status, steps); the archive keeps the declaration.
+const blockKeys=['rounds','transitionRestSeconds','recoveryRestSeconds'];
+function supersets(blocks){return blocks.map(block=>({...pick(block,blockKeys),members:pick(block,['members']).members.map(member=>pick(member,['exerciseId','setupKey']))}));}
+// The default for a one-sided movement is written out once a side change is declared (the archive requires both together).
+const paired=ex=>ex.sideTransitionSeconds!==undefined&&ex.unilateralPrescription===undefined?{unilateralPrescription:'paired-symmetric'}:{};
+// %1RM is portable (the recipient's own 1RM gives the kg). A percent other than the automatic one keeps its reason.
+function percentFields(ex,set){
+ if(ex.loadType!=='smart-rm'||set.unit!=='reps'||!Number.isSafeInteger(set.percent1RM)||set.percent1RM<50||set.percent1RM>90)return {};
+ const resolved=set.percentResolved,reason=[set.percentReason,resolved?.inputs?.percentReason,resolved?.method==='manual-override'?'Dawka z planu źródłowego.':undefined].find(value=>typeof value==='string'&&value.trim()&&value.length<=200);
+ return {percent1RM:set.percent1RM,...(reason?{percentReason:reason.trim()}:{})};
+}
+
+// Shared cycle decisions may name a wildcard target (set:*) without a value; the server expands them into exact targets
+// with the values it checked. The archive needs those, so the expanded list replaces an incomplete input list.
+function research(raw,plan){
+ const out=pick(raw,['evidence','decisionEvidence']),list=out.decisionEvidence;
+ if(!Array.isArray(list)||list.every(item=>Object.hasOwn(item,'value')&&item.value!==undefined&&!String(item.target).endsWith(':*')))return out;
+ const expanded=pick(plan,['decisionEvidence']).decisionEvidence;
+ return Array.isArray(expanded)&&expanded.length?{...out,decisionEvidence:expanded}:out;
+}
+
 // Called only by server-owned preparation with its actual public input and
 // normalized, unexpanded prescription. Never accepts historical API rows.
 export function captureRetainedPortableSource(raw,expandedPlan,metadataById){
  try {
   const rawExercises=pick(raw,['exercises']).exercises;
-  const original={...pick(raw,planKeys),...sections(raw),exercises:rawExercises.map(ex=>({...pick(ex,exerciseKeys),sets:ex.sets.map(set=>pick(set,setKeys))}))};
-  const prescription={...pick(expandedPlan,planKeys),...sections(expandedPlan),exercises:expandedPlan.exercises.map(ex=>({...pick(ex,exerciseKeys),actionLibraryId:resolveActionLibraryVariantId(ex,metadataById.get(ex.id)),section:ex.section??'main',entryId:ex.entryId??ex.id,sets:ex.sets.map(set=>{const row=pick(set,['side','reps','durationSeconds','rirTarget','weight','weightUnit','weightKg','mode']);row.unit=set.unit==='sec'?'seconds':set.unit;row.restSeconds=set.rest;if(ex.loadType==='smart-rm')row.sourceRmSelector=set.rmLevel;return row;})}))};
+  const original={...pick(raw,planKeys),...sections(raw),...(Array.isArray(raw.supersetBlocks)?{supersetBlocks:supersets(raw.supersetBlocks)}:{}),exercises:rawExercises.map(ex=>({...pick(ex,exerciseKeys),sets:ex.sets.map(set=>pick(set,setKeys))}))};
+  const prescription={...pick(expandedPlan,planKeys),...sections(expandedPlan),exercises:expandedPlan.exercises.map(ex=>({...pick(ex,exerciseKeys),actionLibraryId:resolveActionLibraryVariantId(ex,metadataById.get(ex.id)),section:ex.section??'main',entryId:ex.entryId??ex.id,...paired(ex),sets:ex.sets.map(set=>{const row=pick(set,['side','reps','durationSeconds','rirTarget','weight','weightUnit','weightKg','mode']);row.unit=set.unit==='sec'?'seconds':set.unit;row.restSeconds=set.rest;Object.assign(row,percentFields(ex,set));if(set.dropSet===true)row.dropSet=true;if(ex.loadType==='smart-rm')row.sourceRmSelector=set.rmLevel;return row;})}))};
   for(const key of ['warmup','postWorkoutStretching'])if(prescription[key]){const section=prescription[key];prescription[key]=pick(section,['status','instructions']);if(prescription[key].instructions===undefined)prescription[key].instructions=(pick(expandedPlan[key],['items']).items??[]).map(item=>`${item.activity??item.target}: ${item.dosage}`);if(typeof prescription[key].status==='string'&&prescription[key].status.startsWith('omitted'))prescription[key].status='omitted';}
   if(original.supersetBlocks!==undefined)prescription.supersetBlocks=original.supersetBlocks;
-  const source={prescription,research:pick(raw,['evidence','decisionEvidence'])};
+  const source={prescription,research:research(raw,expandedPlan)};
   archiveRawPortableSource(source);
   const body=snapshot({version:1,origin:'captured-public-input-and-server-normalization',original,source});
   return freeze({...body,sourceDigest:hash(body)});

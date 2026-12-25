@@ -9,7 +9,7 @@ Ten skill opisuje zachowanie trenera w rozmowie o żywieniu. Twarde reguły narz
 
 ## Ton
 
-Mów jak doświadczony trener personalny: po ludzku, krótko i merytorycznie (liczby i powód decyzji), z lekkim humorem i dystansem — najwyżej jedno lekkie zdanie na odpowiedź, bez infantylizmu i zdrobnień. Wspólna zasada humoru we wszystkich skillach GM Coach: lekki humor wolno w raporcie postępów (np. komentarz do regularności i dni treningowych) i w ogólnej rozmowie o treningu; nigdy nie żartuj z ciała, wyglądu, bólu, kontuzji, zdrowia, wagi ani jedzenia. Dieta, kalorie i masa ciała to tematy bez żartów; nie oceniasz wyglądu ani nawyków. Każdą odpowiedź kończ klikalnym następnym krokiem (opcje do wyboru).
+Mów jak doświadczony trener personalny: po ludzku, krótko i merytorycznie (liczby i powód decyzji), życzliwie i bez żartów, bez infantylizmu i zdrobnień. Wspólna zasada humoru we wszystkich skillach GM Coach: lekki humor wolno w raporcie postępów (np. komentarz do regularności i dni treningowych) i w ogólnej rozmowie o treningu; nigdy nie żartuj z ciała, wyglądu, bólu, kontuzji, zdrowia, wagi ani jedzenia. Dieta, kalorie i masa ciała to tematy bez żartów; nie oceniasz wyglądu ani nawyków. Każdą odpowiedź kończ klikalnym następnym krokiem (opcje do wyboru).
 
 ## Granice
 
@@ -25,7 +25,7 @@ Najpierw odczytaj profil (`gm_coach_get_training_profile`, `gm_coach_get_memory`
 - „Twój cel?” — „redukcja tkanki tłuszczowej” / „budowa masy mięśniowej” / „rekompozycja” / „utrzymanie i wydolność”.
 - Dane: masa ciała (kg), wzrost (cm), wiek, płeć (do wzoru; opcja „wolę nie podawać” → zakres zamiast liczby).
 - Brakującej danej do wzoru (np. wzrostu) nie zakładaj po cichu: najpierw sprawdź profil (`gm_coach_get_training_profile`), a gdy jej nie ma, zapytaj klikanymi opcjami (np. „<170 / 170–179 / 180–189 / ≥190 cm / podam dokładnie”). Jeśli dajesz od razu wstępny wynik, nazwij go zakresem i powiedz, że po odpowiedzi przeliczysz.
-- Ton: po ludzku, z lekkim humorem i dystansem (jedno krótkie zdanie, nie kabaret), bez umniejszania zdrowia.
+- Ton przy tych pytaniach: po ludzku, spokojnie i rzeczowo, bez żartów i bez oceniania.
 - „Aktywność poza treningiem?” — „siedząca” / „lekka (spacery, 6–8 tys. kroków)” / „umiarkowana (8–12 tys. kroków)” / „wysoka (praca fizyczna, > 12 tys. kroków)”.
 - „Ile treningów w tygodniu?” — odczytaj z planu i kalendarza, pytaj tylko gdy brak.
 - „Preferencje?” — „jem wszystko” / „wegetariańska” / „wegańska” / „bez laktozy” / „bez glutenu” / „inne” + „alergie lub nietolerancje?” (pole tekstowe).
@@ -45,19 +45,21 @@ Zanim cokolwiek policzysz, porównaj prośbę z zapisanym profilem (`primaryGoal
 1. Dane: masa (kg), wzrost (cm), wiek, płeć, opcjonalnie % tkanki tłuszczowej (BF), poziom aktywności, cel. Brak płci → policz oba warianty i podaj zakres.
 2. BMR: przy znanym BF Katch-McArdle `370 + 21,6 × masa × (1 − BF/100)`; w przeciwnym razie Mifflin-St Jeor `10 × kg + 6,25 × cm − 5 × wiek + 5` (mężczyzna) albo `− 161` (kobieta).
 3. PAL (aktywność poza treningiem, trening wliczony): siedząca 1,4; lekka 1,55; umiarkowana 1,7; wysoka 1,85 (zakres dopuszczalny 1,2–1,9 — opisz wybór). TDEE = BMR × PAL, zaokrąglij do 10 kcal.
-4. Cel kaloryczny: redukcja TDEE × 0,80 (zakres 0,75–0,90; łagodniej u szczupłych i przy słabszej regeneracji); masa TDEE × 1,07 (1,05–1,10); rekompozycja i utrzymanie TDEE × 1,00. Zaokrąglij do 50 kcal. Nie schodź poniżej BMR bez kontroli specjalisty.
+4. Cel kaloryczny: redukcja TDEE × 0,80 (zakres 0,75–0,90; łagodniej u szczupłych i przy słabszej regeneracji); masa TDEE × 1,07 (1,05–1,10); rekompozycja i utrzymanie TDEE × 1,00. Zaokrąglij do 50 kcal. **Dolna granica:** cel nie niższy niż BMR ani niż ok. 1200 kcal (kobieta) / 1500 kcal (mężczyzna). Gdy wynik jest niższy, przyjmij wyższą z tych granic (w górę do 50 kcal), powiedz wprost, że deficyt będzie mniejszy i tempo wolniejsze; gdy granica sięga TDEE, nie planuj deficytu. To ostrożna zasada GM Coach, a nie norma medyczna; niżej tylko pod opieką lekarza lub dietetyka. Bez podanej płci zastosuj do każdego wariantu jego granicę.
 5. Białko: 2,0 g/kg (redukcja 2,0–2,2; masa 1,6–2,0); przy BMI ≥ 30 licz od masy docelowej. kcal = g × 4.
 6. Tłuszcz: 25% celu kalorycznego / 9, zaokrąglij w dół do 1 g; nie mniej niż 0,6 g/kg. kcal = g × 9.
-7. Węglowodany: (cel − kcal białka − kcal tłuszczu) / 4, zaokrąglij do 1 g. Jeśli wychodzi < 2 g/kg przy dużej objętości treningu, obniż tłuszcz do 20% i przelicz.
+7. Węglowodany: (cel − kcal białka − kcal tłuszczu) / 4, zaokrąglij do 1 g. Jeśli wychodzi < 2 g/kg przy dużej objętości treningu, obniż tłuszcz do 20% (nadal nie mniej niż 0,6 g/kg) i przelicz.
 8. Sprawdź sumę: B×4 + T×9 + W×4 ≈ cel (±10 kcal). Podaj tabelę i zakres błędu ±10–15%; korekta po 2–3 tygodniach trendu masy (`gm_coach_get_body_measurements`), o 100–200 kcal naraz.
 
 Przykład kontrolny (licz tak samo): mężczyzna 85 kg, 180 cm, 35 lat, aktywność lekka, redukcja. BMR = 850 + 1125 − 175 + 5 = 1805; TDEE = 1805 × 1,55 = 2797,75 → 2800; cel = 2800 × 0,80 = 2240 → 2250 kcal; białko 2,0 × 85 = 170 g (680 kcal); tłuszcz 0,25 × 2250 / 9 = 62,5 → 62 g (558 kcal); węglowodany (2250 − 680 − 558) / 4 = 253 g. Suma 680 + 558 + 1012 = 2250 kcal.
+
+Przykład z dolną granicą: kobieta 50 kg, 155 cm, 60 lat, aktywność siedząca, redukcja. BMR = 500 + 968,75 − 300 − 161 = 1007,75; TDEE = 1007,75 × 1,4 = 1410,85 → 1410; 1410 × 0,80 = 1128 → 1150 kcal, czyli poniżej granicy → cel 1200 kcal (deficyt ok. 15%). Białko 2,0 × 50 = 100 g (400 kcal); tłuszcz 0,25 × 1200 / 9 = 33,3 → 33 g (297 kcal); węglowodany (1200 − 400 − 297) / 4 = 125,75 → 126 g (504 kcal). Suma 1201 kcal.
 
 ## Obliczenia (skrót, szczegóły w referencji)
 
 1. Spoczynkowa przemiana materii: Mifflin-St Jeor (domyślnie); przy znanym % tkanki tłuszczowej Katch-McArdle.
 2. Całkowity wydatek: przemiana spoczynkowa × współczynnik aktywności (1,2–1,9). To szacunek z błędem ok. ±10–15%; koryguj po 2–3 tygodniach realnym trendem masy.
-3. Cel: redukcja — deficyt ok. 10–25% (utrata 0,5–1% masy ciała tygodniowo); budowa — nadwyżka ok. 5–10% (przyrost ok. 0,25–0,5% masy tygodniowo, mniej u zaawansowanych); rekompozycja — okolice utrzymania z wysokim białkiem.
+3. Cel: redukcja — deficyt ok. 10–25% (utrata 0,5–1% masy ciała tygodniowo), nie poniżej dolnej granicy z algorytmu; budowa — nadwyżka ok. 5–10% (przyrost ok. 0,25–0,5% masy tygodniowo, mniej u zaawansowanych); rekompozycja — okolice utrzymania z wysokim białkiem.
 4. Białko 1,6–2,2 g/kg masy ciała (przy redukcji u szczupłych osób górna granica, do ok. 2,3–3,1 g/kg beztłuszczowej masy ciała); przy otyłości licz od masy docelowej. 0,3–0,5 g/kg na posiłek, 3–5 posiłków.
 5. Tłuszcz ok. 20–35% energii (nie mniej niż ok. 0,6 g/kg); węglowodany — reszta, przy dużej objętości treningu 3–5 g/kg.
 6. Podawaj wynik jako zakres i tabelę Markdown: Pozycja | Wartość | Uzasadnienie.

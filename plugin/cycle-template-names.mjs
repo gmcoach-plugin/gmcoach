@@ -75,13 +75,21 @@ export function sessionTemplateName(base, weeks, { deload = false } = {}) {
 }
 
 // 744: a copy of a template for one day (exercise swap) keeps the name and adds the date at the end
-const COPY_DATE = /\s*·\s*(\d{4}-\d{2}-\d{2})$/;
-/** → { base, copyDate } (copyDate null = not a one-day copy). */
-export function splitCopyDate(name) { const text = String(name ?? '').replace(/\s*\[GM-[a-f0-9]{24}\]\s*$/i, '').trim(), hit = COPY_DATE.exec(text); return hit && hit.index > 0 ? { base: text.slice(0, hit.index).trim(), copyDate: hit[1] } : { base: text, copyDate: null }; }
+const COPY_DATE = /(?:\s+(lżej|light))?\s*·\s*(\d{4}-\d{2}-\d{2})$/;
+/** → { base, copyDate } (copyDate null = not a one-day copy; lighter: true = the easier version of one day). */
+export function splitCopyDate(name) { const text = String(name ?? '').replace(/\s*\[GM-[a-f0-9]{24}\]\s*$/i, '').trim(), hit = COPY_DATE.exec(text); return hit && hit.index > 0 ? { base: text.slice(0, hit.index).trim(), copyDate: hit[2], ...(hit[1] ? { lighter: true } : {}) } : { base: text, copyDate: null }; }
+/** Name of a lighter one-day copy; it leaves room for the 30 characters of the GM tag (limit 80). */
+export function lighterCopyName(name, date, language = 'pl') {
+  const suffix = (language === 'en' ? ' light' : ' lżej') + ' · ' + date, room = 50 - suffix.length; let { base } = splitCopyDate(name);
+  if (base.length > room) base = base.replace(/\s*·\s*deload$/i, ''); // the copy is marked as lighter anyway, and the cycle name stays readable
+  return base.slice(0, room).trim() + suffix;
+}
+/** A deload or a lighter day: easier on purpose, so its results are no reference and no loss of form. */
+export const isLighterName = name => typeof name === 'string' && (splitCopyDate(name).lighter === true || /\bdeload\b/i.test(name));
 /** Parse a template name of any supported language, and the older names. Unknown → null. */
 export function parseTemplateName(rawName) {
-  const { base, copyDate } = splitCopyDate(rawName);
-  if (copyDate) { const parsed = parseTemplateName(base), gmTag = /\[GM-([a-f0-9]{24})\]\s*$/i.exec(String(rawName))?.[1]; return parsed && { ...parsed, copyDate, ...(gmTag ? { gmTag } : {}) }; }
+  const { base, copyDate, lighter } = splitCopyDate(rawName);
+  if (copyDate) { const parsed = parseTemplateName(base), gmTag = /\[GM-([a-f0-9]{24})\]\s*$/i.exec(String(rawName))?.[1]; return parsed && { ...parsed, copyDate, ...(lighter ? { lighter } : {}), ...(gmTag ? { gmTag } : {}) }; }
   const name = String(rawName ?? '').trim();
   const gmTag = /\[GM-([a-f0-9]{24})\]\s*$/i.exec(name)?.[1] ?? null;
   const text = name.replace(/\s*\[GM-[a-f0-9]{24}\]\s*$/i, '').trim();

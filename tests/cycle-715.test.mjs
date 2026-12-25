@@ -80,8 +80,9 @@ test('715/4-5: exhausted levers (RIR 1, top realistic reps, extra set used) → 
   assert.deepEqual(compiled.issues.map(i => i.code), []);
   const raise = ['B1', 'B2', 'B3'].map(b => rows(compiled, 'GA.' + b).find(r => r.startsWith('m|Standing Dual-Handle Lateral Raise')));
   assert.match(raise[0], /3×12\|RIR 1 66%1RM/);
-  assert.match(raise[1], /4×12\|RIR 1 66%1RM/);
-  assert.match(raise[2], /4×10\|RIR 1 70%1RM/);
+  // 745: isolation progress is the default: the load step first, never under 10 reps, then a set
+  assert.match(raise[1], /3×10\|RIR 1 70%1RM/);
+  assert.match(raise[2], /(?:4×10|3×10\*)\|RIR 1 70%1RM/);
   assert.ok(doseFeasible(70, 10, 1));
   const review = progressionReview(compiled.args, { goal: 'Hipertrofia' });
   assert.deepEqual(review.flat, []);

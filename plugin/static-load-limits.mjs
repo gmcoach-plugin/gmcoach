@@ -1,3 +1,20 @@
+/**
+ * 745: highest load per model, the only table of these numbers (machine-limits.mjs builds on it). Sources: product pages of the manufacturer.
+ * cable = per side; it is stated for Gym Monster 1/2/3 and 3S. 2S and Ultra: an INFERENCE (half of the total). Pal and Nano: not stated, careful 50 kg.
+ */
+const model = (label, kg, lb, cableKg, cableLb) => Object.freeze({ label, kg: Object.freeze({ total: kg, cable: cableKg }), lb: Object.freeze({ total: lb, cable: cableLb }) });
+export const MACHINE_MODELS = Object.freeze({
+  gm1: model('Gym Monster', 100, 220, 50, 110), gm2: model('Gym Monster 2', 100, 220, 50, 110), gm3: model('Gym Monster 3', 100, 220, 50, 110),
+  gm2s: model('Gym Monster 2S', 120, 260, 60, 130), gm3s: model('Gym Monster 3S', 120, 260, 60, 130), ultra: model('Ultra', 120, 260, 60, 130),
+  pal: model('Gym Pal', 100, 220, 50, 110), nano: model('Gym Nano', 100, 220, 50, 110)
+});
+/** Unknown model. */
+export const DEFAULT_MACHINE = model('model nieznany', 100, 220, 50, 110);
+/** Highest limits of any model: for files that only describe a plan. */
+export const STRONGEST_MACHINE = MACHINE_MODELS.gm3s;
+let currentLimits = () => null;
+/** The reader of the limits of the profile in work (machine-limits.mjs); without it the unknown model counts. */
+export const bindMachineReader = reader => { currentLimits = reader; };
 /** Public reference client UI limits. These validate static account-display loads,
  * never Smart RM markers or completed-session telemetry. No silent clamping. */
 export function resolveStaticLoadMetadata(metadata) {
@@ -11,14 +28,15 @@ export function resolveStaticLoadMetadata(metadata) {
   return { isUnilateral: flag('isLeftRight'), isBarbell: flag('isBarbell') };
 }
 
-export function getStaticLoadRules({ displayUnit, isUnilateral, isBarbell }) {
+export function getStaticLoadRules({ displayUnit, isUnilateral, isBarbell, machine }) {
   if (displayUnit !== 'kg' && displayUnit !== 'lb') throw new Error('Static load requires a confirmed kg/lb unit.');
   if (typeof isUnilateral !== 'boolean') throw new Error('Static load requires confirmed unilateral metadata.');
+  const top = (machine ?? currentLimits() ?? DEFAULT_MACHINE)[displayUnit][isUnilateral ? 'cable' : 'total'];
   // lb Customize loads are device kg steps shown in lb (0.1 lb), same rule as kg accounts;
   // minimums are the legal device kg values just below 8/15 lb (3.5 kg = 7.7 lb, 6.5 kg = 14.3 lb).
-  if (displayUnit === 'lb') return { min: isUnilateral ? 7.7 : 14.3, max: isUnilateral ? 110 : 220, step: 0.1 };
+  if (displayUnit === 'lb') return { min: isUnilateral ? 7.7 : 14.3, max: top, step: 0.1 };
   if (!isUnilateral && typeof isBarbell !== 'boolean') throw new Error('Static load requires confirmed barbell metadata.');
-  return { min: isUnilateral ? 3.5 : isBarbell ? 7 : 3.5, max: isUnilateral ? 50 : 100, step: 0.5 };
+  return { min: isUnilateral ? 3.5 : isBarbell ? 7 : 3.5, max: top, step: 0.5 };
 }
 
 export function validateStaticLoad(displayLoad, context) {

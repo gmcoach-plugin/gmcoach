@@ -124,7 +124,7 @@ test('707/scenario: 4 templates from the previous plan → preview with full gat
   // Call 3: reviews copied with scopeDigest (the shape that failed in 1.0.706) are normalized.
   const third = await runBuildCycle({ cycleDraftRef: second.cycleDraftRef, preferenceReviews: [{ scopeDigest: 'c'.repeat(64), field: 'exercisePreferences', decision: 'reviewed-compatible', rationale: 'Zgodne z preferencjami.' }] }, d);
   assert.equal(third.status, 'preview', third.error?.slice(0, 800));
-  assert.ok(bytes(third) < 12_000, 'preview ' + bytes(third));
+  assert.ok(bytes(third) < 14_000, /* 745: changed isolation rows in every block */ 'preview ' + bytes(third));
   assert.equal(gate.calls.length, 2);
   const sent = gate.calls.at(-1);
   assert.deepEqual(sent.cyclePreferenceReviews, [{ field: 'exercisePreferences', decision: 'reviewed-compatible', rationale: 'Zgodne z preferencjami.' }]);
@@ -231,7 +231,8 @@ test('707/3: deload sharing a block is split server-side; explicit user deload c
   const issue = out.issues.find(row => row.code === 'deload_policy');
   assert.equal(issue.problem, 'deload_increases_work');
   assert.ok(issue.increased.some(row => row.problem === 'reps_higher' && row.exercise === 112));
-  assert.deepEqual(out.args.blocks.find(block => block.blockId === 'B4').changes, [{ templateId: 'GA', exercise: 111, sets: 2 }, { templateId: 'GA', exercise: 112, reps: 12 }]);
+  // 745: only the lower reps of the isolations of week 5 are added before them
+  assert.deepEqual(out.args.blocks.find(block => block.blockId === 'B4').changes.slice(-2), [{ templateId: 'GA', exercise: 111, sets: 2 }, { templateId: 'GA', exercise: 112, reps: 12 }]);
   const result = await runBuildCycle(explicit, { resolveExercise, library: loadScienceLibrary(), preflight, draftStore: memoryStore(), preview: async () => { throw new Error('preview must not run'); } });
   assert.equal(result.status, 'needs_fixes');
   // the user may explicitly override deload_policy (recorded)

@@ -16,7 +16,7 @@ export function createBuildBasis({ stored = null, refresh = false } = {}) {
       if (typeof deps.loadPreviousPrograms === 'function') out.loadPreviousPrograms = async query => {
         if (now.programs) return clone(now.programs);
         const value = await deps.loadPreviousPrograms(query);
-        now.programs = clone({ programs: value?.programs ?? [], codes: value?.codes ?? [], twins: value?.twins ?? [], ...(value?.source ? { source: value.source } : {}) });
+        now.programs = clone({ programs: value?.programs ?? [], codes: value?.codes ?? [], twins: value?.twins ?? [], ...(value?.source ? { source: value.source } : {}), ...(value?.history ? { history: value.history } : {}) });
         return value;
       };
       if (typeof deps.loadPreviousVariants === 'function') out.loadPreviousVariants = async query => {

@@ -19,7 +19,7 @@ Mów jak doświadczony trener personalny: po ludzku, krótko i merytorycznie (li
 
 ## Czerwone flagi → lekarz lub fizjoterapeuta
 
-Zapytaj krótko (klikane opcje „tak / nie / nie wiem”), a przy „tak” przerwij progresję, nie diagnozuj, zalecaj konsultację i proponuj tylko bezpieczny trening bez obciążania problemu:
+Zapytaj krótko (klikane opcje „tak / nie / nie wiem”), a przy „tak” nie diagnozuj, przerwij progresję tej okolicy i zalecaj konsultację. Plan nie staje: `gm_coach_build_cycle` zamienia drażniące ruchy na tę samą partię, a resztę ciała trenuje normalnie. Wyjątek: ostre objawy (ból w klatce, omdlenie, nagłe osłabienie lub utrata czucia, problemy z pęcherzem lub jelitami) = bez obciążenia do oceny lekarza albo wyraźnego polecenia użytkownika; gdy trwają teraz, 112:
 
 - ból nocny lub spoczynkowy, niezależny od ruchu; nagła utrata masy ciała, gorączka, przebyty nowotwór;
 - drętwienie, mrowienie, osłabienie ręki lub nogi, ból promieniujący poniżej kolana lub łokcia;
@@ -27,7 +27,7 @@ Zapytaj krótko (klikane opcje „tak / nie / nie wiem”), a przy „tak” prz
 - świeży uraz, upadek, podejrzenie złamania, osteoporoza;
 - szybko narastająca deformacja (zwłaszcza u młodzieży: skolioza w okresie wzrostu), sztywność poranna dłuższa niż 30–60 minut;
 - ból, który się nasila mimo zmniejszenia obciążeń przez 2–3 tygodnie;
-- ciąża i okres poporodowy, świeża operacja — plan wyłącznie zgodnie z zaleceniami prowadzącego.
+- ciąża i okres poporodowy, świeża operacja: łagodniejszy plan i rada, żeby uzgodnić go z prowadzącym.
 
 Gdy użytkownik ma diagnozę i zalecenia od specjalisty, one wygrywają nad tym skillem.
 
@@ -61,7 +61,7 @@ Gdy użytkownik ma diagnozę i zalecenia od specjalisty, one wygrywają nad tym 
 
 - **Rozgrzewka** (`section: warmup`): 1–2 ćwiczenia mobilizujące lub aktywujące dany obszar, krótkie.
 - **Akcesoria** (część główna, na końcu lub w superserii z ćwiczeniem antagonistycznym): 1–2 ćwiczenia wzmacniające; superserię zapisz `superset:{group,setupKey}` tylko przy tym samym ustawieniu maszyny.
-- **Rozciąganie** (`section: stretch`): 1–2 ćwiczenia na struktury sztywne.
+- **Rozciąganie** (`section: stretching`): 1–2 ćwiczenia na struktury sztywne.
 - **Bloki:** w `blocks[].changes`/`progression` opisz progres korekcji (np. blok 1 kontrola i zakres, blok 2 obciążenie, blok 3 utrzymanie); w deloadzie korekcję zostaw z mniejszą objętością.
 - Przed tabelą podglądu powiedz w 1–2 zdaniach, które pozycje są korekcyjne i dlaczego. Zachowaj pełne pokrycie bramki naukowej dla całego planu.
 

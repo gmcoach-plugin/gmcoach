@@ -11,6 +11,7 @@ const DEFAULT_RECOVERY_REST_SECONDS = 90;
 const MIN_MACHINE_REST_SECONDS = 1;
 const MAX_MACHINE_REST_SECONDS = 600;
 const MAX_ROUNDS = 12;
+export const MAX_SUPERSET_MEMBERS = 6; // 745: 4-6 = stations of a circuit (circuit-training.mjs), written as the same alternating single sets
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -46,8 +47,8 @@ function normalizeRounds(value) {
 }
 
 function normalizeMembers(members) {
-  if (!Array.isArray(members) || members.length < 2 || members.length > 3) {
-    throw new TypeError('Superseria musi zawierać 2 albo 3 ćwiczenia.');
+  if (!Array.isArray(members) || members.length < 2 || members.length > MAX_SUPERSET_MEMBERS) {
+    throw new TypeError('Superseria musi zawierać 2 albo 3 ćwiczenia (obwód: do 6).');
   }
 
   const normalized = members.map((member, index) => {
@@ -221,6 +222,12 @@ export function expandPlanForSerialization(plan) {
   return entries;
 }
 
+/** 745/9: blocks as given in a plan (members with setupKey) or already normalized (with steps) → normalized, as the science gate sees them. */
+export function supersetBindingBlocks(blocks, exercises) {
+  if (!Array.isArray(blocks) || !blocks.length || blocks.every(block => Array.isArray(block?.steps) && typeof block.setupKey === 'string')) return blocks ?? [];
+  return normalizeSupersetBlocks(blocks, exercises);
+}
+
 /** Validates typed superset groups against the normalized exercise plan. */
 export function normalizeSupersetBlocks(rawBlocks, exercises) {
   if (rawBlocks === undefined) return [];
@@ -233,8 +240,8 @@ export function normalizeSupersetBlocks(rawBlocks, exercises) {
   const assignedExerciseIds = new Set();
   return rawBlocks.map((rawBlock, blockIndex) => {
     if (!rawBlock || typeof rawBlock !== 'object' || Array.isArray(rawBlock) || !Array.isArray(rawBlock.members) ||
-        rawBlock.members.length < 2 || rawBlock.members.length > 3) {
-      throw new Error(`Superseria ${blockIndex + 1}: wymagane są 2 albo 3 ćwiczenia.`);
+        rawBlock.members.length < 2 || rawBlock.members.length > MAX_SUPERSET_MEMBERS) {
+      throw new Error(`Superseria ${blockIndex + 1}: wymagane są 2 albo 3 ćwiczenia (obwód: do 6).`);
     }
     const members = rawBlock.members.map((member, memberIndex) => {
       if (!member || typeof member !== 'object' || Array.isArray(member) ||

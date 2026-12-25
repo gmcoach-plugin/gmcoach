@@ -142,12 +142,14 @@ test('706/P1: empty user deload block gets the default reduction; setsFactor in 
   const expanded = compileBuildCycle(factor, { resolveExercise });
   assert.deepEqual(expanded.issues, []);
   const changes = expanded.args.blocks.find(block => block.blockId === 'B4').changes;
-  assert.ok(changes.every(change => change.setsFactor === undefined && Number.isSafeInteger(change.sets)));
+  // 745: isolations progressed before this deload, so their lower reps are added to it (first; the user's changes stay)
+  const followed = change => change.reps !== undefined && change.sets === undefined && change.exercise !== undefined;
+  assert.ok(changes.every(change => change.setsFactor === undefined && (followed(change) || Number.isSafeInteger(change.sets))));
   assert.equal(changes.find(change => change.templateId === 'GA' && change.exercise === 111).sets, 2);
   assert.equal(expandCycleTemplatesCollect(expanded.args).issues.length, 0);
   const explicit = structuredClone(fixture.input);
   explicit.blocks.push({ blockId: 'B4', weeks: [6], changes: [{ templateId: 'GA', exercise: 111, sets: 3 }] });
-  assert.deepEqual(compileBuildCycle(explicit, { resolveExercise }).args.blocks.find(block => block.blockId === 'B4').changes, [{ templateId: 'GA', exercise: 111, sets: 3 }]);
+  assert.deepEqual(compileBuildCycle(explicit, { resolveExercise }).args.blocks.find(block => block.blockId === 'B4').changes.filter(change => !followed(change)), [{ templateId: 'GA', exercise: 111, sets: 3 }]);
 });
 
 test('706/P2: continuation results stay under 8 KB; skeleton/library only on change; verbose returns everything', async () => {

@@ -378,7 +378,8 @@ export function exerciseIsUnilateral(exercise, lookup = currentUnilateralLookup(
   const known = lookup?.get?.(exercise?.id);
   if (typeof known === 'boolean') return known;
   if (exercise?.unilateralPrescription === 'paired-symmetric') return true;
-  return UNILATERAL_TITLE.test(String(exercise?.title ?? ''));
+  // 745: an alternating exercise changes sides inside the set (the catalog flags such rows as two-sided)
+  return UNILATERAL_TITLE.test(String(exercise?.title ?? '')) && !/\balternating\b/i.test(exercise.title);
 }
 /** 713/726: the session time estimate = Speediance's displayed duration in seconds (used by time_budget and build_cycle tables). */
 export function sessionWorkSeconds(plan, { lookup } = {}) {

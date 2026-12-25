@@ -38,7 +38,7 @@ export function supersetPairCompatibility(metaA, metaB, { matA = false, matB = f
  * Pairs of different exercises with the same number of sets, outside existing supersets and drop sets; at most
  * maxPerTemplate per template, compatible and biggest saving first. setupOf(exercise) → setup row or null.
  */
-export function proposeSupersets(args, { setupOf, templateIds, preference, confirmedPairs = new Set(), maxPerTemplate = 2 } = {}) {
+export function proposeSupersets(args, { setupOf, templateIds, preference, confirmedPairs = new Set(), maxPerTemplate = 2, keepApart = () => false } = {}) {
   const suggestions = [], confirmations = [];
   if (supersetsForbidden(preference) || typeof setupOf !== 'function') return { suggestions, confirmations };
   for (const template of Array.isArray(args?.sessionTemplates) ? args.sessionTemplates : []) {
@@ -49,7 +49,7 @@ export function proposeSupersets(args, { setupOf, templateIds, preference, confi
     const pairs = [];
     for (let i = 0; i < main.length; i++) for (let j = i + 1; j < main.length; j++) {
       const a = main[i], b = main[j];
-      if (a.id === b.id || a.sets.length !== b.sets.length) continue;
+      if (a.id === b.id || a.sets.length !== b.sets.length || keepApart(a, b)) continue; // 745: keepApart = two main lifts of a strength plan
       let result = supersetPairCompatibility(setupOf(a), setupOf(b), { matA: a.loadType === 'bodyweight', matB: b.loadType === 'bodyweight' });
       if (result.status === 'incompatible') continue;
       if (result.status === 'needs_confirmation' && confirmedPairs.has(pairKey(a.actionLibraryId, b.actionLibraryId))) result = { status: 'compatible', reason: 'para potwierdzona wcześniej przez użytkownika', setupKey: 'confirmed' };

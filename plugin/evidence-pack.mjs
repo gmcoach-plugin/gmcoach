@@ -1,4 +1,5 @@
 import { buildPubMedCategoryQuery } from './training-research.mjs';
+import { supersetBindingBlocks } from './superset-serialization.mjs';
 import { countExcerptWords, deriveExpectedEvidenceBindings, deriveScienceResearchScope, validateEvidenceExcerptAnchors, EXCERPT_MAX_WORDS, EXCERPT_MIN_WORDS, SOURCE_MAX_UNIQUE_WORDS, TRAINING_EVIDENCE_CATEGORIES } from './training-evidence.mjs';
 
 // Read-only accelerator for the ordinary single-session science stage. It only
@@ -174,7 +175,7 @@ function decisionGroups(bindings, researchScope, nutritionContextKnown) {
 export async function prepareEvidencePack(args, { trainingResearch, exercises } = {}) {
   if (!trainingResearch || typeof trainingResearch.search !== 'function') throw new TypeError('trainingResearch.search is required.');
   const planExercises = exercises ?? args.exercises;
-  const supersetBlocks = args.supersetBlocks ?? [];
+  const supersetBlocks = supersetBindingBlocks(args.supersetBlocks, planExercises);
   const bindings = deriveExpectedEvidenceBindings(planExercises, args.warmup, args.postWorkoutStretching, supersetBlocks, evidencePackRecoveryBinding(args.recoveryContext));
   const researchScope = deriveScienceResearchScope({ exercises: planExercises, warmup: args.warmup, postWorkoutStretching: args.postWorkoutStretching, supersetBlocks,
     decisionEvidence: args.nutritionContextKnown ? [{ category: 'nutrition_context', status: 'applied' }] : [] });

@@ -41,6 +41,8 @@ Przed pierwszym wywołaniem nieznanego narzędzia, gdy ściągawka z instrukcji 
 
 - **Typowe błędy:** Brak argumentów — nie dodawaj profile (additionalProperties=false).
 - **Następny krok:** Gdy restartRequired=true poproś o restart Codex; inaczej speediance_list_accounts.
+- **Limit zapytań Speediance (745):** Przy dłuższej przerwie narzędzia odczytu zwracają `status=account_pause` z `retryAt` (nic nie zmieniono), a budowanie i podgląd używają danych z komputera (`speedianceBreak`). Pauza jest wspólna dla konta i wszystkich programów na tym komputerze; długości limitu serwer uczy się sam. Po `retryAt` to samo wywołanie.
+- **Format danych Speediance (745):** Serwer sprawdza kształt odpowiedzi, które i tak odczytuje (jednostka, plany, kalendarz, katalog, akcesoria). Zmiana ważna dla zapisu: blokada `account_api_changed` przed pierwszym zapisem, nic nie zapisano. Nowe, nieznane pole nie blokuje; jego nazwa jest w `apiShape` narzędzia `gm_coach_get_local_diagnostics` (bez danych użytkownika).
 
 ### speediance_list_accounts
 
@@ -307,7 +309,7 @@ Przed pierwszym wywołaniem nieznanego narzędzia, gdy ściągawka z instrukcji 
 {"profile":"default","consent_confirmed":true,"measurements":[{"date":"2026-12-18","weight":82.4,"weight_unit":"kg","circumference_unit":"cm","waist":88}]}
 ```
 
-- **Typowe błędy:** brak jednostki → `body_measurement_unit_required` (zapytaj, nie zgaduj); wartość poza zakresem → `body_measurement_out_of_range`; import bez zgody → `body_measurement_import_consent_required`. Ten sam dzień i źródło zastępuje poprzedni wpis.
+- **Typowe błędy:** brak jednostki → `body_measurement_unit_required` (zapytaj, nie zgaduj); wartość poza zakresem → `body_measurement_out_of_range`; import bez zgody → `body_measurement_import_consent_required`. Data nie może być z przyszłości (lokalny dzień użytkownika). Ten sam dzień i źródło: zmieniają się tylko podane pola; `overwrittenValues` podaje starą i nową wartość, pokaż je użytkownikowi.
 - **Następny krok:** gm_coach_get_body_measurements albo gm_coach_get_progress_report.
 
 ### gm_coach_get_body_measurements
@@ -345,7 +347,7 @@ Przed pierwszym wywołaniem nieznanego narzędzia, gdy ściągawka z instrukcji 
 {"profile":"default","consent_to_read_history":true,"exercise_ids":[101,202],"days":90}
 ```
 
-- **Typowe błędy:** exerciseErrors dla niepotwierdzonego ID; status insufficient-data przy <3 sesjach lub <21 dniach historii; historia może być częściowa (coverage).
+- **Typowe błędy:** exerciseErrors dla niepotwierdzonego ID; status insufficient-data przy <3 sesjach lub <21 dniach historii; historia może być częściowa (coverage). Stagnację ocenia się w okresie przeczytanym bez luk (`examinedFrom`); `uncertain` = luka w tym okresie. `repProgress` = więcej powtórzeń z tym samym ciężarem. `nutrition` = tylko dane podane w profilu.
 - **Następny krok:** pokaż summaryTable jako tabelę, komentarz pod nią; przy stagnacji zadaj pytania z questionsToConsider i zaproponuj zmianę planu.
 
 ## 3. Historia, regeneracja i szablony
@@ -1702,7 +1704,7 @@ te same pola co speediance_preview_program + "previewId":"<48 znaków>","confirm
 - **Do czego / kiedy:** Lista kopii usuniętych planów i terminów oraz ich odtworzenie (1.0.744). Kopia powstaje sama przed każdym usunięciem szablonu lub rezerwacji.
 - **Dostęp i zgoda:** list i preview tylko czytają; restore to ZAPIS do konta po pokazaniu podglądu i zgodzie (confirm=true).
 - **Wymagane:** brak
-- **Opcjonalne:** `profile`, `action` (list, preview, restore), `backup_id`, `preview_id`, `confirm`, `limit`
+- **Opcjonalne:** `profile`, `action` (list, preview, restore), `backup_id`, `preview_id`, `confirm`, `limit`, `userOverride`
 - **Kroki:** action=list → action=preview z backup_id → zgoda → action=restore z preview_id i confirm=true. preview_id działa 30 minut i raz.
 - **Co wraca:** Ta sama treść planu (bez nowej oceny naukowej, z odczytem kontrolnym) oraz przyszłe, wolne terminy. Zajęte i minione dni są wymienione. Historia treningów i zapis oceny naukowej nie wracają.
 - **Odmowy:** content_unavailable (API 98, znane tylko nazwa, kod i daty), template_changed, content_not_verified, duplicate_name, nothing_to_restore.
@@ -1739,6 +1741,33 @@ te same pola co speediance_preview_program + "previewId":"<48 znaków>","confirm
 - **Ciężar:** loadNote, gdy konto nie zna 1RM zamiennika. Plan ze stałymi kg pyta o start_kg; stare kg nie przechodzą na nowe ćwiczenie.
 - **Kontrola:** Podgląd, który zmienia coś poza wybranym ćwiczeniem, jest odrzucany.
 
+### gm_coach_calibration_session
+
+- **Do czego / kiedy:** Krótka sesja kalibracyjna dla głównych ćwiczeń bez znanego 1RM (1.0.745). Zaproponuj ją raz, przed zapisem planu, gdy podgląd ma calibrationOffer. Odmowa = decline i Smart RM jak dotąd.
+- **Dostęp i zgoda:** propose, decline, prepare, preview i result nie zapisują na koncie; save to ZAPIS planu po zgodzie (confirm=true); save_result zapisuje szacowane 1RM tylko w lokalnym profilu, po osobnej zgodzie. Odczyt sesji w result wymaga consent_to_read_history=true.
+- **Wymagane:** `action`
+- **Opcjonalne:** `profile`, `exercise_ids`, `program_code`, `symptoms`, `date`, `ref`, `science_confirmed`, `decision_evidence`, `evidence`, `preference_reviews`, `user_declined_science`, `confirm`, `consent_to_read_history`, `results` (actionLibraryId, kg, reps, reserve), `replace_reported`, `language`, `userOverride`
+- **Dawka:** do 4 ćwiczeń, 10/8/8 powtórzeń z zapasem 5/4/3; łagodnie (początkujący, uraz lub choroba, wiek 65+): do 3 ćwiczeń, 10/8 z zapasem 5/4. Bez prób maksymalnych. Ból, gorączka lub infekcja: bez testu.
+- **Wynik:** 1RM z ostatniej serii i zapasu podanego przez użytkownika; bez zapasu narzędzie pyta. To szacunek. 1RM podane wcześniej ręcznie zostaje, chyba że użytkownik chce je zastąpić.
+- **Różnica:** gm_coach_prepare_quick_test_preview sprawdza trzy presety po jednej serii i nie służy do szacowania 1RM.
+
+### gm_coach_lighter_day
+
+- **Do czego / kiedy:** Lżejsza wersja jednego zaplanowanego treningu: słaby sen, zmęczenie, stres, po przebytej infekcji (1.0.745). Główne ćwiczenia zostają, mniej serii, większy zapas, niższy %1RM.
+- **Dostęp i zgoda:** prepare i preview nie zapisują; save to ZAPIS po zgodzie na podgląd (confirm=true).
+- **Wymagane:** `action`
+- **Opcjonalne:** `profile`, `reason` (poor_sleep, fatigue, stress, after_infection), `symptoms`, `date`, `program_code`, `level` (light, very_light), `ref`, `science_confirmed`, `decision_evidence`, `evidence`, `preference_reviews`, `user_declined_science`, `confirm`, `language`, `userOverride`
+- **Zakres:** Zawsze osobny plan („… lżej · data”) w miejsce starego terminu. Szablon, inne terminy, drugi plan tego dnia, cykl i progresja bez zmian. status=already_lighter: ten termin jest już lżejszy, obniżek się nie sumuje.
+- **Bezpieczeństwo:** Bez odpowiedzi o objawach zwraca pytanie. Ból w klatce, omdlenie, duszność, gorączka lub trwająca infekcja: status=stop i lekarz. Dane zdrowotne Speediance tylko przez gm_coach_get_reported_health za zgodą.
+
+### gm_coach_week_summary
+
+- **Do czego / kiedy:** Krótkie podsumowanie bieżącego lub poprzedniego tygodnia (1.0.745): zrobione i zaplanowane treningi, serie na partię, pchanie/ciągnięcie, postęp, rekordy z ostatnich 4 tygodni, jedna rada.
+- **Dostęp i zgoda:** Tylko odczyt; wymaga zgody na historię.
+- **Wymagane:** `consent_to_read_history`
+- **Opcjonalne:** `profile`, `week` (current, previous), `language`
+- **Dane:** Każda sesja czytana raz, najwyżej 24. Braki są w missingData. Żywienie tylko z danych podanych przez użytkownika.
+
 ## 8. Cykle wielotygodniowe
 
 ### gm_coach_audit_training_cycle
@@ -1774,6 +1803,7 @@ te same pola co speediance_preview_program + "previewId":"<48 znaków>","confirm
 ### gm_coach_build_cycle
 
 - **Do czego / kiedy:** Domyślna ścieżka planu wielotygodniowego (704): zwarte szablony + bloki → serwer kompiluje, sprawdza, buduje scienceSkeleton i uruchamia pełny podgląd cyklu. Poprawki przez cycleDraftRef.
+- **Pytania przed planem (745):** `needs_answer` + `askUserFirst` = najpierw zapytaj użytkownika (okno pytań albo `askUserText` jako zwykła wiadomość) i zakończ turę; podgląd powstaje dopiero po odpowiedzi. Kontynuacja: `continuation` {change: refresh / big / same / settings, userWords: dosłowne słowa użytkownika, extras, accent, replace, keep, settings, consentToReadHistory}. Podgląd ma `previousPlanComparison`.
 - **Dostęp i zgoda:** odczyt katalogu konta (jak podgląd); nie zapisuje; zgoda jak dla podglądu
 - **Wymagane:** brak
 
@@ -1897,7 +1927,7 @@ te same pola co speediance_preview_program + "previewId":"<48 znaków>","confirm
 | Pole | Typ | Wymagane | Limity / wartości |
 |---|---|---|---|
 | cyclePreviewId | string | tak | wzorzec `^[a-f0-9]{48}$` |
-| confirm | boolean | tak | stała true |
+| confirm | boolean | tak | true = zapis po zgodzie; false = zatrzymaj trwający zapis |
 | approve_template_deletions | array | nie | maks. elementów 100 |
 | replace_reservations | array | nie | 1.0.742: 1–120 pozycji {date, program_code} starego planu; tylko za wyraźną zgodą |
 
@@ -1909,6 +1939,7 @@ te same pola co speediance_preview_program + "previewId":"<48 znaków>","confirm
 ```
 
 - **Typowe błędy:** Świeży cyclePreviewId z kompletną oceną. Częściowy zapis z innym payloadem: jeśli dziennik ma resumeExactPlan (błąd lub gm_coach_get_local_diagnostics), po zgodzie użytkownika dokończ dokładnie ten plan: speediance_preview_training_cycle z podanym cycleDraftRef → review → execute (istniejące szablony tylko odczyt, powstają brakujące).
+- **Długi zapis i przerwa Speediance (745):** odpowiedź najpóźniej po ok. 40 s. `executionStatus=in-progress`: zapis trwa w tle. `paused`: limit zapytań Speediance, serwer wznowi zapis sam po `retryAt`. To samo wywołanie pokazuje postęp, a na końcu wynik; ta sama zgoda, bez duplikatów. `confirm=false` zatrzymuje zapis przed następnym żądaniem i odwołuje zgodę: `stopping` (ostatnie żądanie trwa), `stopped` (stan końcowy: `saved`, `oldDates`, `options`), `not_running` (ten program nic nie zapisuje). Dokończenie wymaga nowego podglądu i zgody.
 - **Następny krok:** speediance_get_training_calendar.
 
 ### speediance_begin_training_cycle_draft
@@ -2345,7 +2376,7 @@ te same pola co speediance_preview_program + "previewId":"<48 znaków>","confirm
 {"source":{},"staticWeightUnit":"kg","staticLoadProtocol":"account-unit-verbatim","exerciseMetadata":[{"entryId":1001,"exportIsUnilateral":false}]}
 ```
 
-- **Typowe błędy:** Bez danych konta. Nie rozbijaj artefaktu zapisanego planu na `source` (Additional property not allowed) — przekaż go jako `savedArtifact`. Artefakt `status:"unavailable"` → brak źródła do udostępnienia.
+- **Typowe błędy:** Bez danych konta. Nie rozbijaj artefaktu zapisanego planu na `source` (Additional property not allowed) — przekaż go jako `savedArtifact`. Artefakt `status:"unavailable"` → brak źródła do udostępnienia. `referenceClientFileOmitted` → powstało pełne archiwum bez pliku klienta referencyjnego (np. 0 s przed drop setem); powiedz to użytkownikowi.
 - **Następny krok:** —
 
 ### gm_coach_import_shared_plan
@@ -2439,6 +2470,12 @@ Nie twórz skryptów ani plików (Python, PowerShell) do budowy planu. Raportuj 
 
 - Czas sesji w `gm_coach_build_cycle` (kolumna `min`, limit `maxSessionMinutes`, `time_budget`) liczony jest wzorem Speediance, tym samym co `durationMinute` w kalendarzu po zapisie: 2,7 s na powtórzenie albo sekundy pracy na czas, przerwa po każdej serii, 10 s na serię i 10 s na ćwiczenie; ćwiczenia jednostronne z katalogu (`isLeftRight`) liczone na obie strony. Na 24 zapisanych szablonach różnica ±1 min.
 - Superserie: serwer zna ustawienie każdego ćwiczenia z katalogu (`outPositionAiCourse` = wysokość wyciągu, akcesoria, kąt ławki; zgodne z odczytem szablonów). Gdy sesja przekracza limit (albo jest 3 min od niego), `needsAttention.suggestions` zawiera `superset:<sesja>:<A>+<B>` z oszczędnością czasu i powodem: mata + wyciąg albo wyciąg + wyciąg na tej samej wysokości i z tymi samymi akcesoriami. Para z nieznanym ustawieniem ma `requiresUserConfirmation:true` i gotowe pytanie; przyjęta para jest zapamiętana dla profilu. Preferencja profilu „bez superserii” wyłącza propozycje. `gm_coach_find_exercise_candidates` pokazuje `cableHeight`.
+- `machineLimit`, `machineModelQuestion` (745): ciężary w limicie modelu (`machineModel` w profilu, `machineLimits` użytkownika, gdy niższe). Wyższe własne `machineLimits` tylko na wyraźne polecenie (`userOverride`, kod `machine_limit`).
+- `machineLimitChanges` (745) w `speediance_preview_program` i podglądzie edycji: plan z ciężarem ponad limit maszyny (Customize, np. import z 3S na GM2, albo Smart RM z podanym 1RM; także tryb ekscentryczny i łańcuchy, gdy ich dodatek mógłby się nie zmieścić) nie jest odrzucany; `rows` = „było → jest” do pokazania przed zgodą. Edycja bez zmiany ciężaru (sama przerwa, nazwa, termin) nie rusza zapisanych kg; wtedy `machineLimitNotice` ma zdanie o limicie i ewentualne pytanie o model. Plik i eksport oryginału zostają wierne.
+- Serie na czas na nartach i wiosłach (745): kod jednostki 3 z odczytu = sekundy, gdy katalog podaje `dataStatType` 3; ślad w `timedUnitReadback` diagnostyki. Przerwany zapis cyklu: to samo wywołanie zapisu dokańcza go bez duplikatów.
+- Dawki domyślne (745), bez pytania, z powodem w `autoFixes`: `isolation_progress`, `same_muscle_dose`, `percent_matched`, `return_week`, `volume_jump`, `volume_history_missing`, `dose_note`, `forearms_added`, `forearms_not_added`. Jawne wartości zostają. Wyłączenie: `hold:isolation`, `hold:isolation:<szablon>:<entryId>`, `hold:forearms`; stopniowe serie: `volume:ramp`.
+- `speediance_preview_saved_program_update` z `allowed_changes:["rest"]` bez `evidence` (745): badania dobiera serwer (`scienceDraft.source` = `pubmed` albo `offline`). Zmiana dawki nadal wymaga pełnej oceny; dotyczy to też RIR innego niż w lokalnym planie i przerwy skróconej poniżej 45 s (poza drop setem, superserią i obwodem). `rirNotCompared` = zapisany RIR nieznany: powiedz to, nie podawaj RIR jako zatwierdzonego.
+- `speediance_preview_saved_program_update` (745): `addedRotation {rows, notes, how}` = rotacja ćwiczeń dodanych do cyklu, po bloku (`added=false` = blok jeszcze bez dodatku); `added_rotation:"kept"` wyłącza. `technicalNotes` = różnice techniczne, np. `countType` 1 → 2 w serii na czas; treść treningu bez zmian.
 - Cofnięcie przyjętej propozycji: `rejectSuggestions:["<id>"]` albo `acceptSuggestions:["undo:<id>"]` z `cycleDraftRef`.
 - Tryb oporu w `mode` może być kodem (1 Standard, 2 Chain, 3 Eccentric) albo nazwą PL/EN (np. "Eccentric", "łańcuch").
 - `exercise` przyjmuje też actionLibraryId zapisany jako tekst.

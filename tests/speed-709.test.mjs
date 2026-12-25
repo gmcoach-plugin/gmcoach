@@ -162,12 +162,13 @@ test('709/scenario: drop sets with auto %1RM before them, deload in the previous
   assert.ok(bytes(first) < 24_500, /* 717: + steps and one ready nextCall skeleton */ 'first ' + bytes(first)); // 710: + sourceFormat (sharedEvidence fields up front); 712: + holidays, balanceFix, prog outside the 16 balance slots
   const second = await runBuildCycle({ cycleDraftRef: first.cycleDraftRef, ...scienceFromRequired(req(full, full.scienceSkeleton.skeleton)), preferenceReviews: [{ field: 'exercisePreferences', decision: 'reviewed-compatible', rationale: 'Plan nie zawiera klasycznego martwego ciągu.' }] }, d); calls++;
   assert.equal(second.status, 'preview', second.error?.slice(0, 1500) ?? JSON.stringify(second.issues ?? second.missing));
-  assert.ok(bytes(second) < 12_000, 'preview ' + bytes(second));
+  assert.ok(bytes(second) < 14_000, /* 745: changed isolation rows in every block */ 'preview ' + bytes(second));
   assert.ok(calls <= 3);
   t.diagnostic('bytes first=' + bytes(first) + ' preview=' + bytes(second) + ' calls=' + calls);
   const sent = gate.calls.at(-1);
   const ga = sent.sessionTemplates.find(t => t.templateId === 'GA').plan.exercises.find(e => e.entryId === 114);
-  assert.deepEqual(ga.sets.map(set => set.percent1RM), [undefined, undefined, undefined, undefined, 55], 'previous sets stay automatic');
+  // 745: a later exercise for the same muscle in the session (after the bench press) starts one level lower
+  assert.deepEqual(ga.sets.map(set => set.percent1RM), [62, 62, 62, 62, 55]);
   const gb = sent.sessionTemplates.find(t => t.templateId === 'GB').plan.exercises.find(e => e.entryId === 317);
   assert.equal(gb.sets.at(-1).percent1RM, 50, 'explicit drop set kept');
   assert.ok(sent.sessionTemplates.every(t => t.plan.rationale.length > 20));

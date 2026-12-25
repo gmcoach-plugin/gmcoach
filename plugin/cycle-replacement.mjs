@@ -59,7 +59,8 @@ export async function createReservationSwap({ file, approved = null, readDay, re
         const hit = await booked(row);
         if (!hit) { if (row.state !== 'released') { row.state = row.state === 'removing' ? 'released' : 'absent'; await save(); } continue; }
         row.name = hit.name ?? row.name; row.state = 'removing'; await save();
-        const outcome = await remove({ date: row.date, code: row.code });
+        let outcome; try { outcome = await remove({ date: row.date, code: row.code }); }
+        catch (error) { if (['SPEEDIANCE_RATE_LIMITED', 'GM_COACH_CYCLE_STOPPED'].includes(error?.code)) { row.state = 'booked'; await save(); } throw error; } // 745: refused or withdrawn before it was sent
         if (outcome?.calendarReadbackVerified !== true) throw new Error('Nie potwierdzono zwolnienia terminu ' + row.date + ' (' + (row.name ?? row.code) + '). ' + (outcome?.note ?? ''));
         row.state = 'released'; await save();
       }

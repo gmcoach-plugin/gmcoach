@@ -114,7 +114,7 @@ test('limit 25 słów i osobny fragment: wszystkie problemy cytatów w jednym b�
 function readFileSyncText(name) { return serverSourceCache[name]; }
 
 test('normalizePlan uruchamia zbiorczą walidację na samym początku, a schemat opisuje enum kind rozgrzewki', () => {
-  assert.match(serverSource, /function normalizePlan\([^)]*\{ allowQuickTest = false \} = \{\}\) \{\n  \/\/ Fail fast[^\n]*\n  \/\/ typeof guard[^\n]*\n  if \(typeof assertPlanInputIssues === 'function'\) assertPlanInputIssues\(args\);/);
+  assert.match(serverSource, /function normalizePlan\([^)]*\{ allowQuickTest = false, savedPlan = false \} = \{\}\) \{\n  \/\/ Fail fast[^\n]*\n  \/\/ typeof guard[^\n]*\n  if \(typeof assertPlanInputIssues === 'function'\) assertPlanInputIssues\(args\);/);
   assert.match(serverSource, /^import \{ assertPlanInputIssues, planInputIssue, planInputIssuesError \} from '\.\/plan-input-issues\.mjs';$/m);
   assert.match(serverSource, /kind: \{ type: 'string', enum: \['general', 'dynamic_mobility', 'ramp_up_set', 'skill_rehearsal'\], description: 'Dokładnie jedna z: general/);
   assert.ok(serverSource.startsWith('#!'), 'shebang stays first');

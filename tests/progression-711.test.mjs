@@ -40,8 +40,9 @@ test('711/1: flat main lifts are reported (also when the block text claims progr
   assert.deepEqual(flatOf(quality).blocks, ['B2']);
   assert.match(flatOf(quality).claimed[0], /^B2: .*RIR 1/);
   const result = await runBuildCycle(input(), { resolveExercise });
-  const proposal = result.needsAttention.suggestions.find(row => row.id === 'prog:B2');
-  assert.match(proposal.proposal, /RIR 2→1/);
+  // 745: B2 repeated B1 exactly, which the preview refuses, so the server sets its progress itself and says so instead of only proposing it
+  assert.deepEqual((result.autoFixesNew ?? result.autoFixes).find(fix => fix.code === 'progress_set_by_server')?.blocks, ['B2']);
+  assert.ok(!result.needsAttention?.suggestions.some(row => row.id === 'prog:B2'));
   assert.ok(buildCycleInputSchema.properties.acceptSuggestions.items.pattern && new RegExp(buildCycleInputSchema.properties.acceptSuggestions.items.pattern).test('prog:B2'));
   // accepted: B2 RIR 1 for every loaded main exercise without its own dose change; the explicit B2 choice (113 rir 3) stays
   const accepted = compileBuildCycle({ ...input({ b2Changes: [{ exercise: 113, rir: 3 }] }), acceptSuggestions: ['prog:B2'] }, { resolveExercise });

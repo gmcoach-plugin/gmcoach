@@ -65,6 +65,9 @@ function boundedJson(value) {
   return text;
 }
 
+// 745: %1RM, its reason and the drop-set mark belong to the dose; files written before 745 may lack them.
+const loadIntent = set => Object.fromEntries(['percent1RM', 'percentReason', 'dropSet'].filter(key => set[key] !== undefined).map(key => [key, set[key]]));
+
 function presentation(sourceArchive) {
   const prescription = sourceArchive.prescription;
   return {
@@ -83,7 +86,8 @@ function presentation(sourceArchive) {
         ...(set.weight === undefined ? {} : { historicalWeight: set.weight, historicalWeightUnit: set.weightUnit }),
         ...(set.weightKg === undefined ? {} : { historicalWeightKg: set.weightKg }),
         mode: set.mode, restSeconds: set.restSeconds, ...(set.rirTarget === undefined ? {} : { rirTarget: set.rirTarget }),
-        ...(set.sourceRmSelector === undefined ? {} : { historicalRmSelector: set.sourceRmSelector })
+        ...(set.sourceRmSelector === undefined ? {} : { historicalRmSelector: set.sourceRmSelector }),
+        ...loadIntent(set)
       }))
     })),
     research: sourceArchive.research.evidence.map(item => ({ id: item.id, researchSourceId: item.researchSourceId, title: item.title, publicationDate: item.publicationDate, url: item.url, coveredCategories: [...item.coveredCategories] })),
@@ -115,7 +119,7 @@ function previewPlan(sourceArchive) {
       ...(set.weight === undefined ? {} : { weight: set.weight }),
       ...(set.weightUnit === undefined ? {} : { weightUnit: set.weightUnit }),
       ...(set.weightKg === undefined ? {} : { weightKg: set.weightKg }),
-      mode: set.mode, restSeconds: set.restSeconds
+      mode: set.mode, restSeconds: set.restSeconds, ...loadIntent(set)
     }))
   }));
   // Imported section declarations are historical. Current section choice and
@@ -170,7 +174,7 @@ function normalizeEditableCandidate(input) {
     if (!Array.isArray(candidate.supersetBlocks) || candidate.supersetBlocks.length > 3) throw new Error('Candidate supports at most 3 superset blocks.');
     for (const block of candidate.supersetBlocks) {
       assertDataRecord(block, ['rounds', 'transitionRestSeconds', 'recoveryRestSeconds', 'members'], ['members']);
-      if (!Array.isArray(block.members) || block.members.length > 3) throw new Error('Invalid candidate superset members.');
+      if (!Array.isArray(block.members) || block.members.length > 6) throw new Error('Invalid candidate superset members.');
       for (const member of block.members) assertDataRecord(member, ['exerciseId', 'setupKey'], ['exerciseId', 'setupKey']);
     }
   }
@@ -181,17 +185,21 @@ function normalizeEditableCandidate(input) {
 export function exportSharedPlan(input) {
   if (plain(input) && Object.hasOwn(input, 'savedArtifact')) return exportSavedSharedPlan(input);
   assertDataRecord(input, ['source', 'staticWeightUnit', 'staticLoadProtocol', 'exerciseMetadata'], ['source', 'staticWeightUnit', 'staticLoadProtocol', 'exerciseMetadata']);
-  let exported, representation = 'paired-reference-client-json';
+  let exported, representation = 'paired-reference-client-json', clientFileOmitted;
   try {
     exported = exportRepresentablePortableSource(input);
   } catch (error) {
     // Preserve a plan that has no reference client rows as a source archive. Never make
     // a synthetic row just to force a paired export.
-    if (error?.message !== 'No representable reference client source rows.') throw error;
+    // 745: a rest outside the reference client range (0 s before a drop set) is kept exactly in the archive; never clamped.
+    const restNotRepresentable = /^Export rest must match reference client import UI range/.test(error?.message ?? '');
+    if (!restNotRepresentable && error?.message !== 'No representable reference client source rows.') throw error;
+    if (restNotRepresentable) clientFileOmitted = { reason: 'rest-outside-reference-client-range', detail: error.message, note: 'Zapisano pełne archiwum planu bez pliku dla klienta referencyjnego, bo przerwa w planie (np. 0 s przed drop setem) jest poza jego zakresem. Dawki i przerwy są bez zmian; plik otworzy się w GM Coach. Powiedz to użytkownikowi.' };
     exported = archiveRawPortableSource(input.source);
     representation = 'source-only';
   }
-  return sharedArtifactResult(exported, representation, 'declared-source-artifact');
+  const result = sharedArtifactResult(exported, representation, 'declared-source-artifact');
+  return clientFileOmitted ? { ...result, referenceClientFileOmitted: clientFileOmitted } : result;
 }
 
 const SAVED_ARTIFACT_STATUSES = ['exported-retained-source', 'exported-reconstructed-source', 'unapproved-source-candidate'];

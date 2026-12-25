@@ -69,7 +69,7 @@ function executionDigest(payload, semanticRm = false, semanticStatic = false, se
       const count = String(action.setsAndReps).split(',').length;
       const completion = String(action.completionMethod).split(',').map(value => value.trim());
       const units = Array.from({ length: count }, (_, index) => resolveSavedTemplateSetUnit(action, index, count).unit);
-      if ([1, count].includes(completion.length) && completion.every(value => /^[012]$/.test(value) && value === completion[0]) &&
+      if ([1, count].includes(completion.length) && completion.every(value => /^[0123]$/.test(value) && value === completion[0]) &&
           units.every(unit => ['reps', 'seconds'].includes(unit) && unit === units[0])) {
         digestAction = { ...digestAction, completionMethod: Array(count).fill(Number(completion[0])).join(',') };
       }

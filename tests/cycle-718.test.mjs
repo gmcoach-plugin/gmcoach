@@ -41,16 +41,20 @@ test('718/3: indirect sets count 0.5 (presses → front delts/triceps, rows/pull
 
 test('718/3b+4: quads without isolation → catalog leg extension in a lower session with time margin; rest:<T> offered with prog in the same round', async () => {
   const catalog = [...structuredClone(fixture.catalog), { id: 7180001, title: 'Leg Extension', actionLibraryVariants: [{ id: 7180002, title: 'Seated Leg Extension' }] }];
-  const input = structuredClone(fixture.input); input.maxSessionMinutes = 90;
+  const input = structuredClone(fixture.input); input.maxSessionMinutes = 100; // 745: the default set of the isolations needs time too
   input.templates.find(t => t.templateId === 'DB').exercises.find(e => e.entryId === 411).sets = 3;
   const r = await runBuildCycle(input, { resolveExercise: createCatalogResolver(catalog), library: loadScienceLibrary(), draftStore: memoryStore() });
   const sug = r.needsAttention.suggestions;
   const ext = sug.find(s => /^add_ex:(DA|DB):7180002:[23]$/.test(s.id));
   assert.ok(ext, JSON.stringify(sug.map(s => s.id)));
   const minutes = /→(\d+) min\)$/.exec(ext.proposal);
-  assert.ok(minutes && Number(minutes[1]) <= Math.floor(90 * 0.92), ext.proposal);
+  assert.ok(minutes && Number(minutes[1]) <= Math.floor(100 * 0.92), ext.proposal);
   assert.ok(!sug.some(s => /^add_ex:(DA|DB):/.test(s.id) && !/7180002/.test(s.id) && /Press|Raise|Fly|Row|Curl/.test(s.proposal)), 'no upper exercise for a lower session');
   assert.ok(sug.some(s => /^rest:G[AB]$/.test(s.id)) || !sug.some(s => /^prog:/.test(s.id)), 'rest proposal next to prog');
+  const tight = await runBuildCycle({ ...input, maxSessionMinutes: 82 }, { resolveExercise: createCatalogResolver(catalog), library: loadScienceLibrary(), draftStore: memoryStore() });
+  assert.ok(tight.needsAttention.suggestions.some(s => /^prog:/.test(s.id)), JSON.stringify(tight.needsAttention.suggestions.map(s => s.id)));
+  // 745: a plan over the limit is now shortened by the server itself, and the shorter rests are told
+  assert.ok(tight.needsAttention.suggestions.some(s => /^rest:G[AB]$/.test(s.id)) || /przerwy w izolacjach 60 s/.test(tight.timeFit?.changed ?? ''), 'rest proposal next to prog');
   assert.ok(new RegExp(buildCycleInputSchema.properties.acceptSuggestions.items.pattern).test('rest:GB'));
 });
 

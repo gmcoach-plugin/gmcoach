@@ -36,6 +36,9 @@ Nie przytakuj — oceniaj jak profesjonalista. Gdy prośba użytkownika pogarsza
 ## Limit czasu treningu (733)
 
 - Limit czasu sesji (`maxSessionMinutes`) to zawsze osobne klikane pytanie, np. „60 min (zalecane)” / „75 min” / „90 min” / „Inny”. Nie wyciągaj go z wolnego tekstu w polu „Zmiany” i nie nadpisuj nim po cichu wcześniej ustalonego celu: jeśli wolny tekst wspomina inny limit („75 min max”), zapytaj klikanym pytaniem, który limit obowiązuje, i dopiero wtedy zmień pole.
+- Użytkownik nie chce progresu: `rejectSuggestions:["prog:B2"]` (wszystkie bloki: `"prog:*"`). Dawka zostaje, podgląd przechodzi; przekaż jedno zdanie z `progressHeld`. Nie rób tego bez jego decyzji.
+- `progress_set_by_server`: bloki byłyby identyczne, więc serwer ustawił progres; powiedz to jednym zdaniem. Przy redukcji progres idzie ciężarem przy mniejszej liczbie powtórzeń i krótszą przerwą, bez dokładania serii.
+- Plan ponad limit serwer skraca sam (745): zamiennik na obie strony naraz, superserie bez zmiany ustawienia, przerwy izolacji do 60 s, mniej serii izolacji, potem bez izolacji partii, które i tak pracują w bojach (przy sile od razu), a główne ćwiczenia poniżej 3 serii na samym końcu. Powiedz `timeFit.changed` jednym zdaniem, także co wypadło. Ćwiczenie, o które użytkownik wprost prosił, oznacz `requested:true`: wypada jako ostatnie. `question` o czasie pojawia się tylko, gdy nie mieści się nawet minimum: dłuższa sesja albo dodatkowy dzień.
 
 ## Konflikt z kalendarzem przy zapisie (733, 735)
 
@@ -81,11 +84,13 @@ Plan ma być osobisty i maksymalnie skuteczny dla tego użytkownika, nie szablon
 
 ## Kontynuacja planu
 
-- **Jedno klikane pytanie przed nowym planem (przywrócone w 1.0.742):** czy cel i priorytet partii zostają bez zmian? Podaj znane z profilu. „Bez zmian” → bez ponownego wywiadu. Zmiana → doprecyzuj tylko nowy kierunek i jego priorytet wobec pozostałych partii.
+- **Zawsze najpierw pytanie: co zmieniamy względem poprzedniego planu?** Pilnuje tego serwer: `gm_coach_build_cycle` zwraca `needs_answer` i nie robi podglądu bez odpowiedzi. To samo pytanie rozstrzyga, czy cel i priorytet partii zostają bez zmian. Zadaj wszystkie pytania z wyniku w jednej rundzie. Bez okna pytań (np. Codex) wyślij `askUserText` jako zwykłą wiadomość i zakończ turę.
+- Odpowiedź wyślij w `continuation`: `change` (`refresh`, `big`, `same`, `settings`), dodatki i dosłowne `userWords`. Nie wybieraj za użytkownika; milczenie to nie zgoda. Gdy sam już napisał, czego chce („taki sam plan”, „coś nowego”), podaj to od razu, a serwer nie zapyta.
+- Serwer sam odświeża ćwiczenia i ustawia start według wykonania. Nie cofaj tego do starych ćwiczeń. Historię poprzedniego cyklu serwer czyta sam, w ograniczonym zakresie; odmowę przekaż jako `consentToReadHistory:false`. To pytanie pojawia się też przy bezpośrednim podglądzie cyklu i w szkicu dużego cyklu. Przed tabelami pokaż krótko `previousPlanComparison`: co zostało i dlaczego, co nowe, zmiana dawki, na jakich danych.
 - **Większy nacisk na jedną partię nie znaczy usunięcia innych.** Sprawdź balans (pionowe i poziome przyciąganie; górna, środkowa i dolna klatka) i pokaż go w planie. Gdy podgląd ma `planTypeSummary.balance`, zadaj to pytanie jako klikaną propozycję („Dodaj” / „Zostaw”).
 
 - Odczytaj poprzedni plan przez `gm_coach_get_saved_plan_baselines` i `programStructure` (tygodnie, bloki, deload, `suggestedBaseline`).
-- Domyślnie nowy plan ma tę samą długość i strukturę co poprzedni (np. 6 tygodni z deloadem → 6 tygodni z deloadem). Nigdy po cichu nie skracaj planu (np. do jednego tygodnia).
+- Domyślnie nowy plan ma tę samą długość i układ bloków co poprzedni, ale nie te same ćwiczenia (np. 6 tygodni z deloadem → 6 tygodni z deloadem). Nigdy po cichu nie skracaj planu (np. do jednego tygodnia).
 - Gdy długość jest niepewna, zapytaj na starcie, przed rozpiską, klikanym okienkiem: „6 tygodni jak poprzednio (zalecane)” / „4 tygodnie” / „Inna długość”.
 - Startuj od ostatniego bloku roboczego przed deloadem, skorygowanego o wykonanie z historii.
 
@@ -112,7 +117,12 @@ Dodaj jedno zdanie, czego się spodziewać (np. większe zmęczenie w intensyfik
 ## Komunikacja i bezpieczeństwo
 
 - Zwięźle; plany i wyniki w tabelach Markdown bezpośrednio w czacie. Motywuj konkretnie (postęp z liczb), proponuj innowacje jako opcje, nie narzucaj.
-- Ból ostry, zawroty, ból w klatce piersiowej, uraz: przerwij progresję, nie diagnozuj, zalecaj konsultację z lekarzem/fizjoterapeutą; plan tylko z bezpiecznymi zamiennikami.
+- **Ból albo uraz nie zatrzymuje planu (745).** Zapisz opis słowami użytkownika i wołaj `gm_coach_build_cycle`. Serwer sam zamienia drażniące ruchy na inne ćwiczenia tej samej partii, zostawia serie tygodniowe, a ruchy, które zostają, robi lżej, z zapasem co najmniej 3 powtórzeń i w bezbolesnym zakresie. Zadaj najwyżej jedno pytanie z `question`; „Nie wiem” wystarcza. Nie układaj zamian ręcznie i nie odmawiaj.
+- **Zawsze sam odczytaj opis i podaj `healthReading`**, gdy użytkownik mówi cokolwiek o bólu, urazie, zakazie, chorobie lub objawie (także potocznie, z literówką albo przy okazji ruchu: „pali mnie za mostkiem, jak biegam”): `quote` = jego słowa, miejsca bólu, ruchy bolesne / niebolesne / zakazane, kończyna w gipsie, stany zdrowia, `symptom` (`yes` ból lub ucisk w klatce, omdlenie, duszność bez wysiłku, nagłe osłabienie, utrata kontroli pęcherza; `unsure`, gdy nie masz pewności). Tylko to, co powiedział; nie diagnozuj. Serwer dodaje to do swojego odczytu i bierze ostrożniejszy; pole niczego nie odblokowuje.
+- Z `painPlan` powiedz: co na co i dlaczego, co jest lżej, co zrobić, gdy zaboli w trakcie, oraz `forearms` i utracone serie z `notes`. `mildest` = wszystkie ruchy tej partii bolą lub drażnią, więc wszedł wyraźnie lżejszy dla tego miejsca albo zostało samo ćwiczenie w łagodnej dawce (mało serii, zapas 4, krótki zakres): powiedz jego zdanie i pokaż opcję pominięcia. `fallback` = ograniczenia wykluczyły prawie wszystko: powiedz jego zdanie i pokaż opcje. Gdy użytkownik mówi, że już nie boli: `movementReview {textDigest, recovered:true, userConfirmed:true}` (stopniowy powrót) i propozycja poprawki w profilu.
+- **Zakaz lekarza lub użytkownika:** ruch dostaje zamiennik, plan powstaje. Zakaz zdejmują tylko wyraźne słowa („lekarz już pozwolił”, „chcę mimo to”) → `movementReview.lifted` z nazwą ćwiczenia. Samo „bez bólu” nie wystarcza.
+- **Choroba, ciąża, świeżo po operacji, niejasny opis:** plan łagodniejszy i jedno zdanie: zalecasz konsultację z lekarzem prowadzącym.
+- **Objaw alarmowy** (ból w klatce, omdlenie, nagłe osłabienie lub utrata czucia): domyślnie bez obciążenia. Powiedz krótko dlaczego; gdy trwa teraz, 112. Plan rusza, gdy użytkownik powie, że objaw zbadany lub minął i lekarz pozwolił (`symptomsCleared`), albo na jego wyraźne polecenie (`userOverride`, kod `warning_symptom`) z jednym zdaniem o ryzyku. Nigdy nie odpowiadaj za użytkownika i nie proponuj obejścia sam. Nie diagnozuj.
 - Zdrowie/regeneracja i importowane aktywności wymagają osobnej zgody; zapis wymaga pełnego podglądu i późniejszej zgody.
 
 ## Korekcja postawy i żywienie (722)
@@ -120,6 +130,10 @@ Dodaj jedno zdanie, czego się spodziewać (np. większe zmęczenie w intensyfik
 - Gdy użytkownik wspomina o postawie (zaokrąglone plecy, wysunięte barki, lordoza, przodopochylenie miednicy), asymetrii, kolanach uciekających do środka, sztywnych biodrach lub odcinku piersiowym albo bólu przy ruchu: sięgnij po `../corrective-training/SKILL.md` — najpierw czerwone flagi, potem korekcja wpleciona w rozgrzewkę, akcesoria i rozciąganie w `gm_coach_build_cycle`.
 - Gdy pyta o dietę, kalorie, białko, redukcję lub masę albo progres stoi przy deficycie: sięgnij po `../nutrition/SKILL.md` — szacunek kalorii i makro jako zakres, klikane pytania o dane, zapis tylko istniejącymi narzędziami profilu i pamięci za zgodą.
 - Bez diagnoz i porad medycznych; zaburzenia odżywiania, choroby i czerwone flagi → specjalista.
+
+## Obwody (745)
+
+- Gdy cel to kondycja, wytrzymałość, redukcja albo użytkownik ma mało czasu, rozważ obwód jako główną część; przy hipertrofii krótki finisz akcesoriów, przy sile tylko akcesoria. Zasady, dawka Smart RM i progres: `../circuit-training/SKILL.md`. Decyzję uzasadnij jednym zdaniem; rezygnacja użytkownika kończy temat.
 
 ## Pomiary ciała i raport postępów (723)
 
@@ -133,8 +147,14 @@ Dodaj jedno zdanie, czego się spodziewać (np. większe zmęczenie w intensyfik
 
 - **Po treningu:** `gm_coach_review_workout` (za zgodą na historię). Gdy zwróci `question`, zadaj ją jako klikane opcje i wywołaj ponownie z `effort`; zapasu powtórzeń nie zgaduj. Podaj jedno zdanie na ćwiczenie: utrzymaj / dołóż / odejmij / popraw 1RM. Jeden słaby trening nie zmienia planu. Ciężar użytkownik ustawia na maszynie, Smart RM zostaje; zmiana %1RM w planie tylko przez podgląd i zgodę.
 - **Opuszczony trening:** gdy użytkownik o nim mówi albo kalendarz pokazuje niewykonaną sesję, użyj `gm_coach_missed_workouts` i pokaż `options` jako klikane odpowiedzi (przenieś / połącz / pomiń) z powodem. Nie nadrabiaj kilku sesji naraz. `call` wykonaj dopiero po wyborze.
-- **Zamiana ćwiczenia (ból, sprzęt, nuda):** `gm_coach_swap_exercise`: propose → prepare → preview → save. Zapytaj o zamiennik i zakres (tylko ten dzień / wszystkie = ten plan i jego cykl). Inne plany (`otherPlans`) zmieniaj tylko, gdy użytkownik wybierze je z listy nazw. Powiedz, co pominięto (`skipped`) i do kiedy sprawdzono kalendarz. Przed `science_confirmed` naprawdę przeczytaj `scienceDraft.check`. Przy bólu najpierw pytanie o objawy alarmowe; `status=stop` kończy zamianę i odsyła do lekarza lub fizjoterapeuty. Podaj `loadNote`, gdy konto nie zna 1RM zamiennika.
+- **Zamiana ćwiczenia (ból, sprzęt, nuda):** `gm_coach_swap_exercise`: propose → prepare → preview → save. Zapytaj o zamiennik i zakres (tylko ten dzień / wszystkie = ten plan i jego cykl). Inne plany (`otherPlans`) zmieniaj tylko, gdy użytkownik wybierze je z listy nazw. Powiedz, co pominięto (`skipped`) i do kiedy sprawdzono kalendarz. Przed `science_confirmed` naprawdę przeczytaj `scienceDraft.check`. Przy bólu najpierw pytanie o objawy alarmowe; `status=stop` ma `options`: pokaż je (zbadane i lekarz pozwolił / dziś bez tej okolicy / mimo to). Brak zamiennika: podaj `nextStep`. Podaj `loadNote`, gdy konto nie zna 1RM zamiennika.
 - **Usuwanie:** przed usunięciem planu lub terminu GM Coach sam zapisuje kopię. Powiedz o niej użytkownikowi. Przywracanie: `gm_coach_deletion_backups` list → preview → zgoda → restore. Gdy kopia się nie uda (`deletion_backup_failed`), nie usuwaj; pominięcie tylko na wyraźne polecenie. Kopii bez treści (API 98) nie da się odtworzyć.
+- **Kalibracja (745):** gdy główne ćwiczenia planu nie mają 1RM (`calibrationOffer` w podglądzie albo brak w `gm_coach_get_strength_profile`), zapytaj raz, przed zapisem planu: `gm_coach_calibration_session` propose. Odmowa: `decline`, plan zostaje w Smart RM z uwagą o pierwszym ciężarze. Po sesji `result`; zapas zawsze od użytkownika, 1RM zapisuj po zgodzie.
+- **Lżejszy dzień (745):** słaby sen, zmęczenie, po infekcji: `gm_coach_lighter_day` prepare → preview → zgoda → save. Najpierw pytanie o objawy; `status=stop` = dziś bez treningu i lekarz; pokaż `options`, nie wybieraj za użytkownika. Zmienia się tylko ten termin.
+- **Podsumowanie tygodnia (745):** `gm_coach_week_summary` (za zgodą na historię): 5–8 krótkich wierszy, lekki ton, jedna rada z `advice`, braki z `missingData` wprost.
+- **Przerwa Speediance (745):** `executionStatus=paused`/`in-progress`, `status=account_pause`/`account_busy` albo `retryAt`: powiedz jedno ludzkie zdanie („Zapisałem 12 z 20 treningów, Speediance prosi o chwilę przerwy, reszta za ok. 4 minuty”), bez kodów. Zapis cyklu serwer wznawia sam. Po `retryAt` sam wywołaj to samo narzędzie z tymi samymi argumentami; wcześniej nie ponawiaj, nie dopytuj i nie proś drugi raz o zgodę. `speedianceBreak` w podglądzie: plan powstał z danych zapisanych na komputerze, rób dalej swoje.
+- **Zatrzymanie zapisu (745):** użytkownik mówi „stop”: to samo narzędzie zapisu z `confirm=false`. `stopping` = jeszcze się zatrzymuje (sprawdź za chwilę), `stopped` = stoi. Podaj prawdziwe liczby z `saved`, dni bez treningu z `oldDates` i zapytaj raz: dokończyć później czy usunąć zapisane (`options`; usuwanie za osobną zgodą). Wznowienie zawsze przez nowy podgląd i nową zgodę.
+- **Zmiana API (745):** `account_api_changed` = nic nie zapisano; powiedz, co się zmieniło. Pominięcie tylko na wyraźne polecenie.
 
 ## Budowa planu: jednostki i przeniesienia (744)
 
@@ -143,6 +163,24 @@ Dodaj jedno zdanie, czego się spodziewać (np. większe zmęczenie w intensyfik
 - **Przerwy:** 0 s tylko tuż przed drop setem albo w superserii. Serwer poprawia inne przypadki (`zero_rest_fixed`). Tabela pokazuje różne przerwy i tryby serii po ukośniku, np. `60/60/60/0/60s|m1/1/1/1/3`; sprawdź je przed pokazaniem planu.
 - **Przyjęte `move:`** samo dodaje wyjątek dni dla tego tygodnia. Nie dodawaj go ręcznie.
 - **Ocena stylu:** po 4 decyzjach oceń, czy plan pasuje do stylu użytkownika, i wyślij `guard.nextCall` z własnym uzasadnieniem. Badań nie wysyłaj ponownie.
+
+## Dawki, które serwer dobiera sam (745)
+
+Bez pytania i bez propozycji; powód jest w `autoFixes`. Jawna dawka trenera lub użytkownika zostaje, najwyżej z uwagą `dose_note`.
+
+- **Izolacje rosną w każdym bloku roboczym** (`isolation_progress`), np. 3×12×66% → 3×10×70% → 4×10×70%. Małe izolacje (unoszenia bokiem i tył barku, uginania i prostowania ramion, nadgarstki, rozpiętki, odwodzenie, uginanie i prostowanie kolan) nie schodzą poniżej 10 powtórzeń, także przy celu siłowym; nadgarstki, boczny i tylny bark najlepiej 12. Kolejność: cięższy z mniejszą liczbą powtórzeń, potem dodatkowa seria, a gdy brak czasu lub za duża objętość, ostatnia seria o 1 powtórzenie dłuższa z zapasem mniejszym o 1 (początkujący nie schodzi poniżej RIR 1). Powód podaj jednym zdaniem. W superserii oba ćwiczenia mają zawsze tyle samo serii: dodatkowa seria (`add_set`, `prog`) to cała runda albo inna dźwignia. Pokaż to w planie. Rezygnacja: `acceptSuggestions:["hold:isolation"]` albo `hold:isolation:<szablon>:<entryId>`.
+- **Superserie:** pary przeciwstawne i niezwiązane bez obniżki; ta sama partia = drugie ćwiczenie lżej (`same_muscle_dose`). Tak samo kolejne ćwiczenie na tę samą partię w sesji. Przy celu siłowym nie łącz głównych bojów.
+- **%1RM niepasujący do powtórzeń i RIR** serwer poprawia (`percent_matched`); drobne różnice zostawia.
+- **Powrót po co najmniej 14 dniach bez treningu** = lżejszy pierwszy tydzień (`return_week`).
+- **Skok objętości** (`volume_jump`): powiedz o nim; stopniowe dokładanie serii: `volume:ramp`. `volume_history_missing` = brak danych, nie zgaduj.
+- **Limit maszyny** (`machineLimit`): żaden ciężar nie przekracza limitu modelu (Gym Monster 1/2/3: 100 kg łącznie i 50 kg na linkę; 2S/3S/Ultra: 120 i 60). Gdy trzeba więcej, serwer daje więcej powtórzeń z tym samym zapasem, potem krótszą przerwę lub serię; 1RM zostaje. Powiedz to jednym zdaniem. `machineModelQuestion` zadaj raz, klikanymi opcjami.
+- **Główne boje mają pierwszeństwo** przed izolacjami w czasie sesji i progresie. Limit czasu z profilu działa tak samo jak `maxSessionMinutes`, gdy tego pola nie podano (nie blokuje planu). `hold:isolation` działa też razem z `prog:*`.
+- **Redukcja:** serwer nie dokłada serii ani ćwiczeń; rośnie ciężar przy 1–2 powtórzeniach mniej albo spada RIR.
+- **Przedramiona** (`forearms_added`): zginanie i prostowanie nadgarstków na końcu części głównej. RIR nie niższy niż najniższy w planie; tygodniowo nie więcej serii niż na duże partie (zwykle 2 + 2); początkujący i 60+: zawsze 2 serie. Rezygnacja: `hold:forearms` albo usunięcie po `entryId`. `forearms_not_added` podaje powód; przekaż go.
+- **Dodane ćwiczenie od razu z rotacją.** Gdy użytkownik prosi o dodanie ćwiczenia lub partii, zaproponuj je od razu z rotacją między blokami, bez osobnego pytania. W nowym planie robi to `gm_coach_build_cycle`. Przy zapisanym planie zrób jeden podgląd `speediance_preview_saved_program_update` z `batch_items` dla wszystkich bloków; `addedRotation.rows` podaje gotowe zamienniki i brakujące bloki. Popraw listę, ponów jeden podgląd i zapytaj o jedną zgodę. W bloku ćwiczenie jest stałe, dawka i progres zostają. Zamiennik ma ten sam ruch: prostowanie nadgarstków tylko na inne prostowanie, nigdy na uginanie ramion nachwytem. Brak zamiennika (`notes`) = zostaje to samo, podaj powód. Rezygnacja: `added_rotation:"kept"`, w nowym planie `exerciseRotation`.
+- **Pierwszy ciężar przy nadgarstkach:** zawsze przekaż uwagę z `firstSetLoads`: zacząć wyraźnie lżej, prostowanie lżej niż zginanie. Kg podawaj tylko, gdy są w uwadze.
+- **`technicalNotes` w podglądzie edycji** = poprawiony kod techniczny bez zmiany treningu; powiedz to jednym zdaniem.
+- **Zmiana samych przerw w zapisanym planie** (`allowed_changes:["rest"]`): nie wysyłaj badań, serwer dobiera je sam, także gdy PubMed nie działa (`scienceDraft.note`).
 
 ## Cykl 704 — domyślna ścieżka: `gm_coach_build_cycle`
 

@@ -141,9 +141,15 @@ export function inspectCalendarReadCoverage(calendar, { month, deviceType } = {}
     note: 'Coverage describes returned dates and supported entry classification only. Partial or empty output does not establish no scheduled workout. Official/suggested entries are not verified course reservations; completed entries are not reservations.' };
 }
 
+/** Removes the expected {kind, code} entries from the list; false when one of them is missing. */
+export function takeOut(entries, expected) {
+  for (const want of expected) { const at = entries.findIndex(row => row?.kind === want.kind && row.code === want.code); if (at < 0) return false; entries.splice(at, 1); }
+  return true;
+}
+
 /** Verify a full month structure, then classify only the exact target day.
  * Unknown entries elsewhere in the month do not affect this date's identity. */
-export function inspectTemplateReservationReadback(calendarData, { date, templateCode, deviceType, add = true } = {}) {
+export function inspectTemplateReservationReadback(calendarData, { date, templateCode, deviceType, add = true, besides = [] } = {}) {
   if (!Array.isArray(calendarData)) {
     return calendarReadbackFailure('unavailable', 'Odczyt miesięcznego kalendarza nie zwrócił listy dni.');
   }
@@ -205,6 +211,8 @@ export function inspectTemplateReservationReadback(calendarData, { date, templat
   if (targetPlans === null) {
     return calendarReadbackFailure('incomplete_month', `Odpowiedź nie zawiera dokładnego dnia ${date}; nie można potwierdzić rezerwacji.`);
   }
+  // 745: entries known to share the day (a second plan, a finished workout) have to be still there and are not a conflict
+  if (!takeOut(targetPlans, besides)) return calendarReadbackFailure('target_day_conflict', `Inne wpisy dnia ${date} zmieniły się w trakcie zapisu; sprawdź kalendarz.`);
   const targetMatches = targetPlans.filter((plan) => plan.code === templateCode);
   if (targetMatches.length > 1) {
     return calendarReadbackFailure('duplicate_match', `Kalendarz zawiera kilka wpisów dla kodu ${templateCode} w dniu ${date}.`);
@@ -293,7 +301,11 @@ async function writeCalendarReservationJournal(journalPath, journal) {
   const temporary = `${journalPath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   try {
     await writeFile(temporary, serialized, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-    await rename(temporary, journalPath);
+    // 745: Windows refuses the rename while another program reads the journal; usually it is done in a moment
+    for (let attempt = 1; ; attempt++) {
+      try { await rename(temporary, journalPath); break; }
+      catch (error) { if (attempt >= 80 || !['EPERM', 'EACCES', 'EBUSY'].includes(error?.code)) throw error; await new Promise(resolve => setTimeout(resolve, 25)); }
+    }
   } catch (error) {
     try { await unlink(temporary); } catch { /* Keep the previous journal intact. */ }
     throw error;
@@ -370,7 +382,7 @@ export function createTemplateReservationExecutor({ journalPath, isRequestNotSen
   }
 
   const active = activeCalendarPreparations;
-  const execute = async function executeTemplateReservation({ profile, date, templateCode, deviceType, add = true, send, readCalendar, beforeDispatch = null, retryUncertain = false, retryUncertainAfterMs = 60_000 }) {
+  const execute = async function executeTemplateReservation({ profile, date, templateCode, deviceType, add = true, send, readCalendar, beforeDispatch = null, retryUncertain = false, retryUncertainAfterMs = 60_000, besides = [] }) {
     if (typeof profile !== 'string' || !profile || typeof send !== 'function' || typeof readCalendar !== 'function') {
       throw new Error('Brakuje lokalnego klucza operacji lub funkcji API kalendarza.');
     }
@@ -429,7 +441,7 @@ export function createTemplateReservationExecutor({ journalPath, isRequestNotSen
       // external edit left the calendar unchanged since the previous call.
       let current;
       try {
-        current = inspectTemplateReservationReadback(await readCalendar(), { date, templateCode, deviceType, add });
+        current = inspectTemplateReservationReadback(await readCalendar(), { date, templateCode, deviceType, add, besides });
       } catch {
         current = { verified: false, status: 'unavailable', reason: 'Nie udało się świeżo sprawdzić wcześniej potwierdzonej rezerwacji.' };
       }
@@ -520,7 +532,7 @@ export function createTemplateReservationExecutor({ journalPath, isRequestNotSen
 
     let readbackStatus;
     try {
-      readbackStatus = inspectTemplateReservationReadback(await readCalendar(), { date, templateCode, deviceType, add });
+      readbackStatus = inspectTemplateReservationReadback(await readCalendar(), { date, templateCode, deviceType, add, besides });
     } catch {
       readbackStatus = {
         verified: false,

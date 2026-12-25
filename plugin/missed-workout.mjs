@@ -11,6 +11,16 @@ const weekdayOf = date => WEEKDAYS[new Date(date + 'T00:00:00Z').getUTCDay()];
 /** Same muscle group again after at least one full day of rest between the two workouts. */
 export const RECOVERY_DAYS = 2;
 
+/**
+ * The one reservation a one-day copy replaces. → { others } (other entries of that day, which stay) or { problem }.
+ * A second plan or a finished workout of the same day is fine; the same plan twice or an unknown entry cannot be verified afterwards.
+ */
+export function reservationToReplace(days, { date, code }) {
+  const rows = calendarRows(days).filter(row => row.date === date), own = rows.filter(row => row.code === code && row.kind === 'custom-reservation'), others = rows.filter(row => !own.includes(row));
+  if (own.length !== 1) return { problem: own.length ? 'Ten sam plan jest w kalendarzu w dniu ' + date + ' ' + own.length + ' razy. Usuń zbędny termin.' : 'W dniu ' + date + ' nie ma już terminu tego planu.' };
+  if (others.some(row => row.kind === 'unknown')) return { problem: 'W dniu ' + date + ' jest wpis, którego GM Coach nie rozpoznaje, więc nie da się bezpiecznie podmienić terminu.' };
+  return { others: others.map(({ kind, code: other }) => ({ kind, code: other })) };
+}
 /** Calendar days → flat list of entries; an entry that cannot be classified still makes its day busy. */
 export function calendarRows(days) {
   return (Array.isArray(days) ? days : []).flatMap(day => (day?.trainingPlanList ?? []).map(plan => { const entry = classifyCalendarTemplateEntry(plan); return { date: day.date, code: entry?.code ?? null, kind: entry?.kind ?? 'unknown', name: [plan?.title, plan?.name, plan?.templateName].find(value => typeof value === 'string' && value.trim())?.trim() ?? null }; })).filter(row => typeof row.date === 'string').sort((a, b) => a.date.localeCompare(b.date));

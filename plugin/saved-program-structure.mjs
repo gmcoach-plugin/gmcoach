@@ -1,6 +1,7 @@
 // 698 (błąd 3 z 1.0.697): jawna struktura zapisanego planu/cyklu z odczytu szablonów, aby kontynuacja
 // nie musiała odtwarzać bloków, deloadu, progresji i technik. Czysta funkcja tylko do odczytu: nie jest
 // oceną naukową, nie autoryzuje zapisu i nie zgaduje wartości, których Speediance nie przechowuje (np. RIR).
+import { savedCircuits } from './circuit-training.mjs';
 const DELOAD_RE = /\b(?:deload|odci[aą][zż]\w*|regeneracj\w*|recovery)\b/iu;
 const WEEK_RE = /(?:^|[\s_-])(?:W|WK|Week|Tydz(?:ie[nń])?\.?|T)\s*0?(\d{1,2})(?=$|[\s_-])/iu;
 const BLOCK_RE = /(?:^|[\s_-])(?:B|Blok|Block)\s*0?(\d{1,2})(?=$|[\s_-])/iu;
@@ -110,7 +111,9 @@ export function analyzeSavedProgramStructure(programs) {
   const working = weekRows.filter(w => !w.deload);
   const lastWorking = working.at(-1) ?? null;
   const deloadWeeks = weekRows.filter(w => w.deload).map(w => w.week);
-  const techniquesUsed = [...new Set(progression.flatMap(p => p.techniques.map(t => t.technique)))];
+  // 745: 3-6 exercises, one set each, repeated in the same order = a circuit (a single round cannot be told from ordinary sets)
+  const circuits = rows.flatMap(({ program, parsed }) => savedCircuits(program?.exercises).map(circuit => ({ code: program.code, name: program.name, week: parsed.week, ...circuit })));
+  const techniquesUsed = [...new Set([...progression.flatMap(p => p.techniques.map(t => t.technique)), ...(circuits.length ? ['circuit'] : [])])];
   return {
     version: 1,
     programCount: rows.length,
@@ -118,6 +121,7 @@ export function analyzeSavedProgramStructure(programs) {
     unparsedPrograms: rows.filter(r => r.parsed.week === null).map(r => ({ code: r.program?.code ?? null, name: r.program?.name ?? null })),
     weeks: weekRows,
     blocks,
+    ...(circuits.length ? { circuits } : {}),
     deload: { weeks: deloadWeeks, present: deloadWeeks.length > 0, afterLastWorkingWeek: lastWorking ? deloadWeeks.some(w => w > lastWorking.week) : null },
     progression,
     techniquesUsed,

@@ -12,7 +12,8 @@ export const USER_OVERRIDE_TOOLS = new Set([
   'speediance_preview_saved_program_schedule', 'speediance_schedule_saved_program',
   'gm_coach_preflight_selected_accessories', 'gm_coach_audit_training_interview',
   'gm_coach_prepare_science_scope', 'gm_coach_derive_evidence_bindings', 'gm_coach_calculate_sketch_time', 'gm_coach_calculate_compact_sketch_time',
-  'gm_coach_build_cycle', 'gm_coach_reconcile_pending_program_write', 'speediance_delete_saved_program', 'gm_coach_swap_exercise'
+  'gm_coach_build_cycle', 'gm_coach_reconcile_pending_program_write', 'speediance_delete_saved_program', 'gm_coach_swap_exercise',
+  'gm_coach_deletion_backups', 'gm_coach_lighter_day', 'gm_coach_calibration_session'
 ]);
 
 export const OVERRIDABLE_GUARDS = {
@@ -32,7 +33,12 @@ export const OVERRIDABLE_GUARDS = {
   cycle_progression_missing: 'cykl ≥3 tygodni bez progresji dawki roboczej poza deloadem',
   coaching_quality: 'rażące ostrzeżenie jakości planu (np. deload bez redukcji serii)',
   pending_write_unknown: 'niepewny wynik wcześniejszego zapisu (wymaga confirmPendingWriteDidNotHappen)',
-  deletion_backup_failed: 'nieudana kopia przed usunięciem planu lub terminu (usunięcie bez kopii jest nieodwracalne)'
+  deletion_backup_failed: 'nieudana kopia przed usunięciem planu lub terminu (usunięcie bez kopii jest nieodwracalne)',
+  warning_symptom: 'objaw alarmowy w opisie zdrowia (bez oceny lekarza trening może być niebezpieczny)',
+  movement_restriction: 'ruch zakazany przez lekarza lub użytkownika (może pogorszyć uraz)',
+  movement_pain: 'ćwiczenie, które może drażnić bolące miejsce',
+  machine_limit: 'limit ciężaru maszyny według modelu (machineLimits użytkownika powyżej danych producenta)',
+  account_api_changed: 'zmieniony format danych Speediance (zapis może się nie udać albo zapisać inny ciężar)'
 };
 
 export const NON_OVERRIDABLE_GUARDS = {

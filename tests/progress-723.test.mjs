@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { analyzeExerciseProgress, analyzeTrainingPatterns, bodyMeasurementTrend, buildProgressReport, emptyBodyMeasurementRecord, epleyE1rm, mergeBodyMeasurements, normalizeBodyMeasurement } from '../plugin/body-progress.mjs';
+import { analyzeExerciseProgress, analyzeTrainingPatterns, bodyMeasurementTrend, buildProgressReport, emptyBodyMeasurementRecord, epleyE1rm, markLighterSessions, mergeBodyMeasurements, normalizeBodyMeasurement } from '../plugin/body-progress.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
 const TODAY = '2026-12-18';
@@ -219,4 +219,11 @@ test('723 tools are documented, packaged and referenced by the coach skill', asy
   assert.match(skill, /humor/);
   const lines = files.split('\n').map(line => line.trim());
   for (const file of ['body-progress.mjs', 'tests/progress-723.test.mjs']) assert.ok(lines.includes(file), file);
+});
+
+test('745 progress: a deload is shown but is no drop, no stagnation and no reference', () => {
+  const at = (date, id, kg) => ({ date, sessionId: id, sessionType: 'program', sets: Array.from({ length: 3 }, () => set(8, kg)) });
+  const raw = [at('2026-11-01', 1, 50), at('2026-11-20', 2, 55), at('2026-12-01', 3, 60), at('2026-12-10', 4, 45)], run = titles => analyzeExerciseProgress({ groupId: 1, name: 'E', matches: markLighterSessions(raw, titles) });
+  assert.equal(run([]).trend.last.date, '2026-12-10'); const out = run([{ training_id: '4', kind: 'program', title: 'HIP K3F7 · Góra A · Deload' }, { training_id: 3, kind: 'free', title: 'Deload' }]);
+  assert.equal(out.trend.last.date, '2026-12-01'); assert.equal(out.sessionCount, 4); assert.equal(out.lighterSessions.count, 1); assert.equal(out.sessions.at(-1).lighter, true);
 });

@@ -7,6 +7,7 @@ test('maps only a clearly stated training adaptation to the matching reference c
   assert.equal(inferSmartRmPresetName('hipertrofia'), 'Gain Muscle');
   assert.equal(inferSmartRmPresetName('Siła'), 'Strength');
   assert.equal(inferSmartRmPresetName('wytrzymałość'), 'Stamina');
+  assert.equal(inferSmartRmPresetName('Wytrzymałość siłowa'), 'Stamina');
   assert.equal(inferSmartRmPresetName('cardio'), 'Stamina');
 });
 
@@ -19,16 +20,19 @@ test('Polish accented growth wording selects muscle only for an affirmative unam
   assert.equal(inferSmartRmPresetName('budować mięśnie i siłę'), null);
 });
 
-test('does not equate body-composition outcomes with a machine training preset', () => {
+test('745: reduction and recomposition use the moderate muscle preset; nonspecific gain still needs a priority', () => {
   for (const goal of [
     'Redukcja',
     'redukcja tkanki tłuszczowej',
     'weight loss',
     'fat loss',
     'rekompozycja',
-    'rekompozycja i utrzymanie mięśni',
-    'przytyć'
+    'rekompozycja i utrzymanie mięśni'
   ]) {
+    assert.equal(inferSmartRmPresetName(goal), 'Gain Muscle', goal);
+    assert.equal(resolveGoalBoundSmartRmPresetName(goal, undefined), 'Gain Muscle');
+  }
+  for (const goal of ['przytyć', 'nie chcę redukcji', 'redukcja bólu']) {
     assert.equal(inferSmartRmPresetName(goal), null, goal);
     assert.throws(() => resolveGoalBoundSmartRmPresetName(goal, undefined), /dopytaj.*priorytet/i);
     assert.throws(() => resolveGoalBoundSmartRmPresetName(goal, 'Gain Muscle'), /dopytaj.*priorytet/i);

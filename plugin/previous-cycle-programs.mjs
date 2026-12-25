@@ -5,6 +5,7 @@
 // for every deload program its working twin from the saved list (same name without the deload word and week number,
 // the latest earlier week) is read too.
 import { parseTemplateName, splitCopyDate } from './cycle-template-names.mjs';
+import { classifyCalendarTemplateEntry } from './program-calendar.mjs';
 export const DELOAD_NAME = /deload|odci[aą][zż]|roztrenow|regenerac/i;
 const CODE = /^[A-Za-z0-9._-]{1,128}$/;
 const weekOf = name => { const hit = /(?:^|[^A-Za-z])(?:W|T|week|tydz(?:ień)?\.?)\s*(\d{1,2})(?![0-9])/i.exec(String(name ?? '')); return hit ? Number(hit[1]) : null; };
@@ -49,7 +50,7 @@ export function previousCycleByName(savedPrograms, { excludeTags = new Set() } =
   return [...bySession.values()];
 }
 
-export async function loadPreviousCyclePrograms({ startDate, profile, dispatch, excludeCodes = new Set(), excludeTags = new Set() }) {
+export async function loadPreviousCyclePrograms({ startDate, profile, dispatch, excludeCodes = new Set(), excludeTags = new Set(), today = new Date().toISOString().slice(0, 10) }) {
   // 725: excludeCodes = templates of the cycle being written now (in-progress journals); they are never the "previous plan".
   // 726: excludeTags = cycle tag(s) of the cycle being built (template names of the naming scheme), also without a journal.
   const excluded = excludeCodes instanceof Set ? excludeCodes : new Set(Array.isArray(excludeCodes) ? excludeCodes : []);
@@ -59,7 +60,8 @@ export async function loadPreviousCyclePrograms({ startDate, profile, dispatch, 
   const start = typeof startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(startDate) ? startDate : new Date().toISOString().slice(0, 10);
   const startUtc = new Date(start + 'T00:00:00Z');
   const months = [...new Set([0, 1, 2].map(back => new Date(Date.UTC(startUtc.getUTCFullYear(), startUtc.getUTCMonth() - back, 1)).toISOString().slice(0, 7)))];
-  const entries = [];
+  // 745: what was really trained before the start; a month counts as read only when its whole structure came back
+  const entries = [], history = { monthsRead: [], completed: [], missed: [], lastCompleted: null, lastPlanned: null };
   const walk = (value, date, depth = 0) => {
     if (depth > 8 || !value || typeof value !== 'object') return;
     if (Array.isArray(value)) { for (const item of value) walk(item, date, depth + 1); return; }
@@ -69,7 +71,20 @@ export async function loadPreviousCyclePrograms({ startDate, profile, dispatch, 
       else walk(inner, day, depth + 1);
     }
   };
-  for (const month of months) { try { walk((await dispatch('speediance_get_training_calendar', { profile, month }))?.calendar, null); } catch { /* month unavailable */ } }
+  for (const month of months) { try {
+    const read = await dispatch('speediance_get_training_calendar', { profile, month });
+    walk(read?.calendar, null);
+    if (read?.calendarCoverage?.structuralMonthComplete === true) history.monthsRead.push(month);
+    for (const day of Array.isArray(read?.calendar) ? read.calendar : []) for (const plan of Array.isArray(day?.trainingPlanList) ? day.trainingPlanList : []) {
+      if (typeof day.date !== 'string' || day.date >= start) continue;
+      const entry = classifyCalendarTemplateEntry(plan), title = String(plan?.title ?? plan?.name ?? '');
+      if (entry?.kind === 'completed' || plan?.isFinish === 1) { history.lastCompleted = history.lastCompleted > day.date ? history.lastCompleted : day.date; if (entry?.code) history.completed.push({ date: day.date, code: entry.code, deload: DELOAD_NAME.test(title) }); }
+      else if (day.date < today && entry?.kind === 'custom-reservation' && entry.code) history.missed.push({ date: day.date, code: entry.code, deload: DELOAD_NAME.test(title) });
+      else if (day.date >= today && entry?.kind === 'custom-reservation') history.lastPlanned = history.lastPlanned > day.date ? history.lastPlanned : day.date;
+    }
+  } catch { /* month unavailable */ } }
+  history.completed = history.completed.sort((a, b) => a.date.localeCompare(b.date)).slice(-40);
+  history.missed = history.missed.sort((a, b) => a.date.localeCompare(b.date)).slice(-40);
   // Newest first, only before the start date; the cap keeps the latest codes (1.0.709 kept the oldest).
   const before = entries.filter(row => !row.date || row.date < start).sort((a, b) => b.date.localeCompare(a.date));
   let calendarCodes = [...new Set(before.filter(row => !tagExcluded(row.title)).map(row => row.code))].filter(code => !excluded.has(code));
@@ -126,5 +141,5 @@ export async function loadPreviousCyclePrograms({ startDate, profile, dispatch, 
   };
   for (let i = 0; i < list.length; i += 4) { try { await readCodes(list.slice(i, i + 4)); } catch { for (const code of list.slice(i, i + 4)) { try { await readCodes([code]); } catch { /* not a saved custom template */ } } } }
   const programs = list.filter(code => read.has(code)).map((code, rank) => ({ ...read.get(code), rank, ...(twinCodes.includes(code) ? { twinOfDeload: true } : {}) }));
-  return { programs, codes: list, twins: twinCodes, source, ...(excluded.size ? { excludedCurrentCycleCodes: [...excluded].sort() } : {}) };
+  return { programs, codes: list, twins: twinCodes, source, history, ...(excluded.size ? { excludedCurrentCycleCodes: [...excluded].sort() } : {}) };
 }

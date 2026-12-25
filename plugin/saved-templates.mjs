@@ -4,6 +4,7 @@ import { formatWireDecimal } from './static-load-wire-units.mjs';
 import { resolvePercent1RMSet } from './percent-1rm.mjs';
 import { buildExerciseLoadPayload, validateReferenceClientRmLevel, getReferenceClientRmPresetRules, mapReferenceClientResistanceModesToWire, MAX_PRESET_REPS } from './program-payload.mjs';
 import { validateStaticLoad } from './static-load-limits.mjs';
+import { CARDIO_TYPE, TIMED_TYPES, confirmedType, noteUnitTrace } from './catalog-types.mjs';
 import { encodeStaticLoad, staticLoadBeforeWireRounding, decodeStaticLoad, STATIC_LOAD_PROTOCOLS } from './static-load-protocol.mjs';
 import { resolveSetUnit } from './unit-interpretation.mjs';
 import { expandObservedRmPresetAction, getReferenceClientRmPresetById, getReferenceClientRmPresetByName, getTemplatePresetId, hasValidReferenceClientRmPresetNameAliases, isObservedRmPresetAction, normalizedPresetName } from './preset-mapping.mjs';
@@ -92,7 +93,7 @@ export function resolveSavedTemplateSetUnit(action, setIndex, setCount, exercise
     });
   };
 
-  const completion = decodeSavedTemplateCompletionMethod(completionField, exerciseMetadata);
+  const completion = decodeSavedTemplateCompletionMethod(completionField, exerciseMetadata, action);
   const hasCompletionField = completionField.present;
   if (hasCompletionField) addFieldEvidence('completionMethod', 'api-code:saved-template.completionMethod', completion);
   if (selectionField.present) addFieldEvidence('selectCompletionMethod', 'saved-template.selectCompletionMethod-metadata', selectionField, 'non-unit-selection-metadata');
@@ -199,7 +200,7 @@ function templateCsvAt(action, field, index) {
   return values[index] ?? null;
 }
 
-function decodeSavedTemplateCompletionMethod(field, exerciseMetadata) {
+function decodeSavedTemplateCompletionMethod(field, exerciseMetadata, action) {
   if (!field.present || field.issue) return { ...field };
   const code = typeof field.value === 'number'
     ? field.value
@@ -207,7 +208,9 @@ function decodeSavedTemplateCompletionMethod(field, exerciseMetadata) {
   // Pinned labatt API-NOTES section 7 observes timed Vita POST -> GET code 5.
   // Catalog provenance is mandatory; raw level or an exercise title is insufficient.
   const confirmedVita = exerciseMetadata?.dataStatTypeStatus === 'available' && exerciseMetadata.dataStatType === 6;
-  const unit = code === 0 || code === 2 || (code === 5 && confirmedVita) ? 'seconds' : code === 1 ? 'reps' : null;
+  // 745: a timed cardio set (ski, row) sent with 2 comes back with 3; only next to a catalog type 3.
+  const confirmedCardio = code === 3 && confirmedType(action, exerciseMetadata) === CARDIO_TYPE;
+  const unit = code === 0 || code === 2 || (code === 5 && confirmedVita) || confirmedCardio ? 'seconds' : code === 1 ? 'reps' : null;
   return { ...field, ...(unit ? { unit } : { issue: 'unsupported-saved-template-completionMethod' }) };
 }
 
@@ -1499,7 +1502,7 @@ function verifySavedTemplateReadback({
             : actionField === 'sportMode'
               ? { integer: true, minimum: 1, maximum: 3 }
               : actionField === 'completionMethod'
-                ? { integer: true, minimum: 0, maximum: 5 }
+                ? { integer: true, minimum: 0, maximum: 99 }
                 : actionField === 'countType'
                 ? { integer: true, minimum: 1, maximum: 2 }
                 : actionField === 'setsAndReps'
@@ -1712,12 +1715,23 @@ export function acceptEquivalentReadbackDifferences(result, expectedPayload, rea
     const gotLoads = cells(got.weights);
     return gotLoads.every(cell => cell !== '' && Number.isFinite(Number(cell)) && Number(cell) >= 0 && Number(cell) <= 5) && cells(got.countType).every(cell => cell === '2');
   };
+  // 745: a code this version does not know must not stop a plan whose dose came back unchanged: the sent plan and the catalog both say
+  // seconds, the values, the number of sets and countType agree, and the code is not the one of repetitions.
+  const timedByCatalog = index => {
+    const sent = expected[index] ?? {}, got = actual[index] ?? {}, codes = cells(got.completionMethod), type = confirmedType(got);
+    if (!TIMED_TYPES.has(type) || Number(sent.groupId) !== Number(got.groupId) || Number(sent.actionLibraryId) !== Number(got.actionLibraryId)) return false;
+    if (!cells(sent.completionMethod).every(cell => cell === '2') || codes.some(cell => !/^\d+$/.test(cell) || cell === '1')) return false;
+    if (cells(sent.setsAndReps).join() !== cells(got.setsAndReps).join() || (!absent(got.countType) && !cells(got.countType).every(cell => cell === '2'))) return false;
+    if (codes.some(cell => cell !== '0' && cell !== '2')) noteUnitTrace({ groupId: got.groupId, type, sent: '2', returned: [...new Set(codes)].join('/') });
+    return true;
+  };
   const unitRow = /^readback\.actionLibraryList\[(\d+)\]\.setsAndReps\[(\d+)\] unit$/;
   const keep = row => {
     const unitAt = unitRow.exec(row.path ?? '');
     if (unitAt) {
       const index = Number(unitAt[1]);
       if (timedNoLoadRow(index) && row.expected === 'seconds' && row.actual === 'reps') { accepted.push(row.path + ' (seria czasowa bez obciążenia: GET koduje completionMethod inaczej, countType=2 i ta sama dawka)'); return false; }
+      if (timedByCatalog(index) && row.expected === undefined && row.actual === undefined) { accepted.push(row.path + ' (sekundy według katalogu i planu; kod ' + cells(actual[index]?.completionMethod)[0] + ')'); return false; }
       return true;
     }
     if (row.path === 'readback.totalCapacity' && anyRm) { accepted.push('totalCapacity (Smart RM: pojemność wyliczana przez maszynę)'); return false; }
@@ -1760,6 +1774,8 @@ export function acceptEquivalentReadbackDifferences(result, expectedPayload, rea
       accepted.push(row.path + ' (Smart RM: ciężar wyliczony przez Speediance dla ' + cells(got.percent1rmStr)[0] + '%1RM)'); return false;
     }
     if (at.field === 'countType' && (sameCells(sent.completionMethod, got.completionMethod) || timedEquivalent(at.index))) { accepted.push(row.path + ' (metadane jednostki; jednostkę rozstrzyga completionMethod)'); return false; }
+    if (at.field === 'completionMethod' && timedByCatalog(at.index)) { accepted.push(row.path + ' (seria czasowa według katalogu i planu)'); return false; }
+    if (at.field === 'countType' && timedByCatalog(at.index) && absent(got.countType)) { accepted.push(row.path + ' (pominięte w GET)'); return false; }
     if (at.field === 'completionMethod' && timedEquivalent(at.index)) { accepted.push(row.path + ' (0 = seria czasowa przy zgodnym countType)'); return false; }
     return true;
   };

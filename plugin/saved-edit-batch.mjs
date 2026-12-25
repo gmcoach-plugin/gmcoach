@@ -25,7 +25,7 @@ export function expandBatchItems(name, args) {
   return all;
 }
 
-const compactPreview = (r) => ({ editPreviewId: r?.editPreviewId, programCode: r?.programCode, baseDigest: r?.baseDigest, writeReady: r?.writeReady, changedCategories: r?.editDiff?.categories, changed: r?.editDiff?.changed, sessionTable: r?.sessionTable });
+const compactPreview = (r) => ({ editPreviewId: r?.editPreviewId, programCode: r?.programCode, baseDigest: r?.baseDigest, writeReady: r?.writeReady, changedCategories: r?.editDiff?.categories, changed: r?.editDiff?.changed, ...(r?.technicalNotes?.length ? { technicalNotes: r.technicalNotes } : {}), sessionTable: r?.sessionTable });
 const compactUpdate = (r) => ({ updated: r?.updated, verification: r?.verification ?? r?.readbackVerification?.status ?? (r?.updated ? 'verified' : undefined), programCode: r?.programCode, programName: r?.programName, mismatches: r?.readbackVerification?.mismatches, coachNotesUpdated: r?.coachNotesUpdated });
 
 // Ocena preferencji podana raz (pole + decyzja) obowiązuje dla każdej pozycji: brakujący scopeDigest danego szablonu

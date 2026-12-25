@@ -71,7 +71,8 @@ export function createCycleDraftRefStore({ ttlMs = CYCLE_DRAFT_REF_TTL_MS, maxEn
     merge(patch, bindingFor) {
       const entry = this.peek(patch.cycleDraftRef);
       const merged = mergeCycleDraftPatch(entry.args, patch);
-      return Promise.resolve(bindingFor(merged.profile)).then(binding => {
+      // 745: the draft must belong to the profile of this call (omitted = the only account), not to the one it stores
+      return Promise.resolve(bindingFor(patch.profile)).then(binding => {
         if ((entry.binding.profile ?? null) !== (binding?.profile ?? null) || (entry.binding.fingerprint ?? null) !== (binding?.fingerprint ?? null)) throw refError('other_profile_or_account', 'cycleDraftRef należy do innego profilu lub konta. Wyślij pełny plan dla bieżącego profilu.');
         return merged;
       });

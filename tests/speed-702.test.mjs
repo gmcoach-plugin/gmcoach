@@ -62,7 +62,7 @@ test('702/1: serwer rozwija szablony przed pełną walidacją i nie omija jej', 
 
 test('702/2: preferenceReviews na poziomie cyklu jest aliasem cyclePreferenceReviews', () => {
   const start = server.indexOf("case 'speediance_preview_training_cycle': {");
-  assert.match(server.slice(start, start + 1200), /cyclePreferenceReviews: \[\.\.\.\(restArgs\.cyclePreferenceReviews/);
+  assert.match(server.slice(start, start + 1700), /cyclePreferenceReviews: \[\.\.\.\(restArgs\.cyclePreferenceReviews/);
 });
 
 test('702/3: exercise_selection bez actionLibraryId uzupełniany tylko jednoznacznie', async () => {
@@ -104,7 +104,7 @@ test('702/B: decyzje celujące w blok "*.blockId" rozwijają się na sesje bloku
 
 test('702/B: mismatch w cyklu zwraca expectedDecisionsAllSessions bez auto-akceptacji', () => {
   const start = server.indexOf("case 'speediance_preview_training_cycle': {");
-  const body = server.slice(start, start + 4000);
+  const body = server.slice(start, start + 4500);
   assert.match(body, /expectedDecisionsAllSessions: collectCycleExpectedDecisions\(input\)/);
   const fn = server.slice(server.indexOf('function collectCycleExpectedDecisions('), server.indexOf('function publicTrainingCycle('));
   assert.match(fn, /deriveExpectedEvidenceBindings/);

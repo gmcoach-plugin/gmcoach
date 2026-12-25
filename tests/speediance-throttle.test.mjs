@@ -29,7 +29,7 @@ test('read cache: TTL, disk persistence across instances and write invalidation'
     assert.equal(a.cacheGet('s','/app/userinfo/info'),null);
     const b=createSpeedianceThrottle({now:c.now,cacheDir:dir});assert.deepEqual(b.cacheGet('s','/app/accessories/list').data,[{id:1}]);assert.equal(b.cacheGet('s2','/app/accessories/list'),null);
     a.invalidate('s');assert.equal(a.cacheGet('s','/app/v5/trainingCalendar/monthNew?date=2026-11'),null);
-    c.advance(31*60_000);assert.equal(b.cacheGet('s','/app/accessories/list'),null);
+    c.advance(6*3600_000+60_000);assert.equal(b.cacheGet('s','/app/accessories/list'),null);
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
 test('research batches survive a restart from disk until expiry',()=>{
@@ -44,6 +44,6 @@ test('research batches survive a restart from disk until expiry',()=>{
 test('server wires throttle, cache and durable research batches',()=>{
   const src=fs.readFileSync(new URL('../plugin/mcp_server.mjs',import.meta.url),'utf8');
   assert.match(src,/persistFile: path\.join\(PLUGIN_DATA, 'research-batches\.json'\), batchTtlMs: 24 \* 60 \* 60 \* 1000/);
-  assert.match(src,/if \(throttle\) await throttle\.acquire\(profile\);/);assert.match(src,/throttle\.isRejectedBeforeExecution\(envelope\)/);assert.match(src,/throttle\.cacheGet\(cacheScope, apiPath\)/);
+  assert.match(src,/if \(throttle\) ticket = await throttle\.acquire\(profile, /);assert.match(src,/throttle\.isRejectedBeforeExecution\(envelope\)/);assert.match(src,/throttle\.cacheGet\(cacheScope, apiPath\)/);
 });
 

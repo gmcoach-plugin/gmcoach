@@ -178,8 +178,9 @@ export function compareWeeklyPrescriptions(beforeRows, afterRows, charge) {
           change.machinePreset = { from: previous.machinePreset, to: next.machinePreset, physicalLoad: 'unknown' };
           change.machineRmLevel = { from: x.rmLevel, to: y.rmLevel, physicalLoadDirection: 'unknown' };
           // 716: a resolved %1RM of the SAME exercise, preset and mode has a known physical direction (higher %1RM = heavier).
-          // It is the load lever only with fewer reps, realistic at the new %1RM; another preset/mode stays unknown.
-          if (Number.isFinite(x.percent1RM) && Number.isFinite(y.percent1RM) && previous.machinePreset === next.machinePreset && x.mode === y.mode)
+          // It is the load lever only with fewer reps, realistic at the new %1RM; another preset/mode stays unknown. 745: the one exception is
+          // Gain Muscle → Strength: both presets take their % from the same 1RM, so a higher % with fewer realistic reps is heavier there too.
+          if (Number.isFinite(x.percent1RM) && Number.isFinite(y.percent1RM) && (previous.machinePreset === next.machinePreset || previous.machinePreset === 'Gain Muscle' && next.machinePreset === 'Strength') && x.mode === y.mode)
             change.percent1RM = { from: x.percent1RM, to: y.percent1RM, physicalLoadDirection: y.percent1RM > x.percent1RM && y.amount < x.amount && doseFeasible(y.percent1RM, y.amount, y.rirTarget) ? 'heavier-fewer-reps' : 'unknown' };
         }
         if (previous.loadType === 'vita') change.level = { from: x.level, to: y.level };

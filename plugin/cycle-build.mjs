@@ -8,12 +8,19 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { allowedPercents, getReferenceClientRmPresetRules, recommendReferenceClientRmPresetForReps, resolvePercent1RMSet, validateReferenceClientRmLevel } from './program-payload.mjs';
 import { compareWeeklyPrescriptions, prescriptionProgressionLevers, repsToFailureAt, doseFeasible, doseRirGap, doseTooLight } from './training-cycle-prescription.mjs';
-import { inferSmartRmPresetName } from './goal-preset-routing.mjs';
+import { inferSmartRmPresetName, isBodyCompositionGoal, goalInterpretation } from './goal-preset-routing.mjs';
+import { adaptToLimitations, carefulEntry } from './pain-plan.mjs';
+import { readLimitations } from './injury-safety.mjs';
+import { HEALTH_READING_SCHEMA } from './health-reading.mjs';
+import { fitToTime, timeFitText, timeQuestion, withEntryIds } from './time-fit.mjs';
+import { MOVE_VALUES } from './pain-levels.mjs';
+import { goalQuestion, movementQuestion, symptomDigest, confirmedInjuryText, movementExclusions, movementAllowed, resolverWithoutRestricted } from './build-questions.mjs';
 import { expandCycleTemplatesCollect, checkPlanDraft, groupDraftIssues, dropSetLoadCheck, dropSetHint, effectivePercent1RM, sessionWorkSeconds, withUnilateralLookup, currentUnilateralLookup } from './cycle-session-templates.mjs';
 import { deriveExpectedEvidenceBindings, normalizeTrainingEvidence, TRAINING_EVIDENCE_CATEGORIES, countExcerptWords, EXCERPT_MIN_WORDS, EXCERPT_MAX_WORDS } from './training-evidence.mjs';
 import { normalizeSupersetBlocks } from './superset-serialization.mjs';
+import { applyCircuits, circuitPreview, isCircuitBlock, deloadRounds } from './circuit-training.mjs';
 import { proposeSupersets, applySupersetSuggestions, supersetPairCompatibility } from './superset-pairing.mjs';
-import { cycleTag, cycleBaseName, resolveNameLanguage, cycleTagOfArgs } from './cycle-template-names.mjs';
+import { cycleTag, cycleBaseName, resolveNameLanguage, cycleTagOfArgs, parseTemplateName } from './cycle-template-names.mjs';
 import { holidayConflicts } from './polish-holidays.mjs';
 import { nutritionContextEvidenceRequirement } from './coaching-profile.mjs';
 import { autoDraftScience, DRAFT_MARK } from './science-autodraft.mjs';
@@ -24,7 +31,11 @@ import { lowAgainstPlan, relatedOneRepMax, implausiblyLow, statedOneRm, floorKg,
 import { loadNoteLines } from './load-adjustment-notes.mjs';
 import { addWorkSets, seriesLabel } from './set-rests.mjs'; // 744
 import { catalogUnit, unitUnconfirmed, timedSubstitutes, repsInsteadOfSeconds } from './catalog-units.mjs'; // 744
+import { alignSupersetRounds, givenSetCounts, isCircuit, pairExtraSets } from './superset-rounds.mjs'; // 745
+import { addForearmRows, decideForearms, isForearmTitle, materializeForearms } from './forearm-defaults.mjs'; // 745
+import { applyDoseDefaults, applyReturnWeek, DOSE_FIX_CODES, DOSE_RULES, isCarefulStart, previousWeeklyVolume, trainingBreakOf } from './dose-defaults.mjs'; // 745
 import { isReadGatedRow, readGatedExercises, readGatedWarning } from './read-gated-accessories.mjs';
+import { CONTINUATION_SCHEMA, answerKey, comparePlans, continuationAnswer, continuationQuestion, historyRefused, interviewQuestion, joinQuestions, previousPlanOf, refreshPlan, settingsIssues, settingsQuestion, undoRefresh, withAskText } from './continuation-plan.mjs'; // 745
 
 export const BUILD_RESULT_MAX_BYTES = 24_000;
 // 707: first needs_fixes and the preview result stay under 12 KB, continuation results under 8 KB; verbose:true up to 48 KB.
@@ -34,6 +45,8 @@ export const BUILD_SCIENCE_RESULT_MAX_BYTES = 14_000;
 export const BUILD_CONTINUATION_MAX_BYTES = 8_000;
 // 740: preview of a rotated plan (each block has its own exercises, so fewer rows repeat)
 export const BUILD_ROTATED_RESULT_MAX_BYTES = 18_000;
+// 745: isolations progress in every block, so the tables of the later blocks have more changed rows
+export const BUILD_PROGRESS_RESULT_MAX_BYTES = 14_000;
 export const BUILD_VERBOSE_MAX_BYTES = 48_000;
 const ID = /^[A-Za-z0-9._-]{1,60}$/;
 const PRESET_GOAL = { 'Gain Muscle': 'hypertrophy', Strength: 'strength', Stamina: 'endurance' };
@@ -71,6 +84,7 @@ const PATTERNS = [
   ['knee_extension', /leg extension|knee extension/i, 'quads', 'lower'],
   ['squat', /squat|lunge|leg press|step[- ]?up|split squat/i, 'quads', 'lower'],
   ['calves', /calf/i, 'calves', 'lower'],
+  ['forearm', /\bwrist (?:reverse )?curl|\breverse wrist curl|\bforearm curl|\bwrist (?:flexion|extension)/i, 'forearms', 'other'], // 745: neither push nor pull volume, never biceps
   ['triceps', /tricep|push ?down|skull|french press|kickback/i, 'triceps', 'push'],
   ['biceps', /curl/i, 'biceps', 'pull'],
   ['core', /plank|crunch|oblique|\babs?\b|sit[- ]?up|leg raise|dead bug|pallof|rollout/i, 'core', 'core']
@@ -95,10 +109,11 @@ const norm = value => String(value ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '
 // strength (recovery, bodyweight, mat/Pilates) never takes external resistance → loadType bodyweight, no weight.
 const KIND_LOAD = { bodyweight: 'bodyweight', recovery: 'bodyweight', mat: 'bodyweight', pilates: 'bodyweight' };
 export function catalogLoadType(kind) { return KIND_LOAD[String(kind ?? '').trim().toLowerCase()]; }
-const MUSCLE_PL = { shoulders_rear: 'tylny bark', shoulders_side: 'boczny bark', shoulders_front: 'przedni bark', chest: 'klatka', back: 'plecy', hamstrings: 'dwugłowe uda', glutes_hamstrings: 'pośladki i dwugłowe', quads: 'czworogłowe', calves: 'łydki', triceps: 'triceps', biceps: 'biceps', core: 'brzuch' };
+const MUSCLE_PL = { shoulders_rear: 'tylny bark', shoulders_side: 'boczny bark', shoulders_front: 'przedni bark', chest: 'klatka', back: 'plecy', hamstrings: 'dwugłowe uda', glutes_hamstrings: 'pośladki i dwugłowe', quads: 'czworogłowe', calves: 'łydki', triceps: 'triceps', biceps: 'biceps', forearms: 'przedramiona', core: 'brzuch' };
 const RESISTED = new Set(['smart-rm', 'customize-manual', 'fixed-kg', 'profile-auto']);
 // 727: catalog dataStatType values observed on timed work (4 = bodyweight hold/core, 5 = mobility/stretch; 6 = Vita is separate).
-const TIMED_DATA_STAT_TYPES = new Set([4, 5]);
+import { limitMachineLoads, machineLimitsOf, machineModelQuestion } from './machine-limits.mjs'; // 745
+import { TIMED_TYPES as TIMED_DATA_STAT_TYPES } from './catalog-types.mjs'; // 745: with 3 = cardio on the machine
 // 714: load types whose rep sets the preview requires a rirTarget for (mcp_server needsResearchBackedRir).
 const RIR_LOAD_TYPES = new Set(['profile-auto', 'customize-manual', 'smart-rm', 'fixed-kg', 'bodyweight', 'vita']);
 export function createCatalogResolver(catalogExercises = []) {
@@ -287,6 +302,12 @@ function oneRepMaxOf(ctx, m) {
   }
   const legacy = ctx?.oneRepMaxes instanceof Map ? ctx.oneRepMaxes.get(m.id) : undefined;
   return legacy > 0 ? { value: legacy, source: 'profile.strengthAnchors' } : null;
+}
+/** 745: 1RM in kg for the machine limit: a known one, else kg ÷ %1RM of the previous plan. */
+function limitPlan(args, ctx, goal) {
+  if (!args || !Array.isArray(args.sessionTemplates)) return { args, rows: [], near: [] };
+  const previous = ctx?.previousMain instanceof Map ? [...ctx.previousMain.values()] : [], fallback = { oneRepMaxLayers: oneRepMaxLayers({ previousMain: previous }) };
+  return limitMachineLoads(args, { limits: ctx?.machineLimits ?? machineLimitsOf(null), goal, oneRepMaxOf: row => (oneRepMaxOf(ctx, row) ?? oneRepMaxOf(fallback, row))?.value ?? null, unilateralOf: row => typeof ctx?.resolveExercise === 'function' && ctx.resolveExercise(row.actionLibraryId)?.unilateral === true });
 }
 function oneRepMaxHint(m) {
   const name = String(m?.title ?? 'ćwiczenie').replace(/'/g, '');
@@ -619,7 +640,7 @@ function compileTemplate(input, tIndex, ctx) {
         if (!Number.isFinite(set.percent1RM) || !allowed.length || allowed.includes(set.percent1RM)) return;
         if (raw.percentStrict === true) { issues.push({ code: 'percent1RM_off_curve', ...where, set: i + 1, percent1RM: set.percent1RM, allowedPercents: allowed }); return; }
         const to = nearest(allowed, set.percent1RM);
-        autoFixes.push({ code: 'percent1RM_nearest_level', ...where, set: i + 1, from: set.percent1RM, to });
+        autoFixes.push({ code: 'percent1RM_nearest_level', ...where, set: i + 1, from: set.percent1RM, to, ...(autoFixes.some(fix => fix.code === 'percent1RM_nearest_level' && fix.templateId === templateId && fix.exercise === where.exercise && fix.from === set.percent1RM) ? {} : { note: `Smart RM ${presetName} nie ma poziomu ${set.percent1RM}% 1RM; najbliższy to ${to}%. Powiedz to użytkownikowi.` }) }); // 745
         set.percent1RM = to;
       });
       const ownPrevious = ctx.previousMain?.get?.(templateId);
@@ -691,7 +712,7 @@ function compileTemplate(input, tIndex, ctx) {
     });
     if (raw.superset !== undefined) {
       if (section !== 'main' || !isObj(raw.superset) || !text(raw.superset.group) || !/^[A-Za-z0-9._:-]{1,80}$/.test(raw.superset.setupKey ?? '')) issues.push({ code: 'superset_invalid', ...where, hint: 'superset: {group:"A", setupKey:"<potwierdzone ustawienie>"} tylko w sekcji main.' });
-      else supersetGroups.set(raw.superset.group, [...(supersetGroups.get(raw.superset.group) ?? []), { exerciseId: entryId, setupKey: raw.superset.setupKey }]);
+      else supersetGroups.set(raw.superset.group, [...(supersetGroups.get(raw.superset.group) ?? []), { exerciseId: entryId, setupKey: raw.superset.setupKey, transitionSec: raw.superset.transitionSec }]);
     }
     if (section === 'main') {
       mainByAction.set(exercise.actionLibraryId, entryId);
@@ -731,8 +752,9 @@ function compileTemplate(input, tIndex, ctx) {
   if (!warmup) issues.push({ code: 'warmup_missing', templateId, hint: 'Dodaj ćwiczenia section:"warmup" albo warmupOmittedReason (wyraźna preferencja użytkownika).' });
   if (!postWorkoutStretching) issues.push({ code: 'stretching_missing', templateId, hint: 'Dodaj ćwiczenia section:"stretching" albo stretchingOmittedReason (wyraźna preferencja użytkownika).' });
   const supersetBlocks = [...supersetGroups.entries()].map(([group, members]) => {
-    if (members.length < 2 || members.length > 3) issues.push({ code: 'superset_invalid', templateId, group, problem: 'needs_2_or_3_members' });
-    return { members };
+    if (members.length < 2 || members.length > 6) issues.push({ code: 'superset_invalid', templateId, group, problem: 'needs_2_or_3_members' }); // 745: 4-6 = circuit
+    const transition = members[0]?.transitionSec;
+    return { ...(Number.isSafeInteger(transition) ? { transitionRestSeconds: transition } : {}), members: members.map(({ exerciseId, setupKey }) => ({ exerciseId, setupKey })) };
   });
   const order = { warmup: 0, main: 1, stretching: 2 };
   exercises.sort((a, b) => order[a.section] - order[b.section]);
@@ -824,7 +846,9 @@ function deloadChanges(templates, deload, goal = '') {
   for (const template of templates) for (const exercise of template.plan.exercises) {
     if (exercise.section !== 'main' || !exercise.sets?.length) continue;
     const work = exercise.sets.filter(set => set.dropSet !== true).length;
-    const sets = counts.get(template.templateId + ':' + exercise.entryId) ?? Math.max(1, Math.round(work * factor));
+    const planned = counts.get(template.templateId + ':' + exercise.entryId) ?? Math.max(1, Math.round(work * factor));
+    // 745: a circuit stays a circuit in the deload (≥2 rounds); ordinary sets keep their count
+    const sets = (template.plan.supersetBlocks ?? []).some(block => isCircuitBlock(block) && block.members.some(member => member.exerciseId === exercise.entryId)) ? deloadRounds(work, planned) : planned;
     const where = { templateId: template.templateId, exercise: exercise.entryId };
     changes.push({ ...where, technique: 'none' });
     changes.push({ ...where, sets });
@@ -967,7 +991,7 @@ export function deloadPrecheck(args) {
 
 // ---------- 711: block progression (live 1.0.710: main lifts identical in B1–B3, only the core times grew) ----------
 // 717: isolation patterns whose rests may be shortened (not below 60 s) before a progression is held by the time limit.
-const ISOLATION_PATTERNS = new Set(['chest_isolation', 'lateral_delt', 'rear_delt', 'biceps', 'triceps', 'calves', 'knee_flexion', 'knee_extension']);
+const ISOLATION_PATTERNS = new Set(['chest_isolation', 'lateral_delt', 'rear_delt', 'biceps', 'triceps', 'forearm', 'calves', 'knee_flexion', 'knee_extension']);
 /** 718: training order rank of a main exercise: multi-joint 1, isolation 2, core 3 (stretching after everything). */
 export function trainingOrderRank(title) {
   const { pattern } = movementPattern(title);
@@ -985,7 +1009,7 @@ export { repsToFailureAt, doseFeasible, doseRirGap, doseTooLight };
  * by 1 (preset range, realistic at that %1RM), else +1 set once. 'cheap' (session over maxSessionMinutes): no reps/sets;
  * with RIR at 1 only a realistic %1RM level.
  */
-function progressionChange(templateId, exercise, step, goal, mode = 'full') {
+function progressionChange(templateId, exercise, step, goal, mode = 'full', fixedSets = false, careful = false) {
   const work = exercise.sets.map((set, i) => ({ set, i })).filter(({ set }) => set.dropSet !== true);
   if (!work.length || step < 1) return null;
   const base = work[0].set, hasDrop = work.length !== exercise.sets.length;
@@ -995,14 +1019,26 @@ function progressionChange(templateId, exercise, step, goal, mode = 'full') {
   try { allowed = exercise.loadType === 'smart-rm' ? allowedPercents(preset.toLowerCase()) : []; } catch { allowed = []; }
   const fits = value => { if (exercise.loadType !== 'smart-rm') return value <= 30; try { validateReferenceClientRmLevel({ reps: value, presetName: preset }); return true; } catch { return false; } };
   const state = { percent: exercise.loadType === 'smart-rm' && Number.isFinite(base.percent1RM) ? base.percent1RM : null, rir: Number.isSafeInteger(base.rirTarget) ? base.rirTarget : null, reps: Number.isSafeInteger(base.reps) ? base.reps : null, sets: work.length };
+  // 745: a careful version because of pain grows only by repetitions, at the same reserve and never a heavier load
+  if (careful) {
+    const levels = state.percent === null ? [null] : allowed.filter(value => value <= state.percent).reverse();
+    for (let up = state.reps === null ? 0 : Math.min(3, step); up > 0; up--) for (const percent of levels) if (fits(state.reps + up) && (percent === null || state.rir === null || doseFeasible(percent, state.reps + up, state.rir)))
+      return { change: { ...change, reps: state.reps + up, ...(percent !== null && percent !== state.percent ? { percent1RM: percent, percentReason: 'ostrożnie z powodu bólu: więcej powtórzeń, nie więcej ciężaru' } : {}) }, what: `${state.reps}→${state.reps + up} powt., ten sam zapas` };
+    if (!fixedSets && mode !== 'cheap' && work.length < 5) return { change: { ...change, sets: exercise.sets.length + 1 }, what: `${work.length}→${work.length + 1} serie, ten sam zapas` };
+    return null;
+  }
   const nextPercent = () => { if (state.percent === null) return null; const to = allowed[allowed.indexOf(state.percent) + 1]; return Number.isFinite(to) && to - state.percent <= 5 ? to : null; };
   // 715 (live 1.0.714: GB main lifts and every isolation flat at RIR 1 / top of the realistic reps): when reps and the extra
   // set are used up (or the session is at its time limit), the load lever: one %1RM level up with 1–2 reps fewer, realistic
   // at that %1RM (doseFeasible) and inside the preset — never a higher %1RM and more reps together.
+  // 745: a reduction adds no sets, so its main lifts go on by load; an automatic %1RM is first read from the same table
+  const reduction = isBodyCompositionGoal(goal);
   const loadLever = () => {
+    if (reduction && state.percent === null && allowed.length && state.reps !== null) state.percent = effectivePercent1RM({ unit: 'reps', reps: state.reps, rirTarget: state.rir }, preset)?.percent1RM ?? null;
     const to = nextPercent();
     if (to === null || state.reps === null) return false;
-    for (const drop of [1, 2]) if (state.reps - drop >= Math.max(1, base.reps - 2) && fits(state.reps - drop) && doseFeasible(to, state.reps - drop, state.rir)) { state.percent = to; state.reps -= drop; return true; }
+    const floor = ISOLATION_PATTERNS.has(movementPattern(exercise.title).pattern) ? DOSE_RULES.minReps : 1; // 745
+    for (const drop of [1, 2]) if (state.reps - drop >= Math.max(reduction ? Math.max(floor, Math.min(5, base.reps)) : floor, base.reps - (reduction ? 3 : 2)) && fits(state.reps - drop) && doseFeasible(to, state.reps - drop, state.rir)) { state.percent = to; state.reps -= drop; return true; }
     return false;
   };
   for (let k = 0; k < step; k++) {
@@ -1019,7 +1055,7 @@ function progressionChange(templateId, exercise, step, goal, mode = 'full') {
     }
     if (mode === 'cheap') { const to = nextPercent(); if (to !== null && doseFeasible(to, state.reps, state.rir)) { state.percent = to; continue; } if (loadLever()) continue; break; }
     if (state.reps !== null && fits(state.reps + 1) && doseFeasible(state.percent, state.reps + 1, state.rir)) { state.reps += 1; continue; }
-    if (!hasDrop && state.sets === work.length) { state.sets += 1; continue; }
+    if (!hasDrop && !fixedSets && state.sets === work.length) { state.sets += 1; continue; }
     if (loadLever()) continue;
     break;
   }
@@ -1032,8 +1068,9 @@ function progressionChange(templateId, exercise, step, goal, mode = 'full') {
   return change.rir !== undefined || change.reps !== undefined || change.sets !== undefined || (change.percent1RM !== undefined && state.percent > base.percent1RM) ? { change, what: what.join(', ') } : null;
 }
 /** Changes of one accepted progression suggestion (prog:<blockId>): loaded main exercises without an explicit dose change in that block. */
-export function progressionChangesFor(templates, block, step, goal, modes = new Map(), { timedLadder = null, timedStep = null, restOk = new Set() } = {}) {
-  const changes = [], examples = [], held = [], heldRows = [], restKept = [];
+export function progressionChangesFor(templates, block, step, goal, modes = new Map(), { timedLadder = null, timedStep = null, restOk = new Set(), settled = new Set(), careful = null, mild = null } = {}) {
+  const isCareful = (template, row) => carefulEntry(careful, template.templateId, row.entryId);
+  const changes = [], examples = [], held = [], heldRows = [], restKept = [], noAddedSets = isBodyCompositionGoal(goal); // 745: a reduction keeps its sets
   for (const template of templates) {
     if (Array.isArray(block.templateIds) && !block.templateIds.includes(template.templateId)) continue;
     const mode = modes.get(template.templateId + '.' + block.blockId) ?? 'full';
@@ -1055,6 +1092,13 @@ export function progressionChangesFor(templates, block, step, goal, modes = new 
       });
       for (const [restSec, setIndexes] of byRest) changes.push({ templateId: template.templateId, exercise: exercise.entryId, setIndexes, restSec });
     }
+    // 745: a set for the whole pair or for nobody (then the next lever): both members must get it from this step
+    const fixedRounds = new Set();
+    for (const group of template.plan?.supersetBlocks ?? []) {
+      const members = (group.members ?? []).map(member => (template.plan.exercises ?? []).find(row => row.entryId === member.exerciseId)).filter(Boolean);
+      const dosed = row => (block.changes ?? []).some(change => isObj(change) && (change.templateId === undefined || change.templateId === template.templateId) && (change.exercise === undefined || change.exercise === row.entryId) && DOSE_FIELDS.some(field => change[field] !== undefined));
+      if (isCircuit(group) || noAddedSets || !members.every(row => isLoadedMain(row) && !settled.has([block.blockId, template.templateId, row.entryId].join('|')) && !dosed(row) && progressionChange(template.templateId, row, step, goal, lever, false, isCareful(template, row))?.change.sets === row.sets.length + 1)) members.forEach(row => fixedRounds.add(row.entryId));
+    }
     for (const exercise of template.plan?.exercises ?? []) {
       const explicit = (block.changes ?? []).some(change => isObj(change) && (change.templateId === undefined || change.templateId === template.templateId) && change.exercise === exercise.entryId && [...DOSE_FIELDS, 'durationSec'].some(field => change[field] !== undefined));
       // 714: timed main bodyweight work (planks) without a profile ladder: +5 s per step (at most +15 s), not in 'cheap'.
@@ -1066,15 +1110,15 @@ export function progressionChangesFor(templates, block, step, goal, modes = new 
         continue;
       }
       if (!isLoadedMain(exercise)) continue;
-      if (explicit) continue;
-      const out = progressionChange(template.templateId, exercise, step, goal, lever);
+      if (explicit || settled.has([block.blockId, template.templateId, exercise.entryId].join('|'))) continue; // 745: isolations are decided in dose-defaults (own progress or hold:isolation)
+      const fixedSets = noAddedSets || fixedRounds.has(exercise.entryId) || carefulEntry(mild, template.templateId, exercise.entryId), gentle = isCareful(template, exercise), out = progressionChange(template.templateId, exercise, step, goal, lever, fixedSets, gentle);
       // 715: every loaded main exercise that an accepted prog leaves unchanged is explained (needsAttention.progressionHeld).
       // (also when the step gives the same dose as the previous step: unchanged against the previous block)
-      const prev = out && step > 1 ? progressionChange(template.templateId, exercise, step - 1, goal, lever) : null;
+      const prev = out && step > 1 ? progressionChange(template.templateId, exercise, step - 1, goal, lever, fixedSets, gentle) : null;
       const same = prev && ['percent1RM', 'rir', 'reps', 'sets'].every(key => prev.change[key] === out.change[key]);
       if (!out || same) { held.push(`${template.templateId}.${block.blockId} ${exercise.title}${mode === 'cheap' ? ' (limit czasu)' : ''}`); heldRows.push({ templateId: template.templateId, blockId: block.blockId, entryId: exercise.entryId, actionLibraryId: exercise.actionLibraryId, title: exercise.title, timeLimited: mode === 'cheap' }); }
       if (!out) continue;
-      changes.push(Object.defineProperty(out.change, 'auto', { value: true, enumerable: false }));
+      changes.push(Object.defineProperty(out.change, 'auto', { value: !gentle, enumerable: false }));
       if (examples.length < 2 && !examples.some(row => row.endsWith(out.what))) examples.push(`${exercise.title} ${out.what}`);
     }
   }
@@ -1085,7 +1129,75 @@ export function progressionChangesFor(templates, block, step, goal, modes = new 
  * but a loaded main exercise WITHOUT an explicit dose change in a working block whose dose would only go down against the
  * previous working block inherits that previous dose (cumulative, block by block). Explicit changes are never touched.
  */
-function inheritWorkingDoses(templates, blocks, input, autoFixes) {
+function loadLevelUp(exercise, percent, reps, rir, goal) {
+  const preset = exercise.smartRmPresetName ?? inferSmartRmPresetName(goal) ?? 'Gain Muscle', floor = ISOLATION_PATTERNS.has(movementPattern(exercise.title).pattern) ? DOSE_RULES.minReps : 1;
+  let levels = []; try { levels = allowedPercents(preset.toLowerCase()).filter(p => p > percent && p <= percent + DOSE_RULES.stepMaxPp); } catch { return null; }
+  if (exercise.loadType !== 'smart-rm' || !Number.isSafeInteger(reps) || !levels.length) return null;
+  for (const down of DOSE_RULES.stepRepsDown) if (reps - down >= floor && doseFeasible(levels[0], reps - down, rir)) { try { validateReferenceClientRmLevel({ reps: reps - down, presetName: preset }); return { percent: levels[0], reps: reps - down }; } catch { /* outside the preset */ } }
+  // 745: main lifts of a reduction go on below 8 repetitions in the strength preset (never under 5)
+  if (floor === 1 && isBodyCompositionGoal(goal)) for (const down of DOSE_RULES.stepRepsDown) if (reps - down >= 5 && reps - down < 8 && doseFeasible(levels[0], reps - down, rir)) return { percent: levels[0], reps: reps - down, preset: 'Strength' };
+  return null;
+}
+/**
+ * 745: for the first block equal to the one before it: ready block lists with one more lever, best first: a heavier load with 1-2 repetitions
+ * fewer (main lifts from 8 down to 5, isolations not under 8), 15 s less rest of isolations (never under 60 s), one repetition more at the same
+ * realistic dose, 5 s more of timed work. The change stays in the later blocks that have the same dose. A dose stated by the user is never touched.
+ */
+export function furtherProgress(input, args, equal, careful = null) {
+  const own = (Array.isArray(input.blocks) ? input.blocks : []).filter(isObj), at = own.findIndex(block => equal.some(id => id === block.blockId || String(id).startsWith(block.blockId + '-'))); if (at < 0) return [];
+  const goal = input.goal ?? args.intakeAnswers?.primaryGoal ?? '', plans = new Map((expandCycleTemplatesCollect(args).args?.sessions ?? []).map(session => [session.sessionId, session.plan])), id = own[at].blockId, out = [];
+  const lowest = (exercise, isolation) => isolation ? DOSE_RULES.minReps : 5;
+  // an explicit change replaces the usual progress of this exercise in the block, so it carries the whole dose the block already has
+  const doseOf = exercise => { const first = exercise.sets[0], same = field => exercise.sets.every(set => set[field] === first[field]); return { sets: exercise.sets.length, ...(Number.isSafeInteger(first.reps) && same('reps') ? { reps: first.reps } : {}), ...(Number.isSafeInteger(first.rirTarget) && same('rirTarget') ? { rir: first.rirTarget } : {}), ...(same('restSeconds') && Number.isSafeInteger(first.restSeconds) ? { restSec: first.restSeconds } : {}), ...(Number.isFinite(first.percent1RM) && same('percent1RM') ? { percent1RM: first.percent1RM, percentReason: 'jak w poprzednim bloku' } : {}), ...(Number.isFinite(first.weight) && same('weight') ? { weight: first.weight, ...(first.weightUnit ? { weightUnit: first.weightUnit } : {}) } : {}) }; };
+  const levers = {
+    load: (exercise, isolation) => { const set = exercise.sets[0], preset = exercise.smartRmPresetName ?? inferSmartRmPresetName(goal) ?? 'Gain Muscle', percent = effectivePercent1RM(set, preset)?.percent1RM; if (exercise.loadType !== 'smart-rm' || !Number.isFinite(percent) || !Number.isSafeInteger(set.reps)) return null;
+      const level = allowedPercents(preset.toLowerCase()).find(value => value > percent && value <= percent + DOSE_RULES.stepMaxPp); if (!level) return null;
+      for (const down of [1, 2]) { const reps = set.reps - down; if (reps < lowest(exercise, isolation) || !doseFeasible(level, reps, set.rirTarget)) continue; const to = [preset, ...(preset === 'Gain Muscle' ? ['Strength'] : [])].find(name => { try { validateReferenceClientRmLevel({ reps, presetName: name }); return true; } catch { return false; } }); if (to) return { reps, percent1RM: level, percentReason: `progresja bloku: %1RM ${percent}→${level}`, preset: to }; }
+      return null; },
+    rest: (exercise, isolation) => { const rest = exercise.sets[0].restSeconds; return isolation && rest > 60 ? { restSec: Math.max(60, rest - 15) } : null; },
+    reps: exercise => { const set = exercise.sets[0], preset = exercise.smartRmPresetName ?? inferSmartRmPresetName(goal) ?? 'Gain Muscle', percent = exercise.loadType === 'smart-rm' ? effectivePercent1RM(set, preset)?.percent1RM : null; if (!Number.isSafeInteger(set.reps) || set.reps >= 20 || (Number.isFinite(percent) && !doseFeasible(percent, set.reps + 1, set.rirTarget))) return null; if (exercise.loadType === 'smart-rm') { try { validateReferenceClientRmLevel({ reps: set.reps + 1, presetName: preset }); } catch { return null; } } return { reps: set.reps + 1, ...(Number.isFinite(percent) ? { percent1RM: percent, percentReason: 'ten sam ciężar, jedno powtórzenie więcej' } : {}) }; },
+    time: exercise => Number.isSafeInteger(exercise.sets[0].durationSeconds) && exercise.sets[0].durationSeconds < 90 ? { durationSec: exercise.sets[0].durationSeconds + 5 } : null
+  };
+  for (const [name, lever] of Object.entries(levers)) {
+    const changes = [];
+    for (const template of args.sessionTemplates ?? []) {
+      const plan = plans.get(template.templateId + '.' + id); if (!plan) continue;
+      const inBlock = new Set((plan.supersetBlocks ?? []).filter(isCircuit).flatMap(group => (group.members ?? []).map(member => member.exerciseId)));
+      for (const exercise of plan.exercises) {
+        if ((exercise.section ?? 'main') !== 'main' || !exercise.sets?.length || exercise.sets.some(set => set.dropSet === true) || inBlock.has(exercise.entryId) || ((name === 'load' || name === 'rest') && carefulEntry(careful, template.templateId, exercise.entryId)) || (exercise.sets[0].unit === 'sec') !== (name === 'time')) continue;
+        if ((own[at].changes ?? []).some(change => isObj(change) && !change.further && (change.templateId === undefined || change.templateId === template.templateId) && (change.exercise === undefined || change.exercise === exercise.entryId) && ['reps', 'percent1RM', 'restSec', 'durationSec', 'sets', 'rir', 'weight'].some(field => change[field] !== undefined))) continue;
+        const change = lever(exercise, ISOLATION_PATTERNS.has(movementPattern(exercise.title).pattern)); if (change) changes.push(Object.defineProperty({ templateId: template.templateId, exercise: exercise.entryId, ...doseOf(exercise), ...change }, 'further', { value: true, enumerable: false }));
+      }
+    }
+    if (!changes.length) continue;
+    out.push(input.blocks.map(block => own.indexOf(block) < at || !isObj(block) ? block : { ...block, changes: [...(block.changes ?? []), ...changes.filter(change => !block.templateIds?.length || block.templateIds.includes(change.templateId))] }));
+  }
+  return out;
+}
+/** Work sets of every main exercise in the working blocks: "block|template|entry" → count (circuits and drop sets left out). */
+function workSetsOf(templates, blocks, input) {
+  const out = new Map(), deloadWeek = isObj(input.deload) ? input.deload.week : undefined;
+  for (const block of blocks) {
+    if (!Array.isArray(block?.weeks) || !block.weeks.some(week => week !== deloadWeek)) continue;
+    for (const { templateId, plan } of effectivePlans(templates.filter(t => !Array.isArray(block.templateIds) || block.templateIds.includes(t.templateId)), (block.changes ?? []).filter(isObj), input.startDate)) {
+      const ring = new Set((plan.supersetBlocks ?? []).filter(isCircuit).flatMap(group => (group.members ?? []).map(member => member.exerciseId)));
+      for (const exercise of plan.exercises) if ((exercise.section ?? 'main') === 'main' && !ring.has(exercise.entryId) && !exercise.sets.some(set => set.dropSet === true)) out.set([block.blockId, templateId, exercise.entryId].join('|'), exercise.sets.length);
+    }
+  }
+  return out;
+}
+/** 745: pain changes the exercises and how hard they are, never the weekly sets of a muscle: the counts of the same plan without the pain. */
+function keepUsualSets(templates, blocks, input, ctx) {
+  const { usualInput, ...rest } = ctx;
+  let usual = null; try { usual = compileBuildCycle({ ...usualInput, acceptSuggestions: input.acceptSuggestions }, { ...rest, carefulEntries: null, overrideAuthorizes: undefined, recordOverride: undefined, appliedOut: undefined }).workSets; } catch { return; }
+  if (!usual) return;
+  for (const [key, count] of workSetsOf(templates, blocks, input)) {
+    const wanted = usual.get(key), [blockId, templateId, entry] = key.split('|'); if (!wanted || wanted === count || ctx.setHeirs?.has(templateId + '|' + entry)) continue;
+    const block = blocks.find(row => row.blockId === blockId); block.changes = [...(block.changes ?? []), { templateId, exercise: Number(entry), sets: wanted }];
+  }
+}
+function inheritWorkingDoses(templates, blocks, input, autoFixes, goalText = input.goal ?? '') {
+  const extraSet = isBodyCompositionGoal(goalText) ? 0 : 1; // 745: a reduction gets no added sets
   const deloadWeek = isObj(input.deload) ? input.deload.week : undefined;
   const working = blocks.filter(block => Array.isArray(block?.weeks) && block.weeks.some(week => week !== deloadWeek)).sort((a, b) => Math.min(...a.weeks) - Math.min(...b.weeks));
   const goal = input.goal ?? '';
@@ -1137,7 +1249,9 @@ function inheritWorkingDoses(templates, blocks, input, autoFixes) {
         if (!Number.isFinite(p0) || !Number.isFinite(p1) || p1 >= p0) continue;
         const reps = exercise.sets[0].reps, rir = exercise.sets[0].rirTarget;
         const keepReps = Number.isSafeInteger(reps) && doseFeasible(p0, reps, rir) !== false;
-        const change = { templateId, exercise: exercise.entryId, percent1RM: p0, percentReason: ('%1RM jak w bloku ' + prevBlock.blockId + ' (bez spadku dawki)').slice(0, 200), ...(keepReps ? {} : { reps: was.sets[0].reps, sets: Math.max(exercise.sets.length, was.sets.length + 1) }) };
+        // 745: a reduction moves the load instead of adding a set: one level up with 1–2 reps fewer
+        const up = keepReps || extraSet ? null : loadLevelUp(exercise, p0, was.sets[0].reps, rir, goalText);
+        const change = up ? { templateId, exercise: exercise.entryId, percent1RM: up.percent, reps: up.reps, ...(up.preset ? { preset: up.preset } : {}), percentReason: `progresja bloku: %1RM ${p0}→${up.percent}` } : { templateId, exercise: exercise.entryId, percent1RM: p0, percentReason: ('%1RM jak w bloku ' + prevBlock.blockId + ' (bez spadku dawki)').slice(0, 200), ...(keepReps ? {} : { reps: was.sets[0].reps, sets: Math.max(exercise.sets.length, was.sets.length + extraSet) }) };
         block.changes = (block.changes ?? []).filter(row => !own.includes(row));
         const merged = Object.assign({}, ...own, change);
         monotoneChanges.push(merged);
@@ -1145,7 +1259,7 @@ function inheritWorkingDoses(templates, blocks, input, autoFixes) {
       }
     }
     if (monotoneChanges.length) block.changes = [...(block.changes ?? []), ...monotoneChanges];
-    if (monotone.length) autoFixes.push({ code: 'percent_monotone', blockId: block.blockId, from: prevBlock.blockId, exercises: monotone.length, examples: monotone.slice(0, 2), note: '%1RM nie spada między blokami roboczymi; gdy powtórzenia przy tym %1RM nierealne, dźwignią jest +1 seria.' });
+    if (monotone.length) autoFixes.push({ code: 'percent_monotone', blockId: block.blockId, from: prevBlock.blockId, exercises: monotone.length, examples: monotone.slice(0, 2), note: '%1RM nie spada między blokami roboczymi; gdy powtórzenia przy tym %1RM nierealne, ' + (extraSet ? 'dźwignią jest +1 seria.' : 'ciężar rośnie o poziom przy 1–2 powt. mniej (redukcja bez dodatkowych serii).') });
     if (!added.length) continue;
     block.changes = [...(block.changes ?? []), ...added];
     autoFixes.push({ code: 'dose_inherited', blockId: block.blockId, from: prevBlock.blockId, exercises: added.length, examples: names.slice(0, 2), note: 'zamiast powrotu do dawki szablonu; inną podaj jawnie' });
@@ -1171,6 +1285,7 @@ export function prescriptionLevers(was, now, goal = '') {
  * 713: build_cycle precheck of the preview block-transition gate: consecutive working blocks (the deload week excluded)
  * whose main exercises show no counted lever at all. Same comparison and lever functions as the gate.
  */
+const keptByUser = (args, block) => (args?.organization?.blocks ?? []).some(row => row?.progressionOverrideUserAuthorized === true && block.weeks.some(week => week >= row.startWeek && week <= row.endWeek));
 export function blockTransitionPrecheck(args) {
   const expanded = expandCycleTemplatesCollect(args);
   if (expanded.issues?.length) return [];
@@ -1190,11 +1305,15 @@ export function blockTransitionPrecheck(args) {
         levers = new Set([...levers, ...prescriptionLevers(was, exercise, args?.intakeAnswers?.primaryGoal ?? '')]);
       }
     }
+    // 745: the user keeps this block's dose on purpose (the same recorded permission the preview reads)
+    if (keptByUser(args, blocks[index])) continue;
     if (compared && !levers.size) out.push({ code: 'block_progression_none', blockId: blocks[index].blockId, vs: blocks[index - 1].blockId, exercises: compared,
       hint: `${blocks[index].blockId} vs ${blocks[index - 1].blockId}: brak dźwigni, którą liczy podgląd (powtórzenia, serie, niższy RIR, krótsza przerwa, tryb, kg Customize, %1RM w górę z mniej powtórzeniami). Sam %1RM w Smart RM (bez mniejszej liczby powtórzeń) się nie liczy. Przyjmij prog:${blocks[index].blockId} (acceptSuggestions) albo dodaj zmianę w blocks[].changes.` });
   }
   return out;
 }
+const HELD_TEXT_NOTE = 'Dawka bez progresu, bo opis bloku mówi o utrzymaniu: siła i mięśnie będą rosły wolniej albo wcale. Powiedz to jednym zdaniem i zapytaj, czy użytkownik tego chce. Powrót do progresu: acceptSuggestions ["prog:<blok>"].';
+const HELD_NOTE = 'Dawka bez progresu na życzenie użytkownika: utrzymuje formę, ale siła i mięśnie będą rosły wolniej albo wcale. Powiedz to jednym zdaniem. Powrót do progresu: acceptSuggestions ["prog:<blok>"].';
 const PROGRESS_CLAIM = /RIR|%|1RM|cię[żz]|obci[ąa][żz]|progres|intensyf/i;
 const HOLD_REASON = /utrzym|bez zmian|ta sama dawk|bazow\w* dawk|powt[óo]rz|adaptac|porówn|start\w* od|od daw(ek|ki)/i;
 /**
@@ -1286,6 +1405,10 @@ export function compileBuildCycle(input, ctx = {}) {
     const hit = typeof id === 'string' ? /^add_set:([A-Za-z0-9._-]{1,60}):(\d{1,9})(?::([2-3]))?$/.exec(id) : null;
     if (hit) extraSets.set(hit[1] + ':' + hit[2], Math.max(extraSets.get(hit[1] + ':' + hit[2]) ?? 0, Number(hit[3] ?? 1)));
   }
+  // 745: a set accepted for one member of a superset is a round of the whole pair
+  const paired = pairExtraSets(extraSets, input.templates, ctx.splitSupersets instanceof Set ? ctx.splitSupersets : new Set());
+  if (paired.added.length) autoFixes.push({ code: 'superset_round_added', partners: paired.added, note: 'Dodana seria w superserii obejmuje oba ćwiczenia (cała runda).' });
+  for (const key of paired.refused) { autoFixes.push({ code: 'suggestion_not_applied', suggestion: 'add_set:' + key, reason: 'obwód: liczbę rund zmienia się dla całego obwodu' }); extraApplied.set(key, 0); }
   // 711: accepted progression proposals ("prog:<blockId>") add block changes after the templates are compiled.
   const progAccepted = new Set((Array.isArray(input.acceptSuggestions) ? input.acceptSuggestions : []).map(id => typeof id === 'string' ? /^prog:([A-Za-z0-9._-]{1,60})$/.exec(id)?.[1] : null).filter(Boolean));
   // 717: rir:align / rir:match (one grouped proposal for continuation doses too light for their RIR); rirLight collects them.
@@ -1370,6 +1493,8 @@ export function compileBuildCycle(input, ctx = {}) {
   // 717 (eval 1.0.716: Bodyweight Bulgarian Split Squat 45/45/45 s in calls 1 and 3, 45/50/55 s only after prog:* in call 4):
   // with a profile duration ladder for core work, the other timed main bodyweight work (dynamic) rises by its personal step
   // per working block from the first call — the result never depends on the call number. Explicit durationSec wins.
+  // 745: a block whose progress the user refused repeats the block before; the next one goes on from there
+  const held = heldBlocks(input), stepsTo = (list, index) => list.slice(1, index + 1).filter(block => !held.strong.has(block.blockId)).length;
   if (Array.isArray(ctx.timedLadder) && ctx.timedLadder.length >= 2 && ctx.timedLadder.core) {
     const deloadWeek = isObj(input.deload) ? input.deload.week : undefined;
     const working = blocks.filter(block => Array.isArray(block?.weeks) && block.weeks.some(week => week !== deloadWeek)).sort((a, b) => Math.min(...a.weeks) - Math.min(...b.weeks));
@@ -1380,11 +1505,19 @@ export function compileBuildCycle(input, ctx = {}) {
       const startSec = Math.min(...exercise.sets.map(set => set.durationSeconds).filter(Number.isSafeInteger));
       if (!Number.isSafeInteger(startSec) || startSec >= 600) continue;
       const per = timedStepOf(ctx.timedStep, exercise);
-      working.forEach((block, index) => { if (index && (!Array.isArray(block.templateIds) || block.templateIds.includes(template.templateId))) block.changes = [...(block.changes ?? []), { templateId: template.templateId, exercise: exercise.entryId, durationSec: startSec + Math.min(3 * per, per * index) }]; });
+      working.forEach((block, index) => { if (index && (!Array.isArray(block.templateIds) || block.templateIds.includes(template.templateId))) block.changes = [...(block.changes ?? []), { templateId: template.templateId, exercise: exercise.entryId, durationSec: startSec + Math.min(3 * per, per * stepsTo(working, index)) }]; });
       count++;
     }
     if (count) autoFixes.push({ code: 'timed_progression_dynamic', exercises: count, note: 'Ćwiczenia dynamiczne na czas: +krok osobisty na blok od 1. wywołania (jak core wg profilu). Inną wartość podaj jawnie (durationSec).' });
   }
+  // 745: pairs split because of the machine setup are ordinary sets, so they are not reduced as a superset
+  if (ctx.splitSupersets instanceof Set) for (const { templateId, plan } of templates) if (plan.supersetBlocks) { plan.supersetBlocks = plan.supersetBlocks.filter(block => !ctx.splitSupersets.has(templateId + ':' + block.members.map(member => member.exerciseId).join('+'))); if (!plan.supersetBlocks.length) delete plan.supersetBlocks; }
+  // 745: default doses in one place, before an accepted prog:<block> (which then moves only the exercises left without a dose change)
+  const doseGoal = input.goal ?? ctx.primaryGoal ?? '';
+  const givenSets = givenSetCounts(blocks), aligned = []; // before the server adds its own changes
+  const alignRounds = () => aligned.push(...alignSupersetRounds({ templates, blocks, given: givenSets, effectivePlans: (scope, changes) => effectivePlans(scope, changes, input.startDate) }));
+  const doses = applyDoseDefaults({ input, templates, blocks, goal: doseGoal, ctx: { ...ctx, heldBlocks: held.strong }, helpers: { movementPattern, isIsolation: title => { const found = movementPattern(title); return ISOLATION_PATTERNS.has(found.pattern) || found.side === 'core' || found.pattern === 'other' && /\b(?:hip )?(?:abduction|adduction)\b/i.test(title); }, effectivePlans: (scope, changes) => effectivePlans(scope, changes, input.startDate), strengthGoal: goalClass(doseGoal) === 'strength' } });
+  autoFixes.push(...doses.autoFixes);
   if (progAccepted.size) {
     // 712 (live 1.0.711: prog:B3 ignored without a message): a block that also holds the deload week is still a working
     // block (the deload week is split off later); an accepted prog:* that changes nothing is reported with the reason.
@@ -1393,9 +1526,9 @@ export function compileBuildCycle(input, ctx = {}) {
     const offset = working[0] && progAccepted.has(working[0].blockId) ? 1 : 0;
     working.forEach((block, index) => {
       if (!progAccepted.has(block.blockId)) return;
-      const step = Math.max(1, index + offset);
+      const step = Math.max(1, stepsTo(working, index) + offset);
       const restOk = new Set((Array.isArray(input.acceptSuggestions) ? input.acceptSuggestions : []).map(id => typeof id === 'string' ? /^rest:([A-Za-z0-9._-]{1,60})$/.exec(id)?.[1] : null).filter(Boolean));
-      const { changes, held, heldRows, restKept } = progressionChangesFor(templates, block, step, input.goal ?? ctx.primaryGoal ?? '', ctx.progModes instanceof Map ? ctx.progModes : new Map(), { timedLadder: ctx.timedLadder, timedStep: ctx.timedStep, restOk });
+      const { changes, held, heldRows, restKept } = progressionChangesFor(templates, block, step, input.goal ?? ctx.primaryGoal ?? '', ctx.progModes instanceof Map ? ctx.progModes : new Map(), { timedLadder: ctx.timedLadder, timedStep: ctx.timedStep, restOk, settled: doses.settled, careful: ctx.carefulEntries, mild: ctx.mildEntries });
       if (restKept.length) autoFixes.push(Object.defineProperty({ code: 'isolation_rest_kept', blockId: block.blockId, templates: [...new Set(restKept.map(row => row.templateId))] }, 'rows', { value: restKept, enumerable: false }));
       block.changes = [...(block.changes ?? []), ...changes];
       // the list goes to needsAttention.progressionHeld only (non-enumerable: not repeated in autoFixes of the result)
@@ -1427,7 +1560,7 @@ export function compileBuildCycle(input, ctx = {}) {
 
       working.forEach((block, index) => {
         if (Array.isArray(block.templateIds) && !block.templateIds.includes(template.templateId)) return;
-        const wanted = startSec > ladder[0] ? startSec + timedStepOf(ctx.timedStep, exercise) * index : Math.max(startSec, ladder[Math.min(index, ladder.length - 1)]);
+        const wanted = startSec > ladder[0] ? startSec + timedStepOf(ctx.timedStep, exercise) * stepsTo(working, index) : Math.max(startSec, ladder[Math.min(stepsTo(working, index), ladder.length - 1)]);
         const durationSec = Math.min(wanted, top);
         if (durationSec < wanted) capped.push(`${template.templateId}.${block.blockId} ${exercise.title} ${wanted}→${durationSec} s`);
         block.changes = [...(block.changes ?? []), { templateId: template.templateId, exercise: exercise.entryId, durationSec }];
@@ -1436,7 +1569,10 @@ export function compileBuildCycle(input, ctx = {}) {
     }
     if (count) autoFixes.push({ code: 'timed_progression_from_profile', exercises: count, ladder, deloadSeconds: ladder[0], ...(capped.length ? { cappedCount: capped.length, cappedExample: capped[0] } : {}), note: `Czas ćwiczeń na czas wg profilu (blok po bloku, najwyżej ${top} s — górna granica drabinki); deload: pierwszy szczebel. Inną wartość podaj jawnie (durationSec w blocks.changes) tylko na wyraźne życzenie użytkownika.` });
   }
-  inheritWorkingDoses(templates, blocks, input, autoFixes);
+  inheritWorkingDoses(templates, blocks, input, autoFixes, doseGoal);
+  if (ctx.usualInput) keepUsualSets(templates, blocks, input, ctx);
+  const workSets = workSetsOf(templates, blocks, input);
+  alignRounds(); // before the deload, which is counted from the working block
   const deload = isObj(input.deload) ? (ladder ? { ...input.deload, timedSeconds: ladder[0], timedCoreOnly: ladder.core === true } : input.deload) : null;
   const deloadSettings = deload ? { setsFactor: deload.setsFactor ?? 0.5, rir: deload.rir ?? 4 } : null;
   const baselineWeek = deload ? deload.baselineWeek ?? deload.week - 1 : null;
@@ -1467,6 +1603,8 @@ export function compileBuildCycle(input, ctx = {}) {
       autoFixes.push({ code: 'deload_block_filled', blockId: own.blockId, week: deload.week, ...deloadSettings, note: 'Pusty blok deloadu dostał domyślną redukcję; własne zmiany w blocks.changes nie są nadpisywane.' });
     }
   }
+  alignRounds(); // the deload rounds each exercise on its own
+  if (aligned.length) autoFixes.push({ code: 'superset_rounds_aligned', count: aligned.length, rows: aligned.slice(0, 6), note: 'Oba ćwiczenia superserii mają tyle samo serii w każdym bloku.' });
   // 706: rep changes in blocks.changes that leave the template preset range get a fitting preset (like preset_for_reps in
   // templates) unless the user pinned a preset (template preset or preset in the change) — then the issue stays visible.
   for (const block of blocks) {
@@ -1500,6 +1638,17 @@ export function compileBuildCycle(input, ctx = {}) {
     organization = { ...organization, deloadPolicy: { ...organization.deloadPolicy, week: deload.week } };
   }
   const args = { ...(input.profile ? { profile: input.profile } : {}), startDate: input.startDate, totalWeeks: input.totalWeeks, organization, sessionTemplates: templates, blocks };
+  // 745: a block kept on purpose and really equal to the one before gets the permission of the user in the organization; the preview then
+  // accepts it and names it. A held block with its own changes needs none.
+  if (Array.isArray(organization.blocks) && held.all.size && !issues.length) {
+    const check = { ...args, ...(deload && Number.isSafeInteger(deload.week) ? { deload: { week: deload.week } } : {}), intakeAnswers: { primaryGoal: input.goal ?? ctx.primaryGoal ?? '' } }, working = blocks.filter(block => Array.isArray(block?.weeks) && block.weeks.some(week => week !== deload?.week)), equal = blockTransitionPrecheck(check).map(issue => issue.blockId).filter(id => held.all.has(id)), rows = working.filter(block => equal.includes(block.blockId) || (working.length === 1 && held.all.has(block.blockId)));
+    if (rows.length) {
+      const weeks = new Set(rows.flatMap(block => block.weeks)), flat = working.every(block => rows.includes(block) || block === working[0]), byUser = rows.every(block => held.strong.has(block.blockId)), reason = byUser ? 'Użytkownik świadomie wybrał utrzymanie dawki bez progresu w tym bloku.' : 'Blok opisany w planie jako utrzymanie dawki.';
+      organization = { ...organization, blocks: organization.blocks.map(row => { const own = Array.from({ length: row.endWeek - row.startWeek + 1 }, (_, i) => row.startWeek + i).filter(week => week !== deload?.week); return own.some(week => weeks.has(week)) || (flat && !own.length) ? { ...row, unchangedDoseReason: row.unchangedDoseReason ?? reason, progressionOverrideUserAuthorized: true } : row; }) };
+      args.organization = organization;
+      autoFixes.push({ code: 'progress_held_by_user', blocks: rows.map(block => block.blockId), note: byUser ? HELD_NOTE : HELD_TEXT_NOTE });
+    }
+  }
   if (deload && Number.isSafeInteger(deload.week)) args.deload = { week: deload.week, baselineWeek: deload.baselineWeek ?? deload.week - 1 };
   if (input.goal) args.intakeAnswers = { ...(isObj(input.intakeAnswers) ? input.intakeAnswers : {}), primaryGoal: input.goal };
   else if (isObj(input.intakeAnswers)) args.intakeAnswers = clone(input.intakeAnswers);
@@ -1590,7 +1739,7 @@ export function compileBuildCycle(input, ctx = {}) {
     if (seen.size) autoFixes.push({ code: 'zero_rest_fixed', count: seen.size, rows: [...seen.values()].slice(0, 12), note: 'Przerwa 0 s jest możliwa tylko tuż przed drop setem albo w superserii; wpisano zwykłą przerwę ćwiczenia.' }); }
   // 744: one row for all exercises whose unit the catalog does not settle
   const unsure = autoFixes.filter(fix => fix.code === 'catalog_unit_unconfirmed');
-  if (unsure.length) { for (const fix of unsure) autoFixes.splice(autoFixes.indexOf(fix), 1); autoFixes.push({ code: 'catalog_unit_unconfirmed', exercises: [...new Set(unsure.map(fix => fix.title))].slice(0, 12), note: 'Ostrzeżenie: katalog nie podaje, czy te ćwiczenia idą na czas, czy na powtórzenia. Sekundy zostały; po zapisie serwer sprawdzi odczyt.' }); }
+  if (unsure.length) { for (const fix of unsure) autoFixes.splice(autoFixes.indexOf(fix), 1); autoFixes.push({ code: 'catalog_unit_unconfirmed', exercises: [...new Set(unsure.map(fix => fix.title))].slice(0, 12), note: 'Ostrzeżenie przed zapisem: katalog nie podaje, czy te ćwiczenia idą na czas, czy na powtórzenia. Sekundy zostały. Gdy odczyt ich nie potwierdzi, zapis planu zatrzyma się na tym szablonie; bezpieczniej wybrać inne ćwiczenie. Powiedz to użytkownikowi.' }); }
   // 717: accepted holiday moves (move:<sessionId>:<date>) → explicit occurrences with the moved dates.
   let outArgs = args;
   if (!merged.length && accepted717.some(id => /^(move|skip):/.test(id))) {
@@ -1599,7 +1748,10 @@ export function compileBuildCycle(input, ctx = {}) {
     autoFixes.push(...moved.notApplied, ...moved.applied.map(id => ({ code: 'suggestion_accepted', suggestion: id })),
       ...(moved.skipped ?? []).map(row => ({ code: 'holiday_skipped_by_user', sessionId: row.sessionId, date: row.date, week: row.week, holiday: row.holiday, note: `Sesja ${row.sessionId} (${row.date}, ${row.holiday ?? 'święto'}) POMINIĘTA na życzenie użytkownika — wycięta z harmonogramu, bez przesunięcia; tydzień ${row.week} ma jawny wyjątek frequency (scheduleExceptions), bez userOverride.` })));
   }
-  return { args: outArgs, issues: merged, autoFixes, rirLight };
+  // 745: no load above the machine; a plan without one stays exactly as it was
+  const limited = limitPlan(outArgs, ctx, doseGoal); outArgs = limited.args;
+  if (limited.rows.length) autoFixes.push({ code: 'machine_limit', exercises: limited.rows.length, rows: limited.rows.slice(0, 8), note: 'Ciężar ponad limit maszyny zastąpiono innym bodźcem. Powiedz to użytkownikowi jednym zdaniem.' });
+  return { args: outArgs, nearLimit: limited.near, issues: merged, autoFixes, rirLight: rirLight.filter(row => !doses.corrected.has(row.templateId + '|' + row.entryId)), returnWeek: doses.returnWeek, isoTimeSessions: doses.timeSessions, settled: doses.settled, workSets };
 }
 
 // ---------- science skeleton ----------
@@ -1623,11 +1775,18 @@ export function markScienceCoverage(skeleton, provided = []) {
 }
 // 708: decision values the server can derive deterministically from the compiled plan (REVIEW rows only, target plan).
 const NUTRITION_EXAMPLE = 'Brak danych o żywieniu w planie; bez zaleceń dietetycznych.';
+// 745: allergies and the kind of diet first, so a long note never loses them when it is shortened.
+const DIET_FACT = /alerg|nietoler|uczul|celiak|allerg|intoler|coeliac|celiac|weg[ea]|vega|vege|bezglut|bezlakt|bez (?:glutenu|laktozy|nabiału|orzech)|gluten|lactose|halal|koszer|kosher|diet/i;
+function nutritionNote(value, max) {
+  if (!text(value)) return null;
+  const parts = value.split(/(?<=[.;!?\n])\s+/).map(part => part.trim()).filter(Boolean);
+  return clipWords([...parts.filter(part => DIET_FACT.test(part)), ...parts.filter(part => !DIET_FACT.test(part))].join(' '), max).replace(/[.;,\s]+$/, '');
+}
 /** 740: known nutrition data of the profile/interview → the value is written from them (live: "Brak danych" next to 3500 kcal). */
 function nutritionValue(profileData, intake) {
   const data = { ...(isObj(profileData) ? profileData : {}), ...(isObj(intake) ? intake : {}) };
   const balance = { surplus: 'nadwyżka', deficit: 'deficyt', maintenance: 'utrzymanie' }[data.energyBalance] ?? null;
-  const facts = [Number.isFinite(data.averageCaloriesKcal) ? 'ok. ' + data.averageCaloriesKcal + ' kcal/dzień' : null, balance ? 'bilans: ' + balance : null, !Number.isFinite(data.averageCaloriesKcal) && text(data.nutritionContext) ? clipWords(data.nutritionContext, 140) : null].filter(Boolean);
+  const facts = [Number.isFinite(data.averageCaloriesKcal) ? 'ok. ' + data.averageCaloriesKcal + ' kcal/dzień' : null, balance ? 'bilans: ' + balance : null, nutritionNote(data.nutritionContext, 160)].filter(Boolean);
   return facts.length ? 'Żywienie z profilu: ' + facts.join(', ') + '; dawka treningu bez zmian, bez zaleceń dietetycznych.' : null;
 }
 export function deriveDecisionValue(category, args, input = {}) {
@@ -1657,6 +1816,8 @@ export function deriveDecisionValue(category, args, input = {}) {
   return out ? out().slice(0, 300) : null;
 }
 /** Every category of the whole cycle with requiredStatus, wildcard targets and value preview; nothing is approved. */
+/** 745: a plan without a warm-up, stretching or timed sets: the gate accepts only not_applicable here (it was drafted as applied and rejected). */
+const absentPart = (plan, binding) => binding.target === 'plan' && (binding.category === 'timed_exercise' ? binding.researchCategories?.length === 0 : ({ warmup: plan.warmup, post_workout_stretching: plan.postWorkoutStretching })[binding.category]?.status === 'omitted_user_preference');
 export function buildScienceSkeleton(args, { preflight = plan => plan.exercises, recoveryContext = null, provided = [], library = null, nutritionKnown = null } = {}) {
   const expanded = expandCycleTemplatesCollect(args);
   const sessions = Array.isArray(expanded.args?.sessions) ? expanded.args.sessions : [];
@@ -1676,7 +1837,7 @@ export function buildScienceSkeleton(args, { preflight = plan => plan.exercises,
     for (const binding of bindings) {
       const kind = binding.target === 'plan' ? 'plan' : binding.target.split(':')[0] + ':*';
       // 739 (live: missing contained nutrition_context:applied with no calorie data): unknown nutrition context = not_applicable.
-      const status = binding.category === 'nutrition_context' && nutritionKnown === false && !nutritionProvided ? 'not_applicable' : binding.requiredStatus ?? 'applied';
+      const status = binding.category === 'nutrition_context' && nutritionKnown === false && !nutritionProvided ? 'not_applicable' : absentPart(session.plan, binding) ? 'not_applicable' : binding.requiredStatus ?? 'applied';
       const key = `${binding.category}|${kind}|${status}`;
       const row = rows.get(key) ?? { category: binding.category, target: kind, status, sessions: new Set(), values: new Set() };
       row.sessions.add(session.sessionId);
@@ -1732,6 +1893,12 @@ export function normalizePriorities(priorities = [], goal = '') {
     if (key && !out.includes(key)) out.push(key);
   }
   return out;
+}
+/** 745: the exercises the user asked for: the priority muscles and what the preferences name as wanted; used when the time limit takes isolations out. */
+export function askedFor(input, profileData) {
+  const sources = [profileData, input?.intakeAnswers].filter(isObj), liked = sources.flatMap(row => String(row.exercisePreferences ?? '').split(/[.;,\n]|(?<!\p{L})(?:ale|but)(?!\p{L})/u)).filter(part => /lubi|ulubion|chc[ęeę]|zależy|zalezy|musz[ąea]|konieczn|priorytet|koniecznie|like|love|want|favou?rite|must|keep/i.test(part) && !/(?<!\p{L})(?:nie|bez|no|not|never|don't|without|avoid|unika\p{L}*)(?!\p{L})/iu.test(part));
+  const muscles = new Set(normalizePriorities([...(Array.isArray(input?.priorities) ? input.priorities : []), ...sources.filter(row => !['none', 'unsure', 'decline'].includes(row.priorityAreasStatus)).flatMap(row => Array.isArray(row.priorityAreas) ? row.priorityAreas : []), ...liked], input?.goal ?? '')), named = liked.join(' ').toLowerCase();
+  return title => muscles.has(movementPattern(title).muscle) || (title.length > 5 && named.includes(title.toLowerCase()));
 }
 export function coachingQuality(args, { goal = 'hypertrophy', priorities = [], inputBlocks, previousMain } = {}) {
   priorities = normalizePriorities(priorities, goal);
@@ -1854,7 +2021,9 @@ export function balanceSuggestions(args, quality, accepted = []) {
   const main = [];
   for (const template of args?.sessionTemplates ?? []) for (const exercise of template.plan?.exercises ?? []) {
     if (exercise.section !== 'main' || !exercise.sets?.length) continue;
-    main.push({ templateId: template.templateId, exercise: exercise.entryId, title: exercise.title, sets: exercise.sets.filter(set => set.dropSet !== true).length - (done.has(`add_set:${template.templateId}:${exercise.entryId}`) ? 1 : 0), ...movementPattern(exercise.title) });
+    const group = (template.plan.supersetBlocks ?? []).find(row => (row.members ?? []).some(member => member.exerciseId === exercise.entryId)); // 745
+    if (group && isCircuit(group)) continue; // rounds of a circuit belong to the circuit logic
+    main.push({ pair: Boolean(group), templateId: template.templateId, exercise: exercise.entryId, title: exercise.title, sets: exercise.sets.filter(set => set.dropSet !== true).length - (done.has(`add_set:${template.templateId}:${exercise.entryId}`) ? 1 : 0), ...movementPattern(exercise.title) });
   }
   const out = [];
   const take = (code, deficit, rows, reason) => {
@@ -1869,7 +2038,7 @@ export function balanceSuggestions(args, quality, accepted = []) {
       if (done.has(id) || out.some(item => item.id === id)) continue;
       if (step === 2 && !done.has(first) && !out.some(item => item.id === first)) continue;
       const from = row.sets + (step === 2 && done.has(first) ? 1 : step - 1);
-      out.push({ id, code, templateId: row.templateId, exercise: row.exercise, title: row.title, proposal: `+1 seria robocza: ${row.title} (${row.templateId}, ${from}→${from + 1})`, reason });
+      out.push({ id, code, templateId: row.templateId, exercise: row.exercise, title: row.title, proposal: `+1 seria robocza: ${row.title} (${row.templateId}, ${from}→${from + 1}${row.pair ? '; cała runda superserii, więc także drugie ćwiczenie' : ''})`, reason });
       left--;
     }
   };
@@ -2027,6 +2196,7 @@ function mergeItems(current, incoming, same, key) {
 // 726 (plan session 1.0.725: mode "Eccentric"/"Chain" reached the preview as text → GM_COACH_INVALID_SET_DOSE): names of the
 // reference client resistance modes (program-payload REFERENCE_CLIENT_RESISTANCE_MODE_NAMES 1 Standard, 2 Chain, 3 Eccentric),
 // any case, PL or EN, are normalized to their codes before compile. Anything else stays as given (the validator reports it).
+const STRETCH_ALIAS = /^stretch(es)?$/i;
 const MODE_CODES = { standard: 1, normal: 1, normalny: 1, standardowy: 1, 'stały': 1, staly: 1, chain: 2, 'łańcuch': 2, lancuch: 2, 'łańcuchowy': 2, lancuchowy: 2, eccentric: 3, ekscentryczny: 3, 'ekscentryk': 3, negative: 3, negatywny: 3 };
 export function resistanceModeCode(mode) {
   if (Number.isSafeInteger(mode)) return mode;
@@ -2037,6 +2207,8 @@ export function resistanceModeCode(mode) {
 }
 export function normalizeResistanceModeNames(input) {
   if (!isObj(input)) return input;
+  // 745: "stretch" (older skill text) is the section "stretching"
+  if (Array.isArray(input.templates) && input.templates.some(t => t?.exercises?.some?.(e => STRETCH_ALIAS.test(e?.section ?? '')))) input = { ...input, templates: input.templates.map(t => Array.isArray(t?.exercises) ? { ...t, exercises: t.exercises.map(e => isObj(e) && STRETCH_ALIAS.test(e.section ?? '') ? { ...e, section: 'stretching' } : e) } : t) };
   const fixRow = row => isObj(row) && row.mode !== undefined && resistanceModeCode(row.mode) !== row.mode ? { ...row, mode: resistanceModeCode(row.mode) } : row;
   const fixExercise = e => { if (!isObj(e)) return e; const out = fixRow(e); return Array.isArray(out.rows) ? { ...out, rows: out.rows.map(fixRow) } : out; };
   return { ...input,
@@ -2044,13 +2216,33 @@ export function normalizeResistanceModeNames(input) {
     ...(Array.isArray(input.blocks) ? { blocks: input.blocks.map(b => isObj(b) && Array.isArray(b.changes) ? { ...b, changes: b.changes.map(fixRow) } : b) } : {}) };
 }
 /** 726: accepted suggestions are stored in the draft; rejectSuggestions / "undo:<id>" removes them again (never kept as fields). */
+/**
+ * 745: a refused progress (rejectSuggestions prog:<block>, or prog:* for all) is the user's decision to keep the dose: stored as hold:prog:<block>
+ * (hold:prog = every block). The later of hold:prog:<block> and prog:<block> counts. A block text that plainly says the dose is kept holds it too,
+ * but only the progress of the main lifts; without either the server progresses equal blocks itself.
+ */
+const HOLD_BLOCK = /^\s*(?:utrzyman|utrzymuj|bez zmian\s*[.!]?\s*$|maintenance\b|maintain\b|hold\b)|utrzym\p{L}*\s+(?:t[aeę]\p{L}*\s+sam\p{L}*\s+)?(?:dawk|ciężar|obciąż|poziom|objętoś)|(?:dawk\p{L}*|ciężar\p{L}*|obciążen\p{L}*)\s+bez\s+zmian|t[ae] sam\p{L}* (?:dawk|ciężar)|bez\s+progres|no progress|same dose/iu;
+/** The same text also speaks of growing ("keep the form and add load"): no hold. "bez progresu", "no progress" are not growth. */
+const GROWS = /wzros|wzrast|rosn|rośn|więcej|dołóż|dokład|dodaj|dodat|zwiększ|podnie|podnos|podbi|ciężej|(?<!bez\s)(?<!no\s)progres|increas|\badd(?:s|ing)?\b|\bmore\b|grow|heavier|\braise\b|\+\s*\d/iu, HOLD_SECONDS = /^\s*hold\s+\d/iu;
+const keepsDose = text => HOLD_BLOCK.test(text) && !GROWS.test(text) && !HOLD_SECONDS.test(text);
+export function heldBlocks(input) {
+  const own = (Array.isArray(input?.blocks) ? input.blocks : []).filter(block => typeof block?.blockId === 'string'), ids = Array.isArray(input?.acceptSuggestions) ? input.acceptSuggestions : [], strong = new Set(), soft = new Set();
+  for (const { blockId, progression } of own) {
+    if (ids.includes('prog:' + blockId)) continue;
+    if (ids.includes('hold:prog') || ids.includes('hold:prog:' + blockId)) strong.add(blockId); else if (keepsDose(String(progression ?? ''))) soft.add(blockId);
+  }
+  return { strong, all: new Set([...strong, ...soft]) };
+}
 export function applySuggestionRejections(input) {
   if (!isObj(input)) return input;
   const accepted = Array.isArray(input.acceptSuggestions) ? input.acceptSuggestions : [];
   const undo = new Set([...(Array.isArray(input.rejectSuggestions) ? input.rejectSuggestions : []), ...accepted.filter(id => typeof id === 'string' && id.startsWith('undo:')).map(id => id.slice(5))]);
   const { rejectSuggestions: _r, ...rest } = input;
-  if (!undo.size && _r === undefined) return input;
-  return { ...rest, acceptSuggestions: accepted.filter(id => typeof id === 'string' && !id.startsWith('undo:') && !undo.has(id)) };
+  const later = id => { const block = /^hold:prog:(.+)$/.exec(id)?.[1], other = block ? 'prog:' + block : /^prog:/.test(id) ? 'hold:' + id : null; return !(other && accepted.lastIndexOf(other) > accepted.lastIndexOf(id)) && !(id === 'hold:prog' && accepted.some((row, i) => /^prog:/.test(row) && i > accepted.lastIndexOf(id))); };
+  if (!undo.size && _r === undefined && accepted.every(later)) return input;
+  const all = undo.has('prog:*') || undo.has('prog'), holds = all ? ['hold:prog'] : [...undo].filter(id => /^prog:/.test(id)).map(id => 'hold:' + id);
+  const kept = accepted.filter(id => typeof id === 'string' && !id.startsWith('undo:') && !undo.has(id) && later(id) && !(all && /^(?:hold:)?prog:/.test(id)));
+  return { ...rest, acceptSuggestions: [...new Set([...kept, ...holds])] };
 }
 /**
  * 733 (live 1.0.732: a partial exercises list in a template patch replaced the whole list; the positional entryIds shifted
@@ -2120,6 +2312,12 @@ export function mergeBuildPatch(base, patch, notes = []) {
   const replace = patch?.replace === true;
   for (const [key, value] of Object.entries(patch ?? {})) {
     if (key === 'cycleDraftRef' || key === 'replace') continue;
+    // 745: the answers about one description add up; a reported warning symptom stays until it is examined
+    if (!replace && key === 'movementReview' && isObj(value) && isObj(out[key])) {
+      const same = value.textDigest === undefined || out[key].textDigest === undefined || value.textDigest === out[key].textDigest;
+      out[key] = same ? { ...out[key], ...clone(value), ...(isObj(out[key].avoid) && isObj(value.avoid) ? { avoid: { ...out[key].avoid, ...clone(value.avoid) } } : {}) } : { ...(out[key].source ? { source: out[key].source } : {}), ...clone(value) };
+      continue;
+    }
     if (value === null) { delete out[key]; continue; }
     if (!replace && ARRAY_KEYS[key] && Array.isArray(value) && Array.isArray(out[key])) { out[key] = mergeItems(out[key], clone(value), ARRAY_KEYS[key], key); continue; }
     if (!replace && key === 'acceptSuggestions' && Array.isArray(value) && Array.isArray(out[key])) { out[key] = [...new Set([...out[key], ...value])]; continue; }
@@ -2143,6 +2341,9 @@ export function mergeBuildPatch(base, patch, notes = []) {
 }
 
 function bounded(result, max = BUILD_RESULT_MAX_BYTES) {
+  if (result?.painPlan) max += Buffer.byteLength(JSON.stringify(result.painPlan), 'utf8') + 20; // 745: what was changed because of pain is never cut
+  if (result?.previousPlanComparison) max += Buffer.byteLength(JSON.stringify(result.previousPlanComparison), 'utf8') + 30;
+  if (result?.timeFit) max += Buffer.byteLength(JSON.stringify(result.timeFit), 'utf8') + 20;
   let out = result;
   const size = () => Buffer.byteLength(JSON.stringify(out), 'utf8');
   // 716: whole preview sessions are no longer dropped first (lost tables and their min); see the last resort below.
@@ -2160,6 +2361,8 @@ function bounded(result, max = BUILD_RESULT_MAX_BYTES) {
   // 739: rotation details (737) before any table: the summary (planTypeSummary.rotation) names every swap block by block.
   if (size() > max && isObj(out.exerciseRotation)) { const { applied: _a, skipped: _s, ...rest } = out.exerciseRotation; out = { ...out, exerciseRotation: { ...rest, ...(Array.isArray(_a) ? { applied: _a.slice(0, 2), appliedCount: out.exerciseRotation.appliedCount ?? _a.length } : {}), detailsNote: 'Pełna lista zamian: verbose:true.' } }; }
   if (size() > max && isObj(out.planTypeSummary) && typeof out.planTypeSummary.rotation === 'string' && isObj(out.exerciseRotation) && typeof out.exerciseRotation.summary === 'string') out = { ...out, exerciseRotation: (({ summary: _x, ...rest }) => rest)(out.exerciseRotation) };
+  // 745: the reasons of the isolation progress are shortened before the science skeleton, which the next call needs
+  if (size() > max && Array.isArray(out.autoFixesNew)) out = { ...out, autoFixesNew: out.autoFixesNew.map(fix => fix.code === 'isolation_progress' && fix.held?.length > 1 ? { ...fix, held: [fix.held[0], `+${fix.held.length - 1} (verbose:true)`] } : fix) };
   if (size() > max && out.scienceSkeleton) out = { ...out, scienceSkeleton: { ...out.scienceSkeleton, skeleton: out.scienceSkeleton.skeleton?.map(({ category, status, targets }) => ({ category, status, targets })) } };
   // 706: hard cap — keep the essentials (status, issues, missing, research calls); the rest is available with verbose:true.
   if (size() > max && out.scienceSkeleton) out = { ...out, scienceSkeleton: { digest: out.scienceSkeleton.digest, missing: out.scienceSkeleton.missing, truncated: true, note: 'Pełny scienceSkeleton: verbose:true.' } };
@@ -2179,15 +2382,20 @@ function bounded(result, max = BUILD_RESULT_MAX_BYTES) {
   if (size() > max && typeof out.previewTablesNote === 'string' && out.previewTablesNote.length > 200) out = { ...out, previewTablesNote: 'Wiersz: sekcja|ćwiczenie|serie×dawka|RIR %1RM|przerwa|tryb[|kg]; bez kg = Smart RM; ' + (/1s SS/.test(out.previewTablesNote) ? '1s SS = od razu dalej; ' : '') + 'dalsze bloki: zmienione wiersze vs (puste lub brakujące końcowe pole = jak w vs); min = czas wg Speediance. Pełne: fullTables:true.' };
   // 742: the balance question is optional (skills/coach/SKILL.md asks for it anyway): it goes before results are cut
   if (size() > max && isObj(out.planTypeSummary) && out.planTypeSummary.balance) out = { ...out, planTypeSummary: (({ balance: _b, ...rest }) => rest)(out.planTypeSummary) };
+  // 745: isolation progress (or why there is none) stays as one short row; long instructions of optional questions are shortened before it
+  if (size() > max && isObj(out.needsAttention)) out = { ...out, needsAttention: { ...out.needsAttention, ...(typeof out.needsAttention.instruction === 'string' ? { instruction: 'Nie blokuje. Pokaż propozycje razem z podglądem; tylko wybrane przez użytkownika: cycleDraftRef + acceptSuggestions:["<id>"].' } : {}), ...(typeof out.needsAttention.holidaysNote === 'string' ? { holidaysNote: 'Zapytaj: przesunąć czy pominąć (acceptSuggestions:["<key>"])? Nie blokuje.' } : {}) } };
   for (const keepOthers of [2, 0]) {
     if (size() <= max || !Array.isArray(out.autoFixesNew)) break;
-    const kept = fix => typeof fix?.suggestion === 'string'; // results of accepted proposals (prog:*, add_set:*) always stay
-    const prog = out.autoFixesNew.filter(kept), others = out.autoFixesNew.filter(fix => !kept(fix));
+    const kept = fix => typeof fix?.suggestion === 'string' || ['isolation_progress', 'machine_limit', 'progress_held_by_user'].includes(fix?.code); // results of accepted proposals (prog:*, add_set:*) always stay
+    const prog = out.autoFixesNew.filter(kept).map(({ note, ...fix }) => fix.code === 'isolation_progress' || note === undefined ? fix : { ...fix, note }), others = out.autoFixesNew.filter(fix => !kept(fix));
     if (others.length <= keepOthers) continue;
     out = { ...out, autoFixesNew: [...prog, ...others.slice(0, keepOthers)], autoFixesNewOmitted: (out.autoFixesNewOmitted ?? 0) + others.length - keepOthers };
   }
+  if (size() > max && Array.isArray(out.autoFixesNew)) out = { ...out, autoFixesNew: out.autoFixesNew.map(fix => fix.code === 'isolation_progress' ? { code: fix.code, exercises: fix.exercises, ...(fix.rows ? { rows: fix.rows.slice(0, 2) } : {}), ...(fix.held ? { held: fix.held.slice(0, 1) } : {}) } : fix) };
   // 707: last resort — shrink secondary blocks and say where the full data is (never drops status/issues/refs).
   // 716: warnings stay objects (code, muscle, blocks) — only the fix texts go.
+  // 745: the long fix texts first, the claimed progression only when that is not enough
+  if (size() > max && Array.isArray(out.coachingQuality?.warnings)) out = { ...out, coachingQuality: { ...out.coachingQuality, warnings: out.coachingQuality.warnings.map(row => isObj(row) ? (({ fix: _f, ...rest }) => rest)(row) : row) } };
   if (size() > max && out.coachingQuality) out = { ...out, coachingQuality: { gross: out.coachingQuality.gross, warnings: (out.coachingQuality.warnings ?? []).map(row => typeof row === 'string' ? row : Object.fromEntries(Object.entries({ code: row.code, muscle: row.muscle, blocks: row.blocks }).filter(([, v]) => v !== undefined))) } };
   if (size() > max && Array.isArray(out.issueGroups)) { const { issueGroups: _g, ...rest } = out; out = rest; }
   if (size() > max && isObj(out.previewResult)) out = { ...out, previewResult: Object.fromEntries(Object.entries(out.previewResult).filter(([key]) => /preference|status|guard/i.test(key))) };
@@ -2504,7 +2712,7 @@ const range = values => values.length ? (Math.min(...values) === Math.max(...val
 //  of the plan, user exclusions). Variants of one catalog group are only other coach videos, never a rotation. Smart RM %1RM is
 //  relative to the new exercise's own RM, so the dose and the block progression carry over; kg need both 1RM.
 // Deload repeats the exercises of the preceding block. Opt-out: exerciseRotation {all|anchors|accessories|warmup|stretching:"kept", reason}.
-export const ACCESSORY_PATTERNS = new Set(['biceps', 'triceps', 'lateral_delt', 'rear_delt', 'core', 'calves', 'chest_isolation', 'knee_extension', 'knee_flexion']);
+export const ACCESSORY_PATTERNS = new Set(['biceps', 'triceps', 'forearm', 'lateral_delt', 'rear_delt', 'core', 'calves', 'chest_isolation', 'knee_extension', 'knee_flexion']);
 export const ROTATED_PATTERNS = ACCESSORY_PATTERNS; // 737 compatibility name
 const ROTATABLE_LOAD = new Set(['smart-rm', 'profile-auto', 'bodyweight', 'customize-manual']);
 const TEMPLATE_ID = /^[A-Za-z0-9._-]{1,60}$/;
@@ -2523,7 +2731,7 @@ const kgOf740 = set => set?.weight !== undefined || set?.weightKg !== undefined;
  * rotate, one choice per block (zero repeats in a session), ramp-up rows and kg follow the new 1RM, side fields follow the
  * new exercise. `reverted` (Map "template|entryId" → reason) = positions the preview refused: they keep their exercise.
  */
-export function applyAccessoryRotation(args, { resolveExercise = null, preference = rotationPreference({}), exclusions = [], oneRepMaxOf: oneRm = () => null, preferredIds = null, reverted = new Map(), goal = '', pins = null, customizeLoads = false } = {}) {
+export function applyAccessoryRotation(args, { resolveExercise = null, preference = rotationPreference({}), exclusions = [], oneRepMaxOf: oneRm = () => null, preferredIds = null, reverted = new Map(), banned = null, goal = '', pins = null, customizeLoads = false, avoidKeys = null, extraAccessories = [] } = {}) {
   const parts = preference.parts ?? Object.fromEntries(ROTATION_PARTS.map(part => [part, preference.rotate !== false]));
   const report = { applied: [], skipped: [], blocks: [], loads: [], pins: [] };
   if (!isObj(args) || !Array.isArray(args.sessionTemplates) || !Array.isArray(args.blocks) || !ROTATION_PARTS.some(part => parts[part])) return { args, report: { ...report, disabled: true } };
@@ -2541,7 +2749,7 @@ export function applyAccessoryRotation(args, { resolveExercise = null, preferenc
   for (const block of out.blocks) for (const change of block.changes ?? []) if (isObj(change) && change.weight !== undefined) locked.add((change.templateId ?? '*') + '|' + change.exercise);
   const inSuperset = (template, entryId) => (template.plan.supersetBlocks ?? []).some(group => (group?.members ?? []).some(member => member?.exerciseId === entryId));
   // equipment of the whole plan: the user has it and the preview already checked it
-  const planAccessories = new Set(args.sessionTemplates.flatMap(t => (t.plan?.exercises ?? []).flatMap(e => byVariant.get(e.actionLibraryId)?.requiredAccessoryIds ?? [])));
+  const planAccessories = new Set([...extraAccessories, ...args.sessionTemplates.flatMap(t => (t.plan?.exercises ?? []).flatMap(e => byVariant.get(e.actionLibraryId)?.requiredAccessoryIds ?? []))]);
   const candidateRows = new Map(ROTATION_PARTS.map(part => [part, null]));
   const sectionOf = exercise => exercise.section === 'warmup' || exercise.section === 'stretching' ? exercise.section : 'main';
   const candidatesFor = section => {
@@ -2621,8 +2829,10 @@ export function applyAccessoryRotation(args, { resolveExercise = null, preferenc
         // 742: a 1RM that the replaced exercise cannot explain (default of a never-performed exercise) is not a known 1RM
         const sourceRm = section === 'main' ? rmOf(own) : null;
         const lowOnAccount = (candidate, candidateTraits) => { const hit = sourceRm ? rmOf(candidate) : null; return Boolean(hit) && !statedOneRm(hit) && implausiblyLow(traits, candidateTraits, sourceRm.value, hit.value); };
-        const pickFrom = candidates => pickReplacement({ original: own, originalTraits: traits, section, candidates, usedIds, usedKeys, weekKeys: new Set([...weekKeys].filter(([, list]) => list.some(other => other !== id)).map(([key]) => key)), history: past, exclusions, allowedAccessories: planAccessories,
+        const ban = banned?.get(slot), pickAny = list => pickReplacement({ original: own, originalTraits: traits, section, candidates: ban ? list.filter(item => !ban.has(item.row.actionLibraryId)) : list, usedIds, usedKeys, weekKeys: new Set([...weekKeys].filter(([, list]) => list.some(other => other !== id)).map(([key]) => key)), history: past, exclusions, allowedAccessories: planAccessories,
           knownOneRm: candidate => !!rmOf(candidate) && !lowOnAccount(candidate, exerciseTraits(candidate, section)), timed: (original.sets ?? []).some(set => set.unit === 'sec'), unreliable: (candidate, candidateTraits) => lowOnAccount(candidate, candidateTraits) && !relatedOneRepMax(traits, candidateTraits, sourceRm.value), ...(sourceRm ? { knownWeight: 35 } : {}), hasRamp: rule.ramps.length > 0 && !rule.kg, sameSetup: rule.superset, preferredIds });
+        // 745: a refreshed plan does not go back to the previous one in its later blocks, as long as another exercise fits
+        const pickFrom = list => { if (!avoidKeys?.size) return pickAny(list); const fresh = pickAny(list.filter(item => !avoidKeys.has(item.traits.key))); return fresh.row ? fresh : pickAny(list); };
         // 742: the choice of the last preview of this draft is kept while its inputs are the same (all rules are still checked)
         const pin = pins?.get?.(slot + '|' + blockId), pinned = pin && pin.from === original.actionLibraryId ? pin : null;
         let choice = pinned?.returned ? { returned: true } : pinned?.to ? pickFrom(candidatesFor(section).filter(item => item.row.actionLibraryId === pinned.to)) : pinned?.reason ? { reason: pinned.reason } : null;
@@ -2887,7 +3097,7 @@ export function unpairIncompatibleSupersets(args, setupOfId) {
       }
       if (!bad) { keep.push(block); continue; }
       for (const member of members) delete member.superset;
-      fixes.push({ code: 'superset_setup_unpaired', templateId: template.templateId, exercises: [bad.a, bad.b], reason: bad.reason, note: 'Superseria rozbita na serie osobne: ćwiczenia wymagają innego ustawienia (wysokość wyciągu/akcesoria/ławka) albo ustawienie jest nieznane.' });
+      fixes.push({ key: template.templateId + ':' + block.members.map(member => member.exerciseId).join('+'), code: 'superset_setup_unpaired', templateId: template.templateId, exercises: [bad.a, bad.b], reason: bad.reason, note: 'Superseria rozbita na serie osobne: ćwiczenia wymagają innego ustawienia (wysokość wyciągu/akcesoria/ławka) albo ustawienie jest nieznane.' });
     }
     plan.supersetBlocks = keep;
     if (!keep.length) delete plan.supersetBlocks;
@@ -2938,7 +3148,8 @@ const estimatedPositions = report => new Map((report?.applied ?? []).filter(row 
 /** Notes per session: replaced exercises that stay in Smart RM without a trustworthy account 1RM. */
 export function sessionLoadNotes(args, report) {
   const rows = (report?.applied ?? []).filter(row => (row.expected > 0 || row.unknown) && !row.customize), low = report?.lowInPlan ?? [], out = {};
-  if (!rows.length && !low.length) return out;
+  const wrist = e => (e.section ?? 'main') === 'main' && e.loadType === 'smart-rm' && isForearmTitle(e.title); // 745
+  if (!rows.length && !low.length && !(args?.sessionTemplates ?? []).some(t => (t.plan?.exercises ?? []).some(wrist))) return out;
   for (const session of expandCycleTemplatesCollect(args).args?.sessions ?? []) {
     const cloneId = session.sessionId.slice(0, session.sessionId.lastIndexOf('.')), notes = [];
     for (const row of rows.filter(item => item.cloneId === cloneId)) {
@@ -2951,6 +3162,13 @@ export function sessionLoadNotes(args, report) {
     for (const row of low) {
       const e = notes.some(note => note.actionLibraryId === row.actionLibraryId) ? null : session.plan.exercises.find(x => x.actionLibraryId === row.actionLibraryId && (x.section ?? 'main') === 'main' && x.loadType === 'smart-rm'), percent = e ? effectivePercent1RM(e.sets?.[0], e.smartRmPresetName ?? 'Gain Muscle')?.percent1RM : null;
       if (e && Number.isFinite(percent)) notes.push({ actionLibraryId: e.actionLibraryId, exercise: e.title, x: floorKg(row.account * percent / 100) || null, y: floorKg(row.expected * percent / 100) || null });
+    }
+    // 745: the first load of wrist work is always said: clearly lighter, extension lighter than flexion; kg only from the account 1RM
+    for (const e of session.plan.exercises.filter(wrist)) {
+      const light = /reverse|extension/i.test(e.title) ? 'extension' : 'flexion', known = notes.find(note => note.actionLibraryId === e.actionLibraryId);
+      if (known) { known.light = light; continue; }
+      const percent = effectivePercent1RM(e.sets?.[0], e.smartRmPresetName ?? 'Gain Muscle')?.percent1RM, rm = report?.wristRm?.get(e.actionLibraryId);
+      notes.push({ actionLibraryId: e.actionLibraryId, exercise: e.title, x: rm > 0 && Number.isFinite(percent) ? floorKg(rm * percent / 100) || null : null, y: null, light });
     }
     if (notes.length) out[session.sessionId] = notes;
   }
@@ -3081,17 +3299,24 @@ export function warmupDecision(autoFixes = [], args = null) {
   return parts.join('; ');
 }
 
+/** Saved programs before the plan with their parts and doses; deload programs marked. */
+export function describePreviousPrograms(programs, resolve) {
+  const previous = programs.map(program => ({ code: program?.code ?? null, name: typeof program?.name === 'string' ? program.name.slice(0, 80) : null, rank: Number.isSafeInteger(program?.rank) ? program.rank : null, ...previousSectionItems(program, resolve) }));
+  // 709: a deload program of the same exercises (name or clearly less main work than its working twin) is never the source.
+  for (const program of previous) program.deload = program.deloadName || previous.some(other => other !== program && !other.deloadName && other.main.size === program.main.size && [...program.main].every(id => other.main.has(id)) && (other.mainSets > program.mainSets || other.mainVolume > program.mainVolume * 1.15));
+  return previous;
+}
+/** 745: for the ways without gm_coach_build_cycle: { plan, tags } from the raw read of the previous programs. */
+export const previousPlanFrom = (read, resolve) => ({ plan: previousPlanOf(read, describePreviousPrograms(read?.programs ?? [], resolve)), tags: [...new Set((read?.programs ?? []).map(program => parseTemplateName(program?.name)?.cycleTag).filter(Boolean))] });
 export async function addMissingSections(input, deps = {}) {
   const autoFixes = [];
   const resolve = deps.resolveExercise;
   if (!isObj(input) || !Array.isArray(input.templates) || typeof resolve !== 'function') return { input, autoFixes };
   const has = (t, section) => (Array.isArray(t.exercises) ? t.exercises : []).some(e => isObj(e) && e.section === section);
   const need = input.templates.map(t => isObj(t) ? { warmup: !has(t, 'warmup') && !text(t.warmupOmittedReason), stretching: !has(t, 'stretching') && !text(t.stretchingOmittedReason) } : {});
-  let programs = [];
-  if (typeof deps.loadPreviousPrograms === 'function') { try { programs = (await deps.loadPreviousPrograms({ startDate: input.startDate, profile: input.profile, excludeTags: [currentCycleTag(input)] }))?.programs ?? []; } catch { programs = []; } }
-  const previous = programs.map(program => ({ code: program?.code ?? null, name: typeof program?.name === 'string' ? program.name.slice(0, 80) : null, rank: Number.isSafeInteger(program?.rank) ? program.rank : null, ...previousSectionItems(program, resolve) }));
-  // 709: a deload program of the same exercises (name or clearly less main work than its working twin) is never the source.
-  for (const program of previous) program.deload = program.deloadName || previous.some(other => other !== program && !other.deloadName && other.main.size === program.main.size && [...program.main].every(id => other.main.has(id)) && (other.mainSets > program.mainSets || other.mainVolume > program.mainVolume * 1.15));
+  let programs = [], history = null, previousRead = null;
+  if (typeof deps.loadPreviousPrograms === 'function') { try { const read = await deps.loadPreviousPrograms({ startDate: input.startDate, profile: input.profile, excludeTags: [currentCycleTag(input)] }); previousRead = read ?? null; programs = read?.programs ?? []; history = read?.history ?? null; } catch { programs = []; } }
+  const previous = describePreviousPrograms(programs, resolve);
   // 739: default warm-up/stretching never picks a read-gated (Pilates Loops, API 98) position.
   const recovery = (Array.isArray(resolve.recoveryRows) ? resolve.recoveryRows : []).filter(row => !isReadGatedRow(row)).filter(row => catalogUnit(row) !== 'reps'); // 744: the defaults are timed
   // 720 (live 1.0.717: the same 2+2 catalog rows in every session, arm circles before squats, "Abdominal Muscles Stretch" twice):
@@ -3110,9 +3335,11 @@ export async function addMissingSections(input, deps = {}) {
   const previousIds = new Set(previous.flatMap(program => [...program.main]));
   const idOf = query => { let row; try { row = resolve(query); } catch { row = null; } if (row?.status === 'resolved') return { id: row.actionLibraryId, title: row.groupTitle ?? row.title ?? String(query) }; if (row?.status !== 'ambiguous') return null; const known = (row.all ?? row.candidates ?? []).filter(c => previousIds.has(c.actionLibraryId) || (deps.preferredActionIds instanceof Set && deps.preferredActionIds.has(c.actionLibraryId))); const ids = [...new Set(known.map(c => c.actionLibraryId))]; return ids.length === 1 ? { id: ids[0], title: known[0].groupTitle ?? known[0].title ?? String(query) } : null; };
   const sectionBaselines = [];
+  // 745: a refreshed exercise still belongs to the session of the exercise it replaced
+  const cameFrom = new Map((input.continuation?.applied?.swaps ?? []).filter(row => row.section === 'main').map(row => [row.templateId + '|' + row.entryId, row]));
   const templates = input.templates.map((t, index) => {
     if (!isObj(t)) return t;
-    const mainRows = (t.exercises ?? []).filter(e => isObj(e) && (e.section ?? 'main') === 'main').map(e => idOf(e.exercise)).filter(Boolean);
+    const mainRows = (t.exercises ?? []).filter(e => isObj(e) && (e.section ?? 'main') === 'main').map(e => { const from = cameFrom.get(t.templateId + '|' + e.entryId); return idOf(from && from.toId === e.exercise ? from.fromId : e.exercise); }).filter(Boolean);
     const mainIds = new Set(mainRows.map(row => row.id));
     const sides = mainRows.map(row => movementPattern(row.title).side);
     const dayGroup = sides.filter(side => side === 'lower').length * 2 > sides.length ? 'lower' : 'upper';
@@ -3176,7 +3403,18 @@ export async function addMissingSections(input, deps = {}) {
     if (!rampInserted) return { ...t, exercises: [...(t.exercises ?? []), ...added] };
     return { ...t, exercises: [...added.filter(e => e.section === 'warmup'), ...(t.exercises ?? []), ...added.filter(e => e.section !== 'warmup')] };
   });
-  return { input: autoFixes.length ? { ...input, templates } : input, autoFixes, sectionBaselines, previousIds };
+  // 745: weekly work sets of the previous training (ramp-up rows, which have no %1RM next to a work row, are not counted) and a break before the start
+  const volumePrograms = previous.map(program => {
+    const setsByMuscle = {};
+    for (const row of program.mainDoses) {
+      if (!Number.isFinite(row.percent1RM) && program.mainDoses.some(other => other.actionLibraryId === row.actionLibraryId && Number.isFinite(other.percent1RM))) continue;
+      const found = resolve(row.actionLibraryId), { muscle } = movementPattern(found?.groupTitle ?? found?.title); if (muscle !== 'other') setsByMuscle[muscle] = (setsByMuscle[muscle] ?? 0) + row.sets;
+    }
+    const name = parseTemplateName(program.name);
+    return { code: program.code, deload: program.deload === true, cycle: name?.cycleTag ? name.cycleTag + '|' + (name.weekTo ?? '') : null, setsByMuscle };
+  });
+  const dosing = typeof deps.loadPreviousPrograms === 'function' ? { previousVolume: previousWeeklyVolume({ history, programs: volumePrograms }), trainingBreak: trainingBreakOf(history, input.startDate) } : {};
+  return { input: autoFixes.length ? { ...input, templates } : input, autoFixes, sectionBaselines, previousIds, dosing, previousPlan: previousPlanOf(previousRead, previous) };
 }
 
 /**
@@ -3409,10 +3647,17 @@ export async function runBuildCycle(rawInput, deps = {}) {
     cache.set(result.cycleDraftRef, { key: holder.key, status: result.status, cyclePreviewId: result.cyclePreviewId, expiresAt: result.expiresAt, nextAction: result.nextAction, ...(result.nextCall ? { nextCall: result.nextCall } : {}) });
     if (cache.size > 64) cache.delete(cache.keys().next().value);
   }
+  // 745: with several accounts the next call needs the same profile (a draft opens only for its own profile)
+  if (isObj(rawInput) && typeof rawInput.profile === 'string' && result?.nextCall?.tool === 'gm_coach_build_cycle' && isObj(result.nextCall.arguments) && result.nextCall.arguments.profile === undefined) return { ...result, nextCall: { ...result.nextCall, arguments: { profile: rawInput.profile, ...result.nextCall.arguments } } };
   return result;
 }
 /** 744: titles instead of the ids of removed exercises */
 const namedNotes = (notes, resolve) => notes.map(note => ({ ...note, removed: note.removed.map(row => { let hit = null; try { hit = resolve?.(row.exercise); } catch { hit = null; } return { ...row, exercise: hit?.groupTitle ?? hit?.title ?? row.exercise }; }) }));
+/** 745: training order rank of a compact entry (name or actionLibraryId). */
+const rankOfEntry = (row, resolve) => { const found = typeof resolve === 'function' ? resolve(row?.exercise) : null; return trainingOrderRank(found?.status === 'resolved' ? found.title : typeof row?.exercise === 'string' ? row.exercise : ''); };
+/** 745: longest session of each template, in minutes. */
+const longestSeconds = args => { const out = new Map(); try { for (const session of expandCycleTemplatesCollect(args).args?.sessions ?? []) { const t = String(session.sessionId).slice(0, String(session.sessionId).lastIndexOf('.')); out.set(t, Math.max(out.get(t) ?? 0, sessionWorkSeconds(session.plan))); } } catch { /* the plan check names the error */ } return out; };
+const longestSessions = args => { const out = new Map(); try { for (const session of expandCycleTemplatesCollect(args).args?.sessions ?? []) { const t = String(session.sessionId).slice(0, String(session.sessionId).lastIndexOf('.')); out.set(t, Math.max(out.get(t) ?? 0, Math.ceil(sessionWorkSeconds(session.plan) / 60))); } } catch { /* advisory */ } return out; };
 async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null) {
   // Prefetch: start catalog + science library while the interview is still running; nothing is compiled or approved.
   if (isObj(rawInput) && rawInput.prefetch === true) {
@@ -3430,7 +3675,10 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
     // 740 (live 1.0.739: oneRepMaxes and exerciseRotation given NEXT TO patch were silently ignored): both are merged, patch wins.
     const { verbose: _v, fullTables: _t, refreshSources: _r, patch: inner, ...outer } = rawInput;
     const patch = isObj(inner) ? { ...outer, ...inner } : outer;
-    try { input = normalizeResistanceModeNames(applySuggestionRejections(mergeBuildPatch(stored, patch, mergeNotes))); }
+    const base745 = materializeForearms(stored, patch, previous?.forearms, { rankOf: row => rankOfEntry(row, deps.resolveExercise) });
+    // 745: a new answer about the previous plan keeps what the server already changed, so it can be undone
+    if (isObj(patch.continuation) && isObj(base745.continuation)) patch.continuation = { ...base745.continuation, ...patch.continuation, ...(base745.continuation.applied ? { applied: base745.continuation.applied } : {}) };
+    try { input = normalizeResistanceModeNames(applySuggestionRejections(mergeBuildPatch(base745, patch, mergeNotes))); }
     catch (error) {
       if (!(error instanceof BuildPatchError)) throw error;
       return bounded({ tool: 'gm_coach_build_cycle', status: 'needs_fixes', cycleDraftRef: rawInput.cycleDraftRef, issueCount: 1, issues: [{ code: error.code, ...error.details, hint: error.message }], nextAction: error.message, scientificApproval: false, writeReady: false });
@@ -3457,21 +3705,66 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
   const oneRepMaxes = exercise => oneRepMaxOf({ oneRepMaxLayers: oneRepMaxLayersList }, exercise)?.value;
   // 712: accepted add_set proposals remember their base set count in the draft (idempotent after a templates resend).
   const preferredWeekdays = (profileData?.preferredWeekdaysStatus ?? 'specific') === 'specific' ? profileData?.preferredWeekdays : null;
-  const compileCtx = { ...deps, ...(Array.isArray(preferredWeekdays) ? { preferredWeekdays } : {}), unitExclusions: rotationExclusions(profileData, input?.intakeAnswers), oneRepMaxLayers: oneRepMaxLayersList, verbose, timedStep, ...(timedLadder ? { timedLadder } : {}), ...(typeof recoveryValue === 'string' ? { recoveryValue } : {}), appliedBase: isObj(previous?.appliedSuggestions) ? previous.appliedSuggestions : {}, appliedOut: {} };
+  // 745: an explicit order of the user to train despite a warning symptom (userOverride) is recorded once and stays with this draft
+  if (typeof deps.overrideAuthorizes === 'function' && deps.overrideAuthorizes('warning_symptom')) {
+    const digest = symptomDigest(input, profileData); if (digest) { input = { ...input, movementReview: { ...(isObj(input.movementReview) ? input.movementReview : {}), textDigest: digest, symptomOverride: true } }; deps.recordOverride?.('warning_symptom', 'Trening mimo objawu alarmowego na wyraźne polecenie użytkownika; bez oceny lekarza stan zdrowia może się nagle pogorszyć.'); }
+  }
+  let injuryText = confirmedInjuryText(input, profileData); const restricted = movementExclusions(injuryText); // 745
+  const compileCtx = { ...deps, ...(Array.isArray(preferredWeekdays) ? { preferredWeekdays } : {}), unitExclusions: [...rotationExclusions(profileData, input?.intakeAnswers), ...restricted], oneRepMaxLayers: oneRepMaxLayersList, experienceLevel: profileData?.experienceLevel ?? input?.intakeAnswers?.experienceLevel, ageYears: input?.intakeAnswers?.ageYears ?? profileData?.ageYears, machineLimits: machineLimitsOf({ ...profileData, ...(input?.intakeAnswers?.machineModel ? { machineModel: input.intakeAnswers.machineModel } : {}), ...(input?.intakeAnswers?.machineLimits ? { machineLimits: input.intakeAnswers.machineLimits } : {}) }, { aboveModel: typeof deps.overrideAuthorizes === 'function' && deps.overrideAuthorizes('machine_limit') === true }), verbose, timedStep, ...(timedLadder ? { timedLadder } : {}), ...(typeof recoveryValue === 'string' ? { recoveryValue } : {}), appliedBase: isObj(previous?.appliedSuggestions) ? previous.appliedSuggestions : {}, appliedOut: {} };
   // 719: an accepted goal:<preset> replaces the plan goal (never the stored profile); explicit section opt-out only.
   const goalKey = (Array.isArray(input?.acceptSuggestions) ? input.acceptSuggestions : []).map(id => /^goal:([a-z]+)$/.exec(String(id))?.[1]).filter(key => GOAL_PRESETS[key]).at(-1);
   const goalFix = goalKey && input.goal !== GOAL_PRESETS[goalKey] ? { code: 'suggestion_accepted', suggestion: 'goal:' + goalKey, from: input.goal ?? null, to: GOAL_PRESETS[goalKey] } : null;
   if (goalFix) input = { ...input, goal: GOAL_PRESETS[goalKey] };
+  // 745: no goal in the plan → the goal the user already has in the profile
+  const profileGoal = !text(input?.goal) && !text(input?.intakeAnswers?.primaryGoal) && !text(deps.primaryGoal) && text(profileData?.primaryGoal) ? profileData.primaryGoal.trim() : null;
+  if (profileGoal) input = { ...input, goal: profileGoal };
   input = sectionOptOut(input, profileData);
-  const sectioned = await addMissingSections(input, deps);
+  const sectioned = await addMissingSections(input, injuryText ? { ...deps, resolveExercise: resolverWithoutRestricted(deps.resolveExercise, injuryText) } : deps);
   input = sectioned.input;
   if (goalFix) sectioned.autoFixes.push(goalFix);
+  if (profileGoal) sectioned.autoFixes.push({ code: 'goal_from_profile', to: profileGoal });
   sectioned.autoFixes.push(...namedNotes(mergeNotes, deps.resolveExercise)); // 744
   // 711: previous working plan per template — %1RM equal to it gets the continuation reason (percent_reason_filled).
   // 740: the previous plan is the last 1RM source (estimate), after the four existing ones.
   if (sectioned.sectionBaselines?.length) { oneRepMaxLayersList = oneRepMaxLayers({ input, profileData, observed: observedOneRepMaxes, previousMain: sectioned.sectionBaselines, savedCycle }); compileCtx.oneRepMaxLayers = oneRepMaxLayersList; }
   if (sectioned.sectionBaselines?.length) compileCtx.previousMain = new Map(sectioned.sectionBaselines.map(row => [row.templateId, row]));
   if (sectioned.previousIds?.size) compileCtx.previousIds = sectioned.previousIds;
+  Object.assign(compileCtx, sectioned.dosing ?? {}); // 745
+  // 745: a plan after a plan: one question before anything is built, then the answer really changes the plan
+  const previousPlan = sectioned.previousPlan ?? null, tablesOnly = isObj(rawInput) && rawInput.fullTables === true;
+  let continuationAsk = null; const continuationFixes = [];
+  if (isObj(input?.continuation) && !continuation) input = { ...input, continuation: (({ applied: _a, ...rest }) => rest)(input.continuation) }; // only the server writes what it applied
+  if (previousPlan && Array.isArray(input?.templates) && typeof deps.resolveExercise?.rows === 'function') {
+    const { answer, problem } = continuationAnswer(input.continuation), rest = answer?.settings ?? {};
+    if (!answer) continuationAsk = tablesOnly ? null : continuationQuestion({ plan: previousPlan, goal: profileData?.primaryGoal ?? input.goal, problem });
+    else if (answer.change === 'settings' && !Object.values(rest).some(value => value !== undefined && value !== null)) continuationAsk = settingsQuestion();
+    else {
+      if (text(rest.goal) && input.goal !== rest.goal) input = { ...input, goal: rest.goal };
+      if (Number.isSafeInteger(rest.sessionMinutes)) input = { ...input, maxSessionMinutes: rest.sessionMinutes };
+      continuationFixes.push(...settingsIssues(answer, input));
+      if (answer.applied?.key !== answerKey(answer)) {
+        if (answer.applied) input = undoRefresh(input, answer.applied);
+        const rmOf = row => oneRepMaxOf({ oneRepMaxLayers: oneRepMaxLayersList }, { id: row.id, actionLibraryId: row.actionLibraryId, title: row.title, groupTitle: row.groupTitle })?.value ?? null;
+        const isAccessory = title => ACCESSORY_PATTERNS.has(movementPattern(title).pattern);
+        let performance = [];
+        // 745: asking for a continuation covers a limited read of the previous cycle (server instructions); a refusal works at once
+        let facts = []; if (typeof deps.memoryFacts === 'function') { try { facts = await deps.memoryFacts(input.profile) ?? []; } catch { facts = []; } }
+        const refused = historyRefused({ answer, profileData, intake: input.intakeAnswers, facts });
+        if (!refused && typeof deps.previousPerformance === 'function') {
+          const rows = previousPlan.recent.flatMap(program => program.mainDoses).map(dose => deps.resolveExercise(dose.actionLibraryId)).filter(row => row?.status === 'resolved');
+          const ids = [...new Set([...rows].sort((a, b) => Number(isAccessory(a.groupTitle)) - Number(isAccessory(b.groupTitle))).map(row => row.id))].slice(0, 6);
+          try { performance = await deps.previousPerformance({ profile: input.profile, ids, since: [...(previousPlan.history?.completed ?? [])].filter(row => previousPlan.programs.some(program => program.code === row.code))[0]?.date ?? previousPlan.history?.completed?.[0]?.date ?? null }) ?? []; } catch { performance = []; }
+        }
+        let owned = new Set(); if (typeof deps.ownedAccessoryIds === 'function' && answer.change !== 'same') { try { owned = new Set(await deps.ownedAccessoryIds(input.profile) ?? []); } catch { owned = new Set(); } }
+        const done = refreshPlan(input, { answer: input.continuation, plan: previousPlan, resolve: deps.resolveExercise, performance, helpers: { owned, historyRefused: refused, isAccessory, rmOf, tooLow: implausiblyLow, noExtraSets: isBodyCompositionGoal(input.goal ?? ''), likes: [profileData?.exercisePreferences, input.intakeAnswers?.exercisePreferences],
+          exclusions: [...rotationExclusions(profileData, input?.intakeAnswers), ...restricted], levelUp: (title, percent, reps, rir, preset) => loadLevelUp({ title, loadType: 'smart-rm', ...(preset ? { smartRmPresetName: preset } : {}) }, percent, reps, rir, input.goal ?? '') } });
+        input = { ...done.input, continuation: { ...input.continuation, applied: done.applied } };
+      }
+      if (typeof deps.noteContinuation === 'function') await deps.noteContinuation({ profile: input.profile, startDate: input.startDate, change: answer.change });
+      sectioned.autoFixes.push({ code: 'continuation_applied', change: answer.change, exercises: input.continuation.applied.swaps.length, doses: input.continuation.applied.doses.length });
+    }
+  }
+  else if (!previousPlan && typeof deps.noteContinuation === 'function' && Array.isArray(input?.templates)) await deps.noteContinuation({ profile: input.profile, startDate: input.startDate, change: 'none' });
   // 711: sources given only by PMID (+ assessment) get title/publicationDate/url/researchBatchIds copied from fresh batches.
   if (Array.isArray(input?.sharedEvidence) && input.sharedEvidence.length && typeof deps.recentResearch === 'function') {
     let batches = [];
@@ -3502,8 +3795,20 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
   const supersetMoves = applySupersetSuggestions(input);
   input = supersetMoves.input;
   sectioned.autoFixes.push(...supersetMoves.notApplied, ...supersetMoves.applied.map(row => ({ code: 'suggestion_accepted', suggestion: row.suggestion })));
+  // 745: pain, prohibitions and illness: one question at most, then the exercises change for the same muscle and the dose gets careful
+  const painAsked = !(isObj(rawInput) && rawInput.fullTables === true) && Array.isArray(draftInput?.templates) ? movementQuestion({ input: draftInput, templates: input.templates, profileData, resolve: deps.resolveExercise }) : null;
+  const usualInput = input, adaptation = painAsked ? { report: null } : adaptToLimitations(input, { text: injuryText, resolve: deps.resolveExercise, exclusions: rotationExclusions(profileData, input?.intakeAnswers) });
+  if (adaptation.input) { input = adaptation.input; injuryText = adaptation.text; }
+  let painPlan = adaptation.report?.out ? { painPlan: adaptation.report.out } : {};
+  if ((isObj(input?.movementReview) || isObj(input?.healthReading) || adaptation.report) && injuryText) input = { ...input, intakeAnswers: { ...(isObj(input.intakeAnswers) ? input.intakeAnswers : {}), injuryLimitations: injuryText } };
+  // 745: circuits (template.circuit, circuit:<template>, circuits:"auto"); without a request only proposals
+  let beforeCircuits = input, circuitFit = {}; const circuitContext = { mild: adaptation.report?.mildEntries ?? null, resolveExercise: deps.resolveExercise, profileData: injuryText ? { ...profileData, injuryLimitations: injuryText } : profileData };
+  let circuits = applyCircuits(beforeCircuits, circuitContext);
+  input = circuits.input;
   const addedEntries = new Set(exerciseMoves.applied.map(row => /^(?:add_ex:([^:]+)|move_ex:[^:]+:\d+:([^:]+))/.exec(row.suggestion)).map((m, i) => m ? (m[1] ?? m[2]) + ':' + exerciseMoves.applied[i].entryId : null).filter(Boolean));
   sectioned.autoFixes.push(...exerciseMoves.notApplied, ...exerciseMoves.applied.map(row => ({ code: 'suggestion_accepted', suggestion: row.suggestion, entryId: row.entryId })));
+  // 745: names the user confirmed as pain-free travel with the plan (preview, write and every later check read this text)
+  if (adaptation.report?.carefulEntries?.size || adaptation.report?.changes?.length) Object.assign(compileCtx, { carefulEntries: adaptation.report.carefulEntries, mildEntries: adaptation.report.mildEntries, usualInput: { ...usualInput, ...(isObj(input.intakeAnswers) ? { intakeAnswers: input.intakeAnswers } : {}) }, setHeirs: adaptation.report.heirs });
   let compiled = compileBuildCycle(input, compileCtx);
   let usedCtx = compileCtx;
   // 707: ambiguous variants with no basis yet → the server itself reads the previous cycle (saved templates of the
@@ -3514,6 +3819,21 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
     const ids = previousPlanRead?.ids instanceof Set ? previousPlanRead.ids : new Set();
     if (ids.size) { usedCtx = { ...compileCtx, preferredActionIds: new Set([...(deps.preferredActionIds instanceof Set ? deps.preferredActionIds : []), ...ids]) }; compiled = compileBuildCycle(input, usedCtx); }
   }
+  // 745: the goal and pain/restrictions are settled before any research; the draft keeps everything sent so far
+  if (!(isObj(rawInput) && rawInput.fullTables === true) && Array.isArray(draftInput?.templates)) {
+    // 745: goal, interview and the previous plan in one round; the preview refuses an incomplete interview anyway, only later
+    let interview = null; const painFirst = painAsked?.status === 'needs_answer' ? painAsked : null; // 745: a question about pain goes in the same round; a stop always stands alone
+    if (typeof deps.interviewAudit === 'function' && (!painAsked || painFirst)) { try { interview = interviewQuestion(await deps.interviewAudit(input)); } catch { interview = null; } }
+    const goalAsked = interview?.sections.includes('goal_focus') ? null : (compiled.args || (!text(input.goal) && typeof deps.profileData === 'function') ? goalQuestion({ goal: input.goal ?? input.intakeAnswers?.primaryGoal ?? deps.primaryGoal, args: compiled.args, undo: goalKey ? ['undo:goal:' + goalKey] : [] }) : null);
+    const asked = painFirst && (interview || continuationAsk) ? joinQuestions([painFirst, interview, goalAsked, continuationAsk]) : painAsked ?? adaptation.report?.nothingLeft ?? (interview || continuationAsk ? joinQuestions([interview, goalAsked, continuationAsk]) : goalAsked);
+    if (asked) {
+      const saved = deps.draftStore ? await deps.draftStore.save({ ...draftInput, _buildMeta: { ...(previous ?? {}), basis: basis.snapshot() } }) : null;
+      const own = { ...(typeof input.profile === 'string' ? { profile: input.profile } : {}), ...(saved ? { cycleDraftRef: saved.cycleDraftRef } : {}) };
+      const bind = call => call ? { ...call, arguments: { ...own, ...call.arguments } } : call;
+      return { tool: 'gm_coach_build_cycle', ...(saved ? { cycleDraftRef: saved.cycleDraftRef, cycleDraftRefExpiresAt: saved.expiresAt } : {}), ...withAskText(asked),
+        ...(asked.question ? { question: { ...asked.question, ...(asked.question.options ? { options: asked.question.options.map(row => row.call ? { ...row, call: bind(row.call) } : row) } : {}) } } : {}), ...(asked.questions ? { questions: asked.questions.map(question => question.options ? { ...question, options: question.options.map(row => row.call ? { ...row, call: bind(row.call) } : row) } : question) } : {}), ...(asked.answerCall ? { answerCall: bind(asked.answerCall) } : {}), ...(asked.nextCall ? { nextCall: bind(asked.nextCall) } : {}), scientificApproval: false, writeReady: false };
+    }
+  }
   // 726: catalog unilateral flags (Speediance runs each set per side) before any time estimate of this call; the same
   // catalog detail gives each exercise's cable setup (arm position, accessories, bench angle) for superset pairing.
   const setupMap = new Map();
@@ -3523,31 +3843,110 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
     for (const holderOf of [...(compiled.args.sessionTemplates ?? []), ...(compiled.args.sessions ?? [])]) for (const exercise of holderOf?.plan?.exercises ?? []) if (Number.isSafeInteger(exercise?.id) && !lookup?.has(exercise.id)) ids.add(exercise.id);
     if (lookup && ids.size) { try { const found = await deps.unilateralLookup([...ids], input?.profile); if (found instanceof Map) for (const [id, row] of found) { const flag = typeof row === 'boolean' ? row : row?.isUnilateral; if (typeof flag === 'boolean') lookup.set(id, flag); if (row && typeof row === 'object' && row.setup) setupMap.set(id, row.setup); } } catch { /* unknown flags: title rule only */ } }
   }
+  // 745: a circuit never pushes a session over the time limit: shorter first, then ordinary sets
+  if (circuits.applied.length && compiled.args && Number.isSafeInteger(input?.maxSessionMinutes)) {
+    const over = args => new Set((args ? checkPlanDraft(args, { primaryGoal: input?.goal, maxSessionMinutes: input.maxSessionMinutes }).issues : []).filter(issue => issue.code === 'time_budget').map(issue => String(issue.sessionId).slice(0, String(issue.sessionId).lastIndexOf('.'))));
+    let late = over(compiled.args), tight = 0; const tooLong = () => circuits.applied.filter(row => late.has(row.templateId));
+    while (tooLong().length && tight < 4) {
+      const dropped = ++tight < 4 ? new Set() : new Set(tooLong().map(row => row.templateId).filter(id => !over(compileBuildCycle(beforeCircuits, usedCtx).args).has(id)));
+      circuitFit = { tight: Math.min(tight, 3), dropped };
+      circuits = applyCircuits(beforeCircuits, { ...circuitContext, ...circuitFit }); input = circuits.input;
+      compiled = compileBuildCycle(input, usedCtx); late = over(compiled.args);
+    }
+  }
   // 739 (live on 1.0.736: supersets needing a cable height change): 736 compared only the declared setupKey labels.
   // Since 738 the preview checks the physical setup (assertSupersetSetupCompatibility) and rejects the whole plan; here the
   // build splits such pairs into separate sets before the preview (same physical rule), with an autoFix note.
+  if (circuits.notes.length) compiled.autoFixes = [...(compiled.autoFixes ?? []), ...circuits.notes];
   if (compiled.args && setupMap.size && typeof unpairIncompatibleSupersets === 'function') {
     const unpaired = unpairIncompatibleSupersets(compiled.args, id => setupMap.get(id) ?? null);
-    if (unpaired.length) compiled.autoFixes = [...(compiled.autoFixes ?? []), ...unpaired];
+    if (unpaired.length) {
+      // 745: every later compile of this call knows the split, also for the dose of the second exercise
+      usedCtx = { ...usedCtx, splitSupersets: new Set(unpaired.map(row => row.key)) };
+      compiled = compileBuildCycle(input, usedCtx);
+      sectioned.autoFixes.push(...unpaired.map(({ key: _k, ...row }) => row));
+    }
+  }
+  // 745: without maxSessionMinutes the session time of the interview or the stored profile limits what the server adds. It never blocks a
+  // plan here: only maxSessionMinutes is checked as an error below.
+  const timeLimit = [input?.maxSessionMinutes, input?.intakeAnswers?.sessionMinutes, profileData?.sessionMinutes].find(Number.isSafeInteger) ?? null;
+  // 744: the same flags for the preview and for the full tables of the stored preview (the minutes differed by 1–2)
+  const fillSides = (args, stored = []) => {
+    const lookup = currentUnilateralLookup(); if (!lookup) return;
+    for (const [id, flag] of Array.isArray(stored) ? stored : []) lookup.set(id, flag);
+    const rows = typeof deps.resolveExercise?.rows === 'function' ? new Map(deps.resolveExercise.rows().map(row => [row.id, row.unilateral])) : new Map();
+    for (const t of args.sessionTemplates ?? []) for (const e of t.plan?.exercises ?? []) if (!lookup.has(e.id) && typeof rows.get(e.id) === 'boolean') lookup.set(e.id, rows.get(e.id));
+  };
+  // 745: one-sided exercises count both sides from the first check, not only after a rotation
+  const overTime = (args, limit = timeLimit) => (args && fillSides(args), checkPlanDraft(args, { primaryGoal: input?.goal, maxSessionMinutes: limit }).issues.filter(issue => issue.code === 'time_budget'));
+  // 745: the default isolation progress never costs the time limit: in a session over it only the load step stays
+  if (compiled.args && timeLimit && compiled.isoTimeSessions?.size) {
+    const over = overTime(compiled.args).filter(issue => compiled.isoTimeSessions.has(issue.sessionId)).map(issue => issue.sessionId);
+    if (over.length) { usedCtx = { ...usedCtx, isoTimeOff: new Set(over) }; compiled = compileBuildCycle(input, usedCtx); }
+  }
+  // 745: still over maxSessionMinutes → the plan is shortened step by step (time-fit.mjs)
+  let timeFit = {}, closedByTime = new Set(); const progDropped = [], budgetDropped = [];
+  const templateOf = sessionId => String(sessionId).slice(0, String(sessionId).lastIndexOf('.')), limitText = Number.isSafeInteger(input?.maxSessionMinutes) ? '' : ', limit z profilu';
+  // blocks the preview would refuse as equal (checked after the rotation of nothing: only the doses count)
+  const equalBlocks = state => Boolean(state.args) && blockTransitionPrecheck(state.args).some(issue => issue.code === 'block_progression_none');
+  // 745: nobody stated any progress and two working blocks would be identical: the preview refuses that, so the server sets the usual progress of
+  // those blocks itself and says so. A block described as holding the dose, or hold:isolation, stays as it is.
+  const mayProgress = Array.isArray(input.blocks) && !(input.acceptSuggestions ?? []).some(id => /^hold:isolation/.test(id)), autoProgress = [];
+  // only the blocks that are equal, one after another: what the coach or the user stated elsewhere stays theirs
+  for (let round = 0; compiled.args && mayProgress && round < input.blocks.length; round++) {
+    const found = blockTransitionPrecheck(compiled.args).map(issue => input.blocks.find(block => block?.blockId === issue.blockId || String(issue.blockId).startsWith(block?.blockId + '-'))?.blockId).filter(Boolean).map(id => 'prog:' + id).filter(id => !(input.acceptSuggestions ?? []).includes(id)); if (!found.length) break;
+    const accept = own => ({ ...own, acceptSuggestions: [...(own.acceptSuggestions ?? []), found[0]] });
+    autoProgress.push(found[0]); beforeCircuits = accept(beforeCircuits); input = accept(input); compiled = compileBuildCycle(input, usedCtx);
+  }
+  if (autoProgress.length) {
+    sectioned.autoFixes.push({ code: 'progress_set_by_server', blocks: autoProgress.map(id => id.slice(5)), note: 'Bloki byłyby identyczne, więc serwer ustawił zwykły progres. Inny progres: blocks[].changes; bez progresu: rejectSuggestions ["prog:<blok>"] (wszystkie: "prog:*").' });
+  }
+  const beforeFit = { input, circuits, beforeCircuits, usedCtx, compiled };
+  for (const margin of [0, 2, 4, 6, 9, 12]) {
+    if (margin) { ({ input, circuits, beforeCircuits, usedCtx, compiled } = beforeFit); timeFit = {}; closedByTime = new Set(); progDropped.length = 0; budgetDropped.length = 0; }
+    if (margin && !Number.isSafeInteger(input?.maxSessionMinutes)) break;
+  if (compiled.args && Number.isSafeInteger(input?.maxSessionMinutes) && Array.isArray(beforeCircuits.templates) && typeof deps.resolveExercise?.rows === 'function') {
+    const quiet = { overrideAuthorizes: undefined, recordOverride: undefined, appliedOut: undefined }, usual = usedCtx.usualInput;
+    const contextFor = twins => ({ ...usedCtx, ...(usual ? { usualInput: twins.reduce((own, change) => change(own), withEntryIds(usual)) } : {}) });
+    const build = (next, twins) => { const own = applyCircuits(next, { ...circuitContext, ...circuitFit }), out = compileBuildCycle(own.input, { ...contextFor(twins), ...quiet }); if (out.args) fillSides(out.args); return { compiled: out, circuits: own }; };
+    const problemsOf = state => state.compiled.issues.filter(issue => issue.code !== 'block_progression_none').length + (state.compiled.args ? checkPlanDraft(state.compiled.args, { primaryGoal: input?.goal }).issueCount : 0);
+    // accepted progress and extra sets give way first (below), so only the plan without them decides whether anything is shortened
+    const extras = (input.acceptSuggestions ?? []).filter(id => /^(?:prog|add_set):/.test(id)), plain = extras.length ? { ...beforeCircuits, acceptSuggestions: beforeCircuits.acceptSuggestions.filter(id => !extras.includes(id)) } : beforeCircuits;
+    const start = extras.length ? build(plain, []) : { compiled, circuits };
+    if (start.compiled.args && overTime(start.compiled.args, Math.max(1, input.maxSessionMinutes - margin)).length) {
+      const fitted = fitToTime({ input: plain, state: start, build, secondsOf: longestSeconds, problemsOf, limit: Math.max(1, input.maxSessionMinutes - margin), resolve: deps.resolveExercise, rows: deps.resolveExercise.rows(), exclusions: [...rotationExclusions(profileData, input?.intakeAnswers), ...restricted], preference: [profileData?.supersetPreferences, input?.intakeAnswers?.supersetPreferences].filter(Boolean).join(' '), goal: input?.goal ?? deps.primaryGoal ?? '', wanted: askedFor(input, profileData) });
+      if (fitted.notes.length) {
+        beforeCircuits = extras.length ? { ...fitted.input, acceptSuggestions: [...(fitted.input.acceptSuggestions ?? []), ...extras.filter(id => !/^add_set:/.test(id) || fitted.input.templates.some(t => id.startsWith('add_set:' + t?.templateId + ':') && t.exercises.some(e => e?.entryId === Number(id.split(':')[2]))))] } : fitted.input;
+        circuits = applyCircuits(beforeCircuits, { ...circuitContext, ...circuitFit }); input = circuits.input; usedCtx = contextFor(fitted.twins);
+        compiled = compileBuildCycle(input, usedCtx); if (circuits.notes.length) compiled.autoFixes = [...(compiled.autoFixes ?? []), ...circuits.notes];
+        closedByTime = fitted.closed; timeFit = { timeFit: timeFitText({ notes: fitted.notes, limit: input.maxSessionMinutes }) };
+      }
+    }
   }
   // 726: an accepted superset pair is the user's confirmation of that setup: remembered per profile (catalog variant ids).
-  if (compiled.args && supersetMoves.applied.length && typeof deps.keepSupersetPairs === 'function') {
+  if (!margin && compiled.args && supersetMoves.applied.length && typeof deps.keepSupersetPairs === 'function') {
     const pairs = supersetMoves.applied.map(row => { const t = (compiled.args.sessionTemplates ?? []).find(x => x.templateId === row.templateId); const ids = row.entries.map(entry => t?.plan?.exercises?.find(e => e.entryId === entry)?.actionLibraryId); return ids.every(Number.isSafeInteger) ? ids : null; }).filter(Boolean);
     if (pairs.length) { try { await deps.keepSupersetPairs(pairs, input?.profile); } catch { /* memory is best effort */ } }
   }
-  const progDropped = [];
+
+
+  const dropAddSet = (id, issue) => { budgetDropped.push({ code: 'suggestion_not_applied', suggestion: id, reason: `time_budget: ${issue.sessionId} ok. ${issue.estimatedWorkMinutes} min > ${issue.maxSessionMinutes} min${limitText}` }); input = { ...input, acceptSuggestions: input.acceptSuggestions.filter(other => other !== id) }; compiled = compileBuildCycle(input, usedCtx); };
+  const addSetOver = (over, only = () => true) => [...input.acceptSuggestions].reverse().map(id => { const [, t, entry] = /^add_set:([A-Za-z0-9._-]+):(\d+)/.exec(String(id)) ?? [], issue = t && over.filter(row => templateOf(row.sessionId) === t).at(-1); return issue && only(t, Number(entry)) ? { id, issue } : null; }).find(Boolean);
+  // 745: main lifts go first: an accepted extra set of an isolation gives way before a session loses the whole progress step
+  const isolationSet = (t, entry) => ISOLATION_PATTERNS.has(movementPattern(compiled.args?.sessionTemplates?.find(row => row.templateId === t)?.plan?.exercises?.find(row => row.entryId === entry)?.title ?? '').pattern);
   // 713: the time limit is hard also for accepted prog:* — a session over it gets only time-free levers (RIR −1, %1RM),
   // else no prog in that session (reported in notApplied with the time). Never needs_fixes because of prog.
-  if (compiled.args && Number.isSafeInteger(input?.maxSessionMinutes) && (input.acceptSuggestions ?? []).some(id => /^prog:/.test(id))) {
+  if (compiled.args && timeLimit && (input.acceptSuggestions ?? []).some(id => /^prog:/.test(id))) {
     const progModes = new Map();
-    for (let round = 0; round < 8; round++) {
-      const over = checkPlanDraft(compiled.args, { primaryGoal: input?.goal, maxSessionMinutes: input.maxSessionMinutes }).issues.filter(issue => issue.code === 'time_budget' && (input.acceptSuggestions ?? []).includes('prog:' + String(issue.sessionId).slice(String(issue.sessionId).lastIndexOf('.') + 1)));
+    for (let round = 0; round < 24 && compiled.args; round++) {
+      const over = overTime(compiled.args).filter(issue => (input.acceptSuggestions ?? []).includes('prog:' + String(issue.sessionId).slice(String(issue.sessionId).lastIndexOf('.') + 1)));
       const next = over.filter(issue => progModes.get(issue.sessionId) !== 'skip');
       if (!next.length) break;
+      const extra = addSetOver(next.filter(issue => progModes.get(issue.sessionId) === 'cheap'), isolationSet); if (extra) { dropAddSet(extra.id, extra.issue); continue; }
       for (const issue of next) {
         const mode = PROG_MODE_NEXT[progModes.get(issue.sessionId) ?? 'full'] ?? 'skip';
         progModes.set(issue.sessionId, mode);
-        if (mode === 'skip') progDropped.push({ code: 'suggestion_not_applied', suggestion: 'prog:' + String(issue.sessionId).slice(String(issue.sessionId).lastIndexOf('.') + 1), reason: `time_budget: ${issue.sessionId} ok. ${issue.estimatedWorkMinutes} min > ${issue.maxSessionMinutes} min (prog pominięty w tej sesji)` });
+        if (mode === 'skip') progDropped.push({ code: 'suggestion_not_applied', suggestion: 'prog:' + String(issue.sessionId).slice(String(issue.sessionId).lastIndexOf('.') + 1), reason: `time_budget: ${issue.sessionId} ok. ${issue.estimatedWorkMinutes} min > ${issue.maxSessionMinutes} min${limitText} (prog pominięty w tej sesji)` });
       }
       usedCtx = { ...usedCtx, progModes };
       compiled = compileBuildCycle(input, usedCtx);
@@ -3556,20 +3955,42 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
     if (trimmed.length) progDropped.push({ code: 'isolation_rest_shortened', sessions: trimmed, note: 'Limit czasu: przerwy izolacji skrócone (min. 60 s, bez przerw przed drop setem), zanim progresja została ograniczona.' });
   }
   // 712: an accepted add_set that pushes its session over maxSessionMinutes is not applied (last accepted first) and reported.
-  const budgetDropped = [];
-  const templateOf = sessionId => String(sessionId).slice(0, String(sessionId).lastIndexOf('.'));
-  if (compiled.args && Number.isSafeInteger(input?.maxSessionMinutes) && Array.isArray(input.acceptSuggestions)) {
-    for (let round = 0; round < 16; round++) {
-      const over = checkPlanDraft(compiled.args, { primaryGoal: input?.goal, maxSessionMinutes: input.maxSessionMinutes }).issues.filter(issue => issue.code === 'time_budget');
-      const overTemplates = new Map(over.map(issue => [templateOf(issue.sessionId), issue]));
-      const victim = [...input.acceptSuggestions].reverse().find(id => typeof id === 'string' && overTemplates.has(/^add_set:([A-Za-z0-9._-]+):/.exec(id)?.[1]));
-      if (!victim) break;
-      const issue = overTemplates.get(/^add_set:([A-Za-z0-9._-]+):/.exec(victim)[1]);
-      budgetDropped.push({ code: 'suggestion_not_applied', suggestion: victim, reason: `time_budget: ${issue.sessionId} ok. ${issue.estimatedWorkMinutes} min > ${issue.maxSessionMinutes} min` });
-      input = { ...input, acceptSuggestions: input.acceptSuggestions.filter(id => id !== victim) };
-      compiled = compileBuildCycle(input, usedCtx);
-    }
+  if (compiled.args && timeLimit && Array.isArray(input.acceptSuggestions)) for (let round = 0; round < 16 && compiled.args; round++) {
+    const hit = addSetOver(overTime(compiled.args)); if (!hit) break; dropAddSet(hit.id, hit.issue);
   }
+    // the default progress of the isolations gives way here too, when the shortened plan still leaves no minute for it
+    const late = compiled.args && Number.isSafeInteger(input?.maxSessionMinutes) ? overTime(compiled.args).map(issue => issue.sessionId) : [];
+    if (late.some(id => compiled.isoTimeSessions?.has(id))) { usedCtx = { ...usedCtx, isoTimeOff: new Set([...(usedCtx.isoTimeOff ?? []), ...late]) }; compiled = compileBuildCycle(input, usedCtx); }
+    if (compiled.args && Number.isSafeInteger(input?.maxSessionMinutes) && timeFit.timeFit && overTime(compiled.args).length) continue;
+    // an accepted progress that no longer fits anywhere would leave equal blocks: the plan is shortened by a few minutes more
+    const heldByTime = (usedCtx.isoTimeOff?.size > 0 && (beforeFit.input.acceptSuggestions ?? []).some(id => /^prog:/.test(id))) || progDropped.some(row => /^prog:/.test(row.suggestion ?? '') || row.code === 'isolation_rest_shortened') || compiled.autoFixes?.some(fix => fix.code === 'progression_held' && fix.heldRows?.some(row => row.timeLimited));
+    if (!heldByTime || !equalBlocks(compiled)) break;
+  }
+  // 745: an accepted progress whose usual levers are used up (a reduction without added sets, only isolations after a restriction, a very short
+  // session) still gets a real one: heavier with fewer repetitions, a shorter rest of isolations, a repetition more. The check itself is unchanged.
+  const stated = (input.acceptSuggestions ?? []).some(id => /^prog:/.test(id));
+  if (compiled.args && (stated || mayProgress)) for (let round = 0; round < 6 && equalBlocks(compiled); round++) {
+    const next = furtherProgress(input, compiled.args, blockTransitionPrecheck(compiled.args).map(issue => issue.blockId), usedCtx.carefulEntries);
+    let better = null;
+    for (const blocks of next) {
+      const trial = compileBuildCycle({ ...input, blocks }, { ...usedCtx, overrideAuthorizes: undefined, recordOverride: undefined, appliedOut: undefined });
+      if (!trial.args || trial.issues.length > compiled.issues.length || (Number.isSafeInteger(input.maxSessionMinutes) && overTime(trial.args).length) || blockTransitionPrecheck(trial.args).length >= blockTransitionPrecheck(compiled.args).length) continue;
+      better = blocks; break;
+    }
+    if (!better) break;
+    input = { ...input, blocks: better }; compiled = compileBuildCycle(input, usedCtx);
+    if (!stated && !round) sectioned.autoFixes.push({ code: 'progress_set_by_server', note: 'Bloki byłyby identyczne, więc serwer ustawił najmniejszy realny progres. Inny progres: blocks[].changes; bez progresu: rejectSuggestions ["prog:<blok>"] (wszystkie: "prog:*").' });
+  }
+  // 745: wrist flexion and extension by default; decided last, so accepted sets and progress keep their time
+  const forearmHelpers = { rankOf: row => rankOfEntry(row, deps.resolveExercise), compile: next => compileBuildCycle(next, { ...usedCtx, overrideAuthorizes: undefined, recordOverride: undefined }), minutesOf: args => longestSessions(args),
+    overLimit: args => new Set(overTime(args).map(issue => templateOf(issue.sessionId))), muscleOf: title => movementPattern(title).muscle };
+  const forearmGoal = input?.goal ?? deps.primaryGoal ?? '';
+  // 745: „almost the same” adds nothing the previous plan did not have
+  const forearms = decideForearms({ closed: closedByTime, input: previousPlan && input.continuation?.change === 'same' ? { ...input, acceptSuggestions: [...(input.acceptSuggestions ?? []), 'hold:forearms'] } : input, compiled, goalFits: ['hypertrophy', 'strength'].includes(goalClass(forearmGoal)) || (goalClass(forearmGoal) === 'mixed' && /sił|strength|hipertrof|hypertroph|mięś|muscle/iu.test(forearmGoal)),
+    catalogRows: typeof deps.resolveExercise?.rows === 'function' ? deps.resolveExercise.rows() : [], exclusions: usedCtx.unitExclusions ?? [], profileTexts: [profileData, input?.intakeAnswers], limit: timeLimit, preferredIds: usedCtx.preferredActionIds, careful: isCarefulStart(compileCtx), healed: Boolean(injuryText) && readLimitations(injuryText).recovered, helpers: forearmHelpers });
+  if (forearms.pain) painPlan = { painPlan: { ...painPlan.painPlan, forearms: 'Domyślnych ćwiczeń przedramion nie dodaję, bo nadgarstek, łokieć lub przedramię jest zgłoszone jako bolące. Gdy przestanie boleć, powiedz „już nie boli”: wrócą, najpierw lżej. (movementReview.recovered:true)' } };
+  if (forearms.rows.length) { input = addForearmRows(input, forearms.rows, forearmHelpers); compiled = forearms.compiled; }
+  if (forearms.fix) compiled.autoFixes.push(forearms.fix);
   const appliedSuggestions = { ...compileCtx.appliedOut };
   compiled.autoFixes.push(...progDropped, ...budgetDropped);
   if (previousPlanRead) compiled.autoFixes.unshift({ code: 'previous_plan_variants_read', programCodes: previousPlanRead.codes?.length ?? 0, actionLibraryIds: previousPlanRead.ids?.size ?? 0, ...(previousPlanRead.status ? { status: previousPlanRead.status } : {}) });
@@ -3606,23 +4027,45 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
   // 740 (live 1.0.739: fullTables showed the plan WITHOUT rotation while cyclePreviewId held the rotated one): one rotation
   // function for tables and preview; after a preview the tables come from exactly the previewed plan (digest checked).
   const rotationPref = rotationPreference(input), planGoal = input?.goal ?? deps.primaryGoal ?? '';
-  const rotationOptions = { resolveExercise: deps.resolveExercise, preference: rotationPref, exclusions: rotationExclusions(profileData, input?.intakeAnswers), oneRepMaxOf: row => oneRepMaxOf({ oneRepMaxLayers: oneRepMaxLayersList }, row), goal: planGoal, customizeLoads: Array.isArray(input?.acceptSuggestions) && input.acceptSuggestions.includes('loads:customize'),
+  const rotationOptions = { resolveExercise: deps.resolveExercise, preference: rotationPref, exclusions: [...rotationExclusions(profileData, input?.intakeAnswers), ...restricted], oneRepMaxOf: row => oneRepMaxOf({ oneRepMaxLayers: oneRepMaxLayersList }, row), goal: planGoal, customizeLoads: Array.isArray(input?.acceptSuggestions) && input.acceptSuggestions.includes('loads:customize'),
+    ...(input.continuation?.applied && previousPlan && input.continuation.change !== 'same' ? { extraAccessories: input.continuation.applied.owned ?? [], avoidKeys: new Set(previousPlan.programs.flatMap(program => [...program.mainDoses.map(row => row.actionLibraryId), ...[...program.warmup, ...program.stretching].map(row => row.exercise)]).map(id => deps.resolveExercise(id)).filter(row => row?.status === 'resolved').map(row => titleKey(row.groupTitle ?? row.title))) } : {}),
     preferredIds: new Set([...(deps.preferredActionIds instanceof Set ? deps.preferredActionIds : []), ...(sectioned.previousIds ?? [])]) };
   // 742: what the choice of replacements depends on; the same key = the replacements of the last preview stay
   const pinKey = compiled.args ? createHash('sha256').update(JSON.stringify([rotationPref.parts, rotationOptions.exclusions.map(rule => rule.id), planGoal, oneRepMaxLayersList.slice(0, 3), (compiled.args.sessionTemplates ?? []).map(t => [t.templateId, (t.plan?.exercises ?? []).map(e => [e.entryId, e.actionLibraryId, e.section, e.loadType]), t.plan?.supersetBlocks ?? null]), (compiled.args.blocks ?? []).map(b => [b.blockId, b.weeks, b.templateIds ?? null])])).digest('hex') : null;
   const keptPins = basis.pins?.key === pinKey ? basis.pins : null;
-  // 744: the same flags for the preview and for the full tables of the stored preview (the minutes differed by 1–2)
-  const fillSides = (args, stored = []) => {
-    const lookup = currentUnilateralLookup(); if (!lookup) return;
-    for (const [id, flag] of Array.isArray(stored) ? stored : []) lookup.set(id, flag);
-    const rows = typeof deps.resolveExercise?.rows === 'function' ? new Map(deps.resolveExercise.rows().map(row => [row.id, row.unilateral])) : new Map();
-    for (const t of args.sessionTemplates ?? []) for (const e of t.plan?.exercises ?? []) if (!lookup.has(e.id) && typeof rows.get(e.id) === 'boolean') lookup.set(e.id, rows.get(e.id));
-  };
-  const rotate = asked => {
-    const reverted = new Map([...(keptPins?.reverted ?? []), ...asked]);
-    const out = applyAccessoryRotation(compiled.args, { ...rotationOptions, reverted, pins: keptPins ? new Map(keptPins.rows.map(row => [row.slot, row])) : null });
+  const banned = new Map(), slowSlots = new Map(); // 745: replacements that pushed a session over the time limit; kept for every later rotate of this call
+  const rotateOnce = asked => {
+    const reverted = new Map([...(keptPins?.reverted ?? []), ...slowSlots, ...asked]);
+    const out = applyAccessoryRotation(compiled.args, { ...rotationOptions, reverted, banned, pins: keptPins ? new Map(keptPins.rows.map(row => [row.slot, row])) : null });
+    out.args = applyReturnWeek(out.args, compiled.returnWeek); // 745: after the rotation, so the week is not a rotation block
+    const limited = limitPlan(out.args, usedCtx, planGoal); out.args = limited.args; out.report.machineLimit = limited.rows; // 745: the replacements have their own 1RM
     // the minutes of the tables need the one-/two-sided flag of every new exercise
     if (out.report.applied.length) fillSides(out.args);
+    return out;
+  };
+  const rotate = asked => {
+    let out = rotateOnce(asked); if (!timeLimit || !out.report.applied.length) return out;
+    const splitId = id => { const text = String(id), dot = text.lastIndexOf('.'); return [text.slice(0, dot), text.slice(dot)]; };
+    const before = new Set(overTime(applyReturnWeek(compiled.args, compiled.returnWeek)).map(issue => issue.sessionId));
+    // sessions that only the rotation made too long
+    const late = () => { const own = new Map(out.report.applied.map(row => [row.cloneId, row.templateId])); return overTime(out.args).filter(issue => { const [t, block] = splitId(issue.sessionId); return own.has(t) && !before.has(own.get(t) + block); }); };
+    for (let round = 0; round < 24; round += 1) {
+      const [issue] = late(); if (!issue) break;
+      const [cloneId] = splitId(issue.sessionId), swaps = out.report.applied.filter(row => row.cloneId === cloneId && !row.mode);
+      const source = compiled.args.sessionTemplates.find(t => t.templateId === out.report.applied.find(row => row.cloneId === cloneId).templateId);
+      // the position whose old exercise saves most minutes gets another replacement, after three tries its old exercise
+      const minutesWithout = swap => { const trial = { ...out.args, sessionTemplates: out.args.sessionTemplates.map(t => t.templateId !== cloneId ? t : { ...t, plan: { ...t.plan, exercises: t.plan.exercises.map(e => e.entryId === swap.entryId ? source.plan.exercises.find(x => x.entryId === e.entryId) ?? e : e) } }) }; return overTime(trial).find(row => row.sessionId === issue.sessionId)?.estimatedWorkMinutes ?? 0; };
+      const ranked = swaps.map(swap => ({ swap, minutes: minutesWithout(swap) })).sort((x, y) => x.minutes - y.minutes), worst = ranked[0]?.swap;
+      const slotsOf = worst && round < 16 ? [worst] : out.report.applied.filter(row => row.cloneId === cloneId);
+      for (const swap of slotsOf) {
+        const slot = swap.templateId + '|' + swap.entryId, used = out.args.sessionTemplates.find(t => t.templateId === cloneId)?.plan.exercises.find(e => e.entryId === swap.entryId)?.actionLibraryId, list = banned.get(slot) ?? new Set();
+        if (slotsOf.length === 1 && swap === worst && list.size < 3 && !list.has(used)) { list.add(used); banned.set(slot, list); }
+        else slowSlots.set(slot, 'zamienniki wydłużały sesję ponad limit ' + timeLimit + ' min');
+      }
+      out = rotateOnce(asked);
+    }
+    out.report.timeKept = banned.size || slowSlots.size ? 'Zamienniki dobrano tak, by sesje mieściły się w ' + timeLimit + ' min.' : null;
+    const rest = overTime(out.args); if (rest.length) out.report.overLimit = 'Ponad limit ' + timeLimit + ' min: ' + rest.map(issue => issue.sessionId + ' (ok. ' + issue.estimatedWorkMinutes + ' min)').join(', ') + '. Powiedz o tym użytkownikowi.';
     return out;
   };
   if (isObj(rawInput) && rawInput.fullTables === true && compiled.args && !compiled.issues.some(issue => /^(build_|exercise_|cycle_)/.test(issue.code))) {
@@ -3650,6 +4093,7 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
   if (!scienceSkipped && compiled.args && Array.isArray(input.sharedEvidence) && typeof deps.precheckEvidence === 'function') {
     compiled.issues.push(...deps.precheckEvidence(input.sharedEvidence, input.sharedDecisionEvidence));
   }
+  compiled.issues.push(...continuationFixes);
   const check = compiled.args ? checkPlanDraft(compiled.args, { primaryGoal: input?.goal, maxSessionMinutes: input?.maxSessionMinutes }) : { issues: [], issueGroups: [], warnings: [] };
   const issues = groupPercentReasonIssues([...compiled.issues, ...check.issues.filter(issue => !compiled.issues.some(other => JSON.stringify(other) === JSON.stringify(issue)))]);
   const qualityOpts = { goal: input.goal ?? deps.primaryGoal ?? '', priorities: input.priorities ?? [], inputBlocks: input.blocks, previousMain: sectioned.sectionBaselines };
@@ -3675,15 +4119,15 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
     const progSuggestions = [];
     // 711: progression proposals per flat working block (prog:<blockId>), simulated like an acceptance.
     const accepted711 = new Set(accepted);
-    const progBlocks = [...new Set(quality.warnings.filter(row => row.code === 'progression_flat' || row.code === 'continuation_flat' || row.code === 'progression_missing').flatMap(row => row.blocks ?? []))];
+    const heldNow = heldBlocks(input).all, progBlocks = [...new Set(quality.warnings.filter(row => row.code === 'progression_flat' || row.code === 'continuation_flat' || row.code === 'progression_missing').flatMap(row => row.blocks ?? []))];
     for (const blockId of progBlocks) {
       const id = 'prog:' + blockId;
-      if (accepted711.has(id) || progSuggestions.length >= 8) continue;
+      if (accepted711.has(id) || heldNow.has(blockId) || progSuggestions.length >= 8) continue; // 745: a refused progress is not offered again
       const sim = compileBuildCycle({ ...input, acceptSuggestions: [...accepted, id] }, simCtx);
       const hit = sim.autoFixes.find(fix => fix.code === 'suggestion_accepted' && fix.suggestion === id);
       if (!sim.args || !hit?.changes) continue;
       const block = sim.args.blocks.find(row => row.blockId === blockId);
-      const { examples } = progressionChangesFor(compiled.args.sessionTemplates, { ...block, changes: (compiled.args.blocks.find(row => row.blockId === blockId)?.changes ?? []) }, hit.step, qualityOpts.goal);
+      const { examples } = progressionChangesFor(compiled.args.sessionTemplates, { ...block, changes: (compiled.args.blocks.find(row => row.blockId === blockId)?.changes ?? []) }, hit.step, qualityOpts.goal, undefined, { settled: compiled.settled, careful: compileCtx.carefulEntries });
       const flatRow = quality.warnings.find(row => (row.blocks ?? []).includes(blockId) && row.code !== 'progression_missing');
       progSuggestions.push({ id, code: flatRow?.code ?? 'progression_missing', proposal: `${blockId}: progresja ${hit.changes} ćwiczeń głównych (np. ${examples.join('; ')})`, reason: flatRow?.code === 'continuation_flat' ? 'dawka jak w poprzednim planie' : 'bez progresji vs poprzedni blok' + ((quality.warnings.find(row => row.code === 'progression_flat')?.claimed ?? []).some(text => text.startsWith(blockId + ':')) ? ' (opis deklaruje progres)' : '') });
     }
@@ -3732,7 +4176,7 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
     const limit = Number.isSafeInteger(input.maxSessionMinutes) ? input.maxSessionMinutes : null;
     const base = minutesOf(compiled.args);
     const simCtx = { ...usedCtx, overrideAuthorizes: undefined, recordOverride: undefined, appliedOut: undefined };
-    const sim = id => { const moved = applyExerciseSuggestions({ ...draftInput, acceptSuggestions: [...accepted, id] }, deps.resolveExercise); if (moved.notApplied.length) return null; const c = compileBuildCycle(moved.input, simCtx); return c.args && !c.issues.length ? minutesOf(c.args) : null; };
+    const sim = id => { const moved = applyExerciseSuggestions({ ...draftInput, acceptSuggestions: [...accepted, id] }, deps.resolveExercise); if (moved.notApplied.length) return null; const c = compileBuildCycle(addForearmRows(moved.input, forearms.rows, forearmHelpers), simCtx); return c.args && !c.issues.length ? minutesOf(c.args) : null; };
     // 718: a proposal that adds volume must leave its target session with a margin (≈ limit −8%, e.g. ≤82 of 90 min) and no
     // other session over the limit.
     const margin = limit ? Math.floor(limit * 0.92) : null;
@@ -3747,7 +4191,7 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
       if (tight.size) {
         let confirmedPairs = new Set();
         try { confirmedPairs = typeof deps.confirmedSupersetPairs === 'function' ? (await deps.confirmedSupersetPairs(input?.profile)) ?? new Set() : new Set(); } catch { /* none */ }
-        const proposed = proposeSupersets(compiled.args, { setupOf: exercise => setupMap.get(exercise.id) ?? null, templateIds: tight, preference: profileData?.supersetPreferences, confirmedPairs });
+        const proposed = proposeSupersets(compiled.args, { setupOf: exercise => setupMap.get(exercise.id) ?? null, templateIds: tight, preference: profileData?.supersetPreferences, confirmedPairs, keepApart: (a, b) => goalClass(input?.goal ?? deps.primaryGoal ?? '') === 'strength' && [a, b].every(exercise => exercise.sets[0]?.unit === 'reps' && trainingOrderRank(exercise.title) === 1) });
         // a separate list (needsAttention.supersets): options for the user, not a new round of balance/progression proposals
         // 739: only physically compatible pairs are offered (the preview rejects pairs with an unknown/different setup).
         for (const row of proposed.suggestions.filter(row => !accepted.includes(row.id) && !/potwierdzona wcześniej/.test(row.reason ?? ''))) { const t = row.id.split(':')[1]; supersetOffers.push({ ...row, proposal: row.proposal + ` (≈−${row.savedMinutes} min; ${t} ${base.get(t)} min, limit ${limit})` }); }
@@ -3887,9 +4331,13 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
   const mainExercises = (compiled.args?.sessionTemplates ?? []).reduce((sum, t) => sum + (t.plan?.exercises ?? []).filter(e => e.section === 'main').length, 0);
   const goalSuggestion = compiled.args ? goalSuggestionFor({ goal: input?.goal, profileGoal: profileData?.primaryGoal, progressionHeld: new Set(compiled.autoFixes.filter(fix => fix.code === 'progression_held').flatMap(fix => fix.heldRows ?? []).filter(row => !row.timeLimited).map(row => row.templateId + ':' + row.entryId)).size, mainExercises, maxSessionMinutes: input?.maxSessionMinutes, accepted: accepted718 }) : null;
   const coachDisagreement = compiled.args && !goalSuggestion ? coachDisagreementFor(compiled.args, input) : null;
-  const extraOut = { ...(supersetOffers.length ? { supersets: supersetOffers.slice(0, 8), supersetsInstruction: 'Superserie zgodne z ustawieniem wyciągu (mata + wyciąg albo ta sama wysokość i akcesoria) dla sesji przy limicie czasu. Pokaż jako klikane opcje; przyjęte: acceptSuggestions:["superset:…"]. requiresUserConfirmation = najpierw zadaj pytanie z question.' } : {}), ...(coachDisagreement ? { coachDisagreement } : {}), ...(goalSuggestion ?{ goalSuggestion: { ...goalSuggestion, instruction: 'Zaproponuj jako klikaną opcję (przyjmij / zostaw cel). Przyjęte: acceptSuggestions:["' + goalSuggestion.id + '"]. Nigdy automatycznie; zmiana celu w profilu tylko osobno, za zgodą.' } } : {}),...(timedDoses.length ? { timedDoses: timedDoses.slice(0, 12), timedDosesNote: `Start = poprzedni plan (nie niżej), +s/blok wg ${timedStep.source}; deload: 1. szczebel profilu albo −35%; limit sesji: bez wydłużania.` } : {}), ...(notApplied.length ? { notApplied: notApplied.slice(0, 10) } : {}), ...(progressionHeld.length ? { progressionHeld: progressionHeld.slice(0, 10), ...(progressionHeld.length > 10 ? { progressionHeldOmitted: progressionHeld.length - 10 } : {}), progressionHeldNote: 'Bez progresu vs poprzedni blok: dźwignie wyczerpane (RIR ≤1, powt. u granicy, %1RM wyżej tylko >2 powt. mniej); limit czasu = bez serii/powt.' } : {}), ...(balanceFix ? { balanceFix } : {}),
+  const circuitOffers = circuits.proposals.filter(row => row.main);
+  const extraOut = { ...(circuitOffers.length ? { circuits: circuitOffers.slice(0, 4).map(({ id, proposal, reason }) => ({ id, proposal, reason })), circuitsInstruction: 'Obwód pasuje do celu. Zdecyduj jak trener i uzasadnij jednym zdaniem; przyjęty: acceptSuggestions:["circuit:…"], rezygnacja: circuits:"off".' } : {}), ...(supersetOffers.length ? { supersets: supersetOffers.slice(0, 8), supersetsInstruction: 'Superserie zgodne z ustawieniem wyciągu (mata + wyciąg albo ta sama wysokość i akcesoria) dla sesji przy limicie czasu. Pokaż jako klikane opcje; przyjęte: acceptSuggestions:["superset:…"]. requiresUserConfirmation = najpierw zadaj pytanie z question.' } : {}), ...(coachDisagreement ? { coachDisagreement } : {}), ...(goalSuggestion ?{ goalSuggestion: { ...goalSuggestion, instruction: 'Zaproponuj jako klikaną opcję (przyjmij / zostaw cel). Przyjęte: acceptSuggestions:["' + goalSuggestion.id + '"]. Nigdy automatycznie; zmiana celu w profilu tylko osobno, za zgodą.' } } : {}),...(timedDoses.length ? { timedDoses: timedDoses.slice(0, 12), timedDosesNote: `Start = poprzedni plan (nie niżej), +s/blok wg ${timedStep.source}; deload: 1. szczebel profilu albo −35%; limit sesji: bez wydłużania.` } : {}), ...(notApplied.length ? { notApplied: notApplied.slice(0, 10) } : {}), ...(progressionHeld.length ? { progressionHeld: progressionHeld.slice(0, 10), ...(progressionHeld.length > 10 ? { progressionHeldOmitted: progressionHeld.length - 10 } : {}), progressionHeldNote: 'Bez progresu vs poprzedni blok: dźwignie wyczerpane (RIR ≤1, powt. u granicy, %1RM wyżej tylko >2 powt. mniej); limit czasu = bez serii/powt.' } : {}), ...(balanceFix ? { balanceFix } : {}),
     // 717: each holiday session with 1–2 ready move variants (date, weekday, neighbours checked) accepted by key.
     ...(holidays.length ? { holidays: holidayVariants.slice(0, 10).map(row => ({ session: `${row.date} ${row.holiday} ${row.sessionId}`, variants: [...row.variants, row.skip] })), holidaysNote: 'Zapytaj, czy przesunąć albo pominąć sesję (klikane warianty move:<sesja>:<data> / skip:<sesja>:<data>). Przyjęty wariant: acceptSuggestions:["<key>"] — serwer przesunie sesję w harmonogramie albo (skip) wytnie ją i zapisze wyjątek scheduleExceptions dla tego tygodnia (bez userOverride). Nie blokuje.' } : {}) };
+  // 745: reduction/recomposition keeps the dose (no extra sets); a proposal never adds an exercise the user would have to be asked about
+  const nameIn = id => { let hit = null; try { hit = deps.resolveExercise?.(Number(id)); } catch { hit = null; } return hit?.groupTitle ?? hit?.title ?? null; };
+  suggestions.splice(0, suggestions.length, ...suggestions.filter(row => { const add = /^add_ex:[^:]+:(\d+)/.exec(row.id), name = add ? nameIn(add[1]) : null; const wrists = /^add_set:([^:]+):(\d+)/.exec(row.id); return !(isBodyCompositionGoal(input?.goal) && /^add_(?:set|ex):/.test(row.id)) && !(wrists && forearms.rows.some(own => own.templateId === wrists[1] && own.entryId === Number(wrists[2]))) && !(name && !movementAllowed(injuryText, name)); }));
   const attention = suggestions.length || balanceLeft.length || regressions.length || Object.keys(extraOut).length ? { needsAttention: { ...regressionOut, ...extraOut, status: suggestions.length || regressions.length || notApplied.length || holidays.length || goalSuggestion ? 'needs_attention' : 'info', suggestions: verbose ? suggestions : suggestions.map(({ id, proposal, reason }) => ({ id, proposal, reason })),
     ...(balanceLeft.length ? { info: (suggestions.length ? 'Po przyjęciu wszystkich propozycji nadal: ' : 'Balans nadal słaby (bez dalszych propozycji): ') + balanceLeft.slice(0, 6).join('; ') + '. Tylko informacja.' } : {}),
     ...(suggestions.length ? { instruction: 'Nie blokuje. To wszystkie propozycje naraz: serwer policzył stan po przyjęciu wszystkich, a po przyjęciu nie doda nowych tej samej klasy. Pokaż je użytkownikowi razem z podglądem (krótko: problem → propozycja). Przyjmij tylko te, które użytkownik wybierze: gm_coach_build_cycle z cycleDraftRef + acceptSuggestions:["<id>"]. Nie zmieniaj planu bez jego zgody.' } : {}) } } : {};
@@ -3898,6 +4346,8 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
     ? buildScienceSkeleton(compiled.args, { preflight: deps.preflight ? plan => deps.preflight({ ...plan, primaryGoal: input.goal ?? deps.primaryGoal }) : undefined, provided: input.sharedDecisionEvidence, library: deps.library,
       nutritionKnown: nutritionKnownStatus === null ? null : nutritionKnownStatus === 'known' })
     : null;
+  // 745: a session the science stage cannot read is a fault of the plan, never an empty list of missing decisions
+  if (skeleton?.errorCount && !issues.length && typeof deps.preflight === 'function') for (const row of skeleton.errors) issues.push({ code: 'science_scope_error', sessionId: row.sessionId, hint: row.error });
   // 707: recovery_context is bound by the server ("declined" — build_cycle never reads recovery): no REVIEW value.
   if (skeleton && typeof recoveryValue === 'string') skeleton.skeleton = skeleton.skeleton.map(row => row.category === 'recovery_context' ? (({ value: _v, valueNote: _n, ...rest }) => ({ ...rest, valuePreview: [recoveryValue], valueFilledByServer: true, valueNote: 'Bez odczytu regeneracji: status=declined z contextDigest wstawia serwer; nie wpisuj value.' }))(row) : row);
   // 708: REVIEW values the server can derive from the plan are filled into the decisions (autoFix); REVIEW rows it cannot
@@ -3975,7 +4425,7 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
   // the preview then lists the proposals again (id — proposal) next to the unchanged digest.
   const attentionBrief = na => Object.fromEntries(Object.entries(na).filter(([key]) => !/^(timedDoses|holidays|progressionHeld)Note$/.test(key)).map(([key, value]) => [key, key === 'suggestions' ? value.map(row => ({ id: row.id, proposal: row.proposal })) : value]));
   const draftedBefore = previous?.scienceDraft ?? (continuation ? previewRecords.get(deps.draftStore)?.get(rawInput.cycleDraftRef + '|scienceDraft') ?? null : null);
-  const draft = deps.draftStore ? await deps.draftStore.save({ ...draftInput, ...(input.acceptSuggestions !== draftInput.acceptSuggestions ? { acceptSuggestions: input.acceptSuggestions } : {}), _buildMeta: { basis: basis.snapshot(), ...(draftedBefore ? { scienceDraft: draftedBefore } : {}), appliedSuggestions, skeletonDigest, libraryDigest: previous?.libraryDigest === libraryDigest || !skeleton ? previous?.libraryDigest ?? null : libraryDigest, issueKeys: issues.map(issueKey).slice(0, 200), autoFixKeys: autoFixKeys.slice(0, 300), qualityDigest, attentionDigest, missingDigest: skeleton ? digestOf(skeleton.missing) : null } }) : null;
+  const draft = deps.draftStore ? await deps.draftStore.save({ ...draftInput, ...(input.acceptSuggestions !== draftInput.acceptSuggestions ? { acceptSuggestions: (input.acceptSuggestions ?? []).filter(id => !autoProgress.includes(id)) } : {}), _buildMeta: { basis: basis.snapshot(), ...(forearms.rows.length ? { forearms: forearms.rows } : {}), ...(draftedBefore ? { scienceDraft: draftedBefore } : {}), appliedSuggestions, skeletonDigest, libraryDigest: previous?.libraryDigest === libraryDigest || !skeleton ? previous?.libraryDigest ?? null : libraryDigest, issueKeys: issues.map(issueKey).slice(0, 200), autoFixKeys: autoFixKeys.slice(0, 300), qualityDigest, attentionDigest, missingDigest: skeleton ? digestOf(skeleton.missing) : null } }) : null;
   // 705/706: continuation results are compact: only new issues (+ a short list of unchanged ones), skeleton and library
   // sources only when they changed (verbose:true returns everything).
   const compact = continuation && !verbose && previous !== null;
@@ -4026,7 +4476,8 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
   const fixRows0 = mergeByTemplate([...progFixes, ...ordered.filter((fix, i) => ordered.findIndex(other => other.code === fix.code) === i), ...ordered.filter((fix, i) => ordered.findIndex(other => other.code === fix.code) !== i)]);
   // 716: a source list repeated verbatim by a later fix is given once (sources: "=<code of the first fix>").
   const fixRows = fixRows0.map((fix, i) => { const list = JSON.stringify(fix.sources ?? fix.source ?? null); if (list === 'null' || list.length < 40) return fix; const first = fixRows0.slice(0, i).find(other => JSON.stringify(other.sources ?? other.source ?? null) === list || (typeof (other.source) === 'string' && Array.isArray(fix.sources) && other.source === fix.sources.join(', '))); return first ? { ...fix, ...(fix.sources !== undefined ? { sources: '=' + first.code } : { source: '=' + first.code }) } : fix; });
-  const fixesOut = verbose ? { autoFixes: compiled.autoFixes } : { autoFixCounts: fixCounts, ...(newFixes.length ? { autoFixesNew: fixRows.slice(0, 10), ...(fixRows.length > 10 ? { autoFixesNewOmitted: fixRows.length - 10 } : {}) } : {}) };
+  const fixLimit = 10 + fixRows.filter(fix => DOSE_FIX_CODES.has(fix.code)).length; // 745: the dose rows never push the other corrections out
+  const fixesOut = verbose ? { autoFixes: compiled.autoFixes } : { autoFixCounts: fixCounts, ...(newFixes.length ? { autoFixesNew: fixRows.slice(0, fixLimit), ...(fixRows.length > fixLimit ? { autoFixesNewOmitted: fixRows.length - fixLimit } : {}) } : {}) };
   const qualitySame = compact && qualityDigest !== null && previous.qualityDigest === qualityDigest;
   const attentionSame = compact && attentionDigest !== null && previous.attentionDigest === attentionDigest;
   // 718: every accepted proposal is confirmed in the result (applied) with its effect; not applied ones stay in notApplied.
@@ -4040,7 +4491,7 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
   };
   const appliedOut = accepted718.filter((id, i, all) => all.indexOf(id) === i && !notAppliedIds.has(id)).map(id => id + ' → ' + effectOf(id));
   const proposalLines = suggestions.map(row => row.id + ' — ' + String(row.proposal).slice(0, 150));
-  const base = { tool: 'gm_coach_build_cycle', ...(draft ? { cycleDraftRef: draft.cycleDraftRef, cycleDraftRefExpiresAt: draft.expiresAt } : {}), ...fixesOut, ...(qualityOut ? (qualitySame ? { coachingQualityUnchanged: qualityDigest } : { coachingQuality: qualityOut }) : {}), ...(attentionSame ? { needsAttentionUnchanged: attentionDigest, ...(proposalLines.length ? { proposals: proposalLines } : {}) } : attention), ...(appliedOut.length ? { applied: appliedOut } : {}), ...(scienceSkipped ? { scienceGateSkippedByUser: true, scienceSkipNote: 'Pominięte na polecenie użytkownika: bramka naukowa (science_gate). Plan nie ma oceny naukowej.' } : {}), scientificApproval: false, writeReady: false };
+  const base = { tool: 'gm_coach_build_cycle', ...painPlan, ...timeFit, ...(draft ? { cycleDraftRef: draft.cycleDraftRef, cycleDraftRefExpiresAt: draft.expiresAt } : {}), ...fixesOut, ...(qualityOut ? (qualitySame ? { coachingQualityUnchanged: qualityDigest } : { coachingQuality: qualityOut }) : {}), ...(attentionSame ? { needsAttentionUnchanged: attentionDigest, ...(proposalLines.length ? { proposals: proposalLines } : {}) } : attention), ...(appliedOut.length ? { applied: appliedOut } : {}), ...(scienceSkipped ? { scienceGateSkippedByUser: true, scienceSkipNote: 'Pominięte na polecenie użytkownika: bramka naukowa (science_gate). Plan nie ma oceny naukowej.' } : {}), ...(goalInterpretation(input?.goal) ? { goalInterpretation: goalInterpretation(input.goal) } : {}), scientificApproval: false, writeReady: false };
   // 708: required = every category at once: "category|target|status|value" (value: server = filled by the server, required =
   // your text ≤300; +example), plus problem when given but not counted (value_required, target_<kind>).
   const knownNutrition = nutritionNeed && !/odmówił/.test(nutritionNeed.reason ?? '') ? nutritionValue(profileData, input?.intakeAnswers) : null;
@@ -4050,8 +4501,10 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
   if (issues.length || quality?.gross) {
     // 709: needs_fixes also lists the science still missing and the preference reviews, so ONE next call can fix everything.
     const scienceOpen = !scienceSkipped && skeleton && (!Array.isArray(input.sharedEvidence) || !input.sharedEvidence.length || skeleton.missing.length);
-    return bounded({ ...base, status: 'needs_fixes', issueCount: issues.length, issueGroups: groupDraftIssues(issues), ...issueOut(issues), ...(scienceOpen ? { missing: skeleton.missing, ...requiredOut, ...research } : {}), ...sourceOut, ...preferenceOut, ...(skeleton ? { scienceSkeleton: skeletonOut(skeleton) } : {}), ...(failedPairs.size && !scienceOpen ? research : {}),
-      nextAction: 'Popraw WSZYSTKIE issues naraz (także issuesUnchangedBrief i ewentualne coachingQuality.gross)' + (scienceOpen ? ', w tym samym wywołaniu podaj naukę (researchCalls → sharedEvidence + sharedDecisionEvidence wg required)' : '') + (preferenceRequired.length ? ' i preferenceReviews' : '') + ' i wywołaj gm_coach_build_cycle z cycleDraftRef + tylko zmienionymi polami.' }, compact || verbose || !skeleton ? limit : BUILD_RESULT_MAX_BYTES);
+    // 745: only when even the shortest version is over the limit: two ways on instead of an error to repair
+    const late = issues.length && !quality?.gross && Number.isSafeInteger(input?.maxSessionMinutes) && issues.every(issue => issue.code === 'time_budget') ? { question: timeQuestion({ minutes: Math.max(...issues.map(issue => issue.estimatedWorkMinutes ?? input.maxSessionMinutes)), limit: input.maxSessionMinutes, draftTemplates: withEntryIds(draftInput).templates, blocks: draftInput.blocks }) } : {};
+    return bounded({ ...base, ...late, status: 'needs_fixes', issueCount: issues.length, issueGroups: groupDraftIssues(issues), ...issueOut(issues), ...(scienceOpen ? { missing: skeleton.missing, ...requiredOut, ...research } : {}), ...sourceOut, ...preferenceOut, ...(skeleton ? { scienceSkeleton: skeletonOut(skeleton) } : {}), ...(failedPairs.size && !scienceOpen ? research : {}),
+      nextAction: late.question ? 'Zadaj to pytanie klikanymi opcjami i wyślij call wybranej opcji (z cycleDraftRef). Nie wybieraj za użytkownika.' : 'Popraw WSZYSTKIE issues naraz (także issuesUnchangedBrief i ewentualne coachingQuality.gross)' + (scienceOpen ? ', w tym samym wywołaniu podaj naukę (researchCalls → sharedEvidence + sharedDecisionEvidence wg required)' : '') + (preferenceRequired.length ? ' i preferenceReviews' : '') + ' i wywołaj gm_coach_build_cycle z cycleDraftRef + tylko zmienionymi polami.' }, compact || verbose || !skeleton ? limit : BUILD_RESULT_MAX_BYTES);
   }
   if (!scienceSkipped && (!Array.isArray(input.sharedEvidence) || !input.sharedEvidence.length || skeleton.missing.length)) {
     // 717: one short list of steps and ONE ready next call (skeleton) — the preview comes in the next call when it is filled.
@@ -4098,7 +4551,7 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
     }
     // 740: numbered in order also when a step is not needed (live: 1, 3, 4, 5)
     steps.splice(0, steps.length, ...steps.map((step, i) => (i + 1) + '. ' + step.replace(/^\d+\. /, '')));
-    let out = { ...base, status: 'needs_science', ...scienceDraftOut, steps, nextCall, missing: skeleton.missing, ...requiredOut, ...preferenceOut, scienceSkeleton: skeletonOut(skeleton), ...research, ...sourceOut,
+    let out = { ...base, status: 'needs_science', ...scienceDraftOut, steps, nextCall, missing: skeleton.missing.length ? skeleton.missing : ['sharedEvidence'], ...requiredOut, ...preferenceOut, scienceSkeleton: skeletonOut(skeleton), ...research, ...sourceOut,
       nextAction: 'Wykonaj steps i wyślij jedno wywołanie nextCall (researchCalls → sharedEvidence + sharedDecisionEvidence' + (preferenceRequired.length ? ' + preferenceReviews' : '') + '); value/reviewedValue, targets i not_used uzupełnia serwer.' };
     const max = compact || verbose ? limit : BUILD_SCIENCE_RESULT_MAX_BYTES;
     const over = () => Buffer.byteLength(JSON.stringify(out), 'utf8') > max;
@@ -4108,14 +4561,17 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
       () => { out = { ...out, ...(out.researchNote ? { researchNote: 'Źródło przejdzie bramkę, gdy jego PMID wróci w świeżym batchu tej kategorii (researchCalls: jedno wywołanie na ≤16 kategorii).' } : {}), ...(out.preferenceReviewsHow ? { preferenceReviewsHow: 'Oceń każde pole wobec planu (nextCall.preferenceReviews); userConfirmed:true tylko po odpowiedzi użytkownika.' } : {}) }; },
       () => { if (Array.isArray(out.autoFixesNew)) out = { ...out, autoFixesNew: out.autoFixesNew.map(({ note: _n, ...row }) => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, typeof value === 'string' && value.length > 80 && /^sources?$/.test(key) ? value.split(', ').length + ' plany poprzednie' : value]))) }; },
       () => { if (!Array.isArray(out.required)) return; const server = out.required.filter(line => /\|server(\|ok)?$/.test(line)); out = { ...out, required: out.required.filter(line => !server.includes(line)), requiredServer: server.length + ' kategorii: wartości wpisuje serwer' }; },
-      () => { if (isObj(out.coachingQuality) && Array.isArray(out.coachingQuality.warnings)) out = { ...out, coachingQuality: { ...out.coachingQuality, warnings: out.coachingQuality.warnings.map(row => typeof row === 'string' ? row : Object.fromEntries(Object.entries(row).filter(([key]) => key !== 'fix' && key !== 'claimed'))) } }; },
+      () => { if (isObj(out.coachingQuality) && Array.isArray(out.coachingQuality.warnings)) out = { ...out, coachingQuality: { ...out.coachingQuality, warnings: out.coachingQuality.warnings.map(row => typeof row === 'string' ? row : Object.fromEntries(Object.entries(row).filter(([key]) => key !== 'fix'))) } }; },
       () => { if (Array.isArray(out.missing)) out = { ...out, missing: out.missing.length + ' kategorii = nextCall.sharedDecisionEvidence' }; },
-      () => { if (isObj(out.needsAttention)) out = { ...out, needsAttention: { ...attentionBrief(out.needsAttention), note: 'Skrót; pełne uwagi i propozycje (do pokazania użytkownikowi) przyjdą z podglądem.' } }; }];
+      () => { if (isObj(out.needsAttention)) out = { ...out, needsAttention: { ...attentionBrief(out.needsAttention), note: 'Skrót; pełne uwagi i propozycje (do pokazania użytkownikowi) przyjdą z podglądem.' } }; },
+      () => { if (isObj(out.coachingQuality) && Array.isArray(out.coachingQuality.warnings)) out = { ...out, coachingQuality: { ...out.coachingQuality, warnings: out.coachingQuality.warnings.map(row => typeof row === 'string' ? row : Object.fromEntries(Object.entries(row).filter(([key]) => key !== 'claimed'))) } }; }]; // 745: the claimed progression goes last
     if (!verbose) for (const cut of ladder) { if (!over()) break; cut(); }
     return bounded(out, max);
   }
   const transitionIssues = blockTransitionPrecheck(compiled.args);
-  if (transitionIssues.length) return bounded({ ...base, status: 'needs_fixes', issueCount: transitionIssues.length, issues: transitionIssues, scienceSkeleton: skeletonOut(skeleton),
+  // 745: equal blocks only because the time limit left no room for progress: the same two ways on
+  const noRoom = transitionIssues.length && timeFit.timeFit && transitionIssues.every(issue => issue.code === 'block_progression_none') && compiled.autoFixes.some(fix => fix.code === 'progression_held' || fix.code === 'suggestion_not_applied') ? { question: timeQuestion({ minutes: input.maxSessionMinutes, limit: input.maxSessionMinutes, draftTemplates: withEntryIds(draftInput).templates, blocks: draftInput.blocks }) } : {};
+  if (transitionIssues.length) return bounded({ ...base, ...noRoom, status: 'needs_fixes', issueCount: transitionIssues.length, issues: transitionIssues, scienceSkeleton: skeletonOut(skeleton),
     nextAction: 'Podgląd odrzuciłby te przejścia bloków. Przyjmij prog:<blok> albo dodaj zmianę dawki w blocks[].changes i wywołaj gm_coach_build_cycle z cycleDraftRef + acceptSuggestions/blocks.' }, limit);
   // 737: default accessory rotation between working blocks (anchors kept); opt-out exerciseRotation {accessories:'kept', reason}.
   let rotationNote = null;
@@ -4125,17 +4581,21 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
       const retagged = completed?.length ? retagChangedCycle(compiled.args, completed, planTableDigest(rotate(new Map()).args)) : null;
       if (retagged) compiled.args = retagged.args;
     }
-    const rotation = await previewRotated({ base: compiled.args, rotate, preview: deps.preview });
+    const rotation = await previewRotated({ base: applyReturnWeek(compiled.args, compiled.returnWeek), rotate, preview: deps.preview });
     const result = rotation.result;
     compiled.args = rotation.args;
     if (rotation.allRejected) { rotation.report.rejected = true; rotationNote = 'Rotacja nie przeszła podglądu (' + rotation.message + '); plan bez rotacji.'; }
     else if (rotation.rejected.length) rotationNote = 'Cofnięto tylko te zamiany (reszta rotacji zostaje): ' + rotation.rejected.slice(0, 6).map(row => row.templateId + ' ' + row.from + ' → ' + row.to + ': ' + row.reason.slice(0, 160)).join('; ') + (rotation.rejected.length > 6 ? '; i ' + (rotation.rejected.length - 6) + ' inne' : '');
+    rotationNote = [rotation.report.overLimit, rotationNote, rotation.report.timeKept].filter(Boolean).join(' ') || null;
+    rotation.report.wristRm = new Map((compiled.args.sessionTemplates ?? []).flatMap(t => t.plan?.exercises ?? []).filter(e => isForearmTitle(e.title)).map(e => [e.actionLibraryId, oneRepMaxOf({ oneRepMaxLayers: oneRepMaxLayersList }, e)?.value ?? null]));
+    const modelQuestion = machineModelQuestion({ limits: usedCtx.machineLimits, near: compiled.nearLimit ?? [], cycleDraftRef: draft?.cycleDraftRef ?? null });
+    if (rotation.report.machineLimit?.length) { const own = compiled.autoFixes.find(fix => fix.code === 'machine_limit'), rows = [...new Set([...(own?.rows ?? []), ...rotation.report.machineLimit])]; if (own) Object.assign(own, { rows: rows.slice(0, 8), exercises: rows.length }); else compiled.autoFixes.push({ code: 'machine_limit', exercises: rows.length, rows: rows.slice(0, 8), note: 'Ciężar ponad limit maszyny zastąpiono innym bodźcem. Powiedz to użytkownikowi jednym zdaniem.' }); }
     rotation.report.lowInPlan = lowLoadsInPlan(compiled.args, deps.resolveExercise, row => oneRepMaxOf({ oneRepMaxLayers: oneRepMaxLayersList }, row));
     // 707: the preview's own draft ref is an alias of this build draft (accepted by build_cycle), never shown as a second ref.
     if (draft && typeof result?.cycleDraftRef === 'string' && typeof deps.draftStore?.alias === 'function') await deps.draftStore.alias(result.cycleDraftRef, draft.cycleDraftRef);
     if (!result?.cyclePreviewId) {
       const { sessions: _s, cycleDraftRef: _r, cycleDraftRefExpiresAt: _e, ...rest } = result ?? {};
-      return bounded({ ...base, status: 'needs_preference_reviews', previewResult: rest, nextAction: 'Oceń jawnie requiredPreferenceReviews i wywołaj gm_coach_build_cycle z cycleDraftRef (z góry wyniku) + preferenceReviews (z scopeDigest albo bez — serwer normalizuje).' }, verbose ? limit : BUILD_FIRST_RESULT_MAX_BYTES);
+      return bounded({ ...base, status: 'needs_preference_reviews', missing: ['preferenceReviews' + (Array.isArray(rest.requiredPreferenceReviews) && rest.requiredPreferenceReviews.length ? ': ' + rest.requiredPreferenceReviews.map(row => row.field).join(', ') : '')], previewResult: rest, nextAction: 'Oceń jawnie requiredPreferenceReviews i wywołaj gm_coach_build_cycle z cycleDraftRef (z góry wyniku) + preferenceReviews (z scopeDigest albo bez — serwer normalizuje).' }, verbose ? limit : BUILD_FIRST_RESULT_MAX_BYTES);
     }
     // 740: the tables below and later fullTables describe exactly the plan stored under cyclePreviewId
     const planDigest = planTableDigest(compiled.args);
@@ -4179,8 +4639,21 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
     // 739: technique options for a hypertrophy plan without any technique (proposal only).
     const techniqueOffer = !(Array.isArray(input?.acceptSuggestions) && input.acceptSuggestions.some(id => /^technique:/.test(id))) ? techniqueProposal(compiled.args, input?.goal ?? profileData?.primaryGoal) : null;
     if (loadsOut.firstSetLoads && !(rotationOut.exerciseRotation?.firstSetLoads)) Object.assign(gatedOut, loadsOut); // 744
-    if (techniqueOffer) gatedOut.techniqueProposal = techniqueOffer;
-    return bounded({ ...base, status: 'preview', cyclePreviewId: result?.cyclePreviewId, expiresAt: result?.expiresAt, planDigest, ...gatedOut, ...calendarOut, ...rotationOut,
+    // 745: loads above the machine and what replaced them; the model is asked once, only near the limit
+    { const kept = compiled.autoFixes.find(fix => fix.code === 'progress_held_by_user'); if (kept) gatedOut.progressHeld = { blocks: kept.blocks, note: kept.note }; }
+    { const rows = [...new Set([...(compiled.autoFixes.find(fix => fix.code === 'machine_limit')?.rows ?? []), ...(rotation.report.machineLimit ?? [])])]; if (rows.length) gatedOut.machineLimit = { model: usedCtx.machineLimits.label, maxKg: usedCtx.machineLimits.kg, rows: rows.slice(0, 8), ...(usedCtx.machineLimits.ignored ? { ownLimitIgnored: 'Limit z profilu jest wyższy niż dane producenta tego modelu, więc go nie użyto.' } : {}), note: 'Powiedz użytkownikowi jednym zdaniem, co i dlaczego zmieniono.' }; if (modelQuestion) gatedOut.machineModelQuestion = modelQuestion; }
+    deps.onPreviewLoads?.(compiled.args.sessionTemplates, oneRepMaxes); // 745: the server offers a calibration session for key lifts without a 1RM
+    if (techniqueOffer) gatedOut.techniqueProposal = circuits.proposals.length && !circuitOffers.length ? { ...techniqueOffer, options: [...techniqueOffer.options.slice(0, -1), ...circuits.proposals.slice(0, 1).map(row => ({ label: 'Krótki obwód akcesoriów na koniec (' + row.proposal + ')', id: row.id })), ...techniqueOffer.options.slice(-1)] } : techniqueOffer;
+    // 745: every circuit exactly as it will be saved (after rotation and deload)
+    if (circuits.applied.length) { const byAction = new Map((deps.resolveExercise.rows?.() ?? []).map(row => [row.actionLibraryId, row])), shown = circuitPreview(expandCycleTemplatesCollect(compiled.args).args?.sessions ?? [], circuits.applied, id => byAction.get(id) ?? null); if (shown.length) { gatedOut.circuits = shown; gatedOut.circuitsNote = 'Pokaż obwód jako „N rund: A → B → C, przerwa po rundzie” z powodem i jednym zdaniem skąd ciężar (dose). W aplikacji obwód to naprzemienne pojedyncze serie.'; } }
+    // 745: what stayed, what is new and how the first week starts, read from the plan that would be saved
+    let comparison = {};
+    if (previousPlan && input.continuation?.applied) { try {
+      const own = new Map(compiled.args.sessionTemplates.map(t => [t.templateId, t])), sessions = expandCycleTemplatesCollect(compiled.args).args?.sessions ?? [], start = [...(compiled.args.blocks ?? [])].sort((a, b) => Math.min(...(a.weeks ?? [99])) - Math.min(...(b.weeks ?? [99])))[0]?.blockId;
+      const firstWeek = sessions.filter(session => session.sessionId.endsWith('.' + start)).map(session => ({ templateId: session.sessionId.slice(0, -start.length - 1), exercises: session.plan.exercises })).filter(row => own.has(row.templateId));
+      comparison = { previousPlanComparison: comparePlans({ plan: previousPlan, applied: input.continuation.applied, answer: input.continuation, firstWeek, resolve: deps.resolveExercise }) };
+    } catch { comparison = {}; } }
+    return bounded({ ...base, ...comparison, status: 'preview', cyclePreviewId: result?.cyclePreviewId, expiresAt: result?.expiresAt, planDigest, ...gatedOut, ...calendarOut, ...rotationOut,
       ...(skippedByUser.length ? { skippedByUser } : {}),
       ...(reviewBindingValues && Object.keys(reviewBindingValues).length ? { reviewBindingValues, reviewBindingNote: 'Dokładne wartości (bindingValues) do gm_coach_review_training_cycle: decisionEvidence[].value/reviewedValue; bez ręcznego speediance_preview_training_cycle.' } : {}),
       ...((() => { const summary = planTypeSummary(compiled.args, { goal: input?.goal, profileGoal: profileData?.primaryGoal, previousPlans: sectioned.sectionBaselines, experienceLevel: profileData?.experienceLevel, maxSessionMinutes: input?.maxSessionMinutes, rotation: rotationSummary(rotation.report, rotationPref) }); const balance = balanceQuestion(compiled.args); return summary ? { planTypeSummary: { ...summary, ...(balance ? { balance } : {}), warmup: warmupDecision([...sectioned.autoFixes, ...compiled.autoFixes], compiled.args) } } : {}; })()),
@@ -4188,7 +4661,7 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
       // 718: ONE next step; the cycle review is a separate later step (thenAction).
       nextAction: (calendar?.status === 'conflict' ? 'NAJPIERW konflikt z kalendarzem (calendarConflict): pokaż kolidujące daty i zapytaj klikanymi opcjami shift_start / delete_conflicting_templates (nieodwracalne, za zgodą) / replace_reservations / cancel; shift_start = cycleDraftRef + startDate. ' : '') + FULL_PLAN_BEFORE_CONSENT + ' ' + 'Typ planu i powód (planTypeSummary) 1–2 zdania. ' + (suggestions.length ? `Potem zapytaj o propozycje ${suggestions.slice(0, 4).map(row => row.id).join(' / ')}${suggestions.length > 4 ? ` (+${suggestions.length - 4})` : ''} jako klikane opcje (wiele naraz); wybrane: acceptSuggestions.` : 'Potem zapytaj, czy plan pasuje.'),
       ...(typeof result?.facts?.styleCompatibility?.scopeDigest === 'string' ? { styleReview: { scopeDigest: result.facts.styleCompatibility.scopeDigest, style: result.facts.styleCompatibility.style, note: 'gm_coach_review_training_cycle wymaga też Twojej oceny, czy plan pasuje do tego stylu treningu. Najpierw wyślij 4 decyzje; odpowiedź poda nextCall, w którym wystarczy ocena stylu (bez ponownego wysyłania badań).' } } : {}),
-      thenAction: 'Potem osobno: gm_coach_review_training_cycle (4 decyzje, potem ocena stylu); podgląd ≠ zgoda na zapis.' }, verbose ? limit : rotation.report.applied.length ? BUILD_ROTATED_RESULT_MAX_BYTES : BUILD_FIRST_RESULT_MAX_BYTES);
+      thenAction: 'Potem osobno: gm_coach_review_training_cycle (4 decyzje, potem ocena stylu); podgląd ≠ zgoda na zapis.' }, verbose ? limit : rotation.report.applied.length ? BUILD_ROTATED_RESULT_MAX_BYTES : compiled.autoFixes.some(fix => fix.code === 'isolation_progress' && fix.exercises > 0) ? BUILD_PROGRESS_RESULT_MAX_BYTES : BUILD_FIRST_RESULT_MAX_BYTES);
   } catch (error) {
     const described = deps.describeError ? deps.describeError(error) : { code: error?.guardCode ?? null, message: String(error?.message ?? error) };
     described.message = buildCycleGuidance(String(described.message));
@@ -4202,20 +4675,26 @@ async function runBuildCycleOnce(rawInput, deps = {}, holder = {}, cache = null)
 
 const exerciseSchema = { type: 'object', additionalProperties: false, required: ['exercise'], properties: {
   exercise: { type: ['string', 'integer'], description: 'Nazwa z katalogu albo actionLibraryId.' }, ref: { type: 'string', maxLength: 40 }, entryId: { type: 'integer', minimum: 1, description: '733: stały identyfikator pozycji; poprawka szablonu z cycleDraftRef scala ćwiczenia po entryId (lub ref).' }, remove: { type: 'boolean', description: '733: {entryId, remove:true} usuwa to ćwiczenie ze szkicu.' },
-  section: { type: 'string', enum: ['warmup', 'main', 'stretching'] }, loadType: { type: 'string', enum: ['smart-rm', 'customize-manual', 'bodyweight', 'cardio'] },
+  section: { type: 'string', enum: ['warmup', 'main', 'stretching', 'stretch'], description: 'stretch = stretching' }, loadType: { type: 'string', enum: ['smart-rm', 'customize-manual', 'bodyweight', 'cardio'] },
   sets: { type: 'integer', minimum: 0, maximum: 24 }, reps: { type: 'integer', minimum: 1, maximum: 100 }, durationSec: { type: 'integer', minimum: 1, maximum: 3600 },
   rir: { type: 'integer', minimum: 0, maximum: 5 }, restSec: { type: 'integer', minimum: 0, maximum: 600 }, mode: { type: ['integer', 'string'], description: '1 Standard, 2 Chain, 3 Eccentric (nazwa PL/EN też)' },
   preset: { type: 'string', enum: ['Gain Muscle', 'Strength', 'Stamina'] }, percent1RM: { type: 'integer', minimum: 1, maximum: 100 }, percentReason: { type: 'string', minLength: 1, maxLength: 200, description: 'Wymagane, gdy percent1RM różni się od automatycznego doboru.' }, rampReason: { type: 'string', minLength: 1, maxLength: 200, description: '731: tylko rozgrzewka z ciężarem — jawna decyzja trenera o rampie innej niż tabela (od ciężaru roboczego C); "user:..." = wyraźne życzenie użytkownika (także > 90% C).' }, percentStrict: { type: 'boolean' },
   weight: { type: 'number', minimum: 0 }, weightUnit: { type: 'string', enum: ['kg', 'lb'] },
   rows: { type: 'array', maxItems: 24, items: { type: 'object', additionalProperties: false, properties: { reps: { type: 'integer', minimum: 1, maximum: 100 }, durationSec: { type: 'integer', minimum: 1, maximum: 3600 }, rir: { type: 'integer', minimum: 0, maximum: 5 }, restSec: { type: 'integer', minimum: 0, maximum: 600 }, mode: { type: ['integer', 'string'], description: '1 Standard, 2 Chain, 3 Eccentric (nazwa PL/EN też)' }, percent1RM: { type: 'integer', minimum: 1, maximum: 100 }, percentReason: { type: 'string', minLength: 1, maxLength: 200 }, weight: { type: 'number', minimum: 0 }, weightUnit: { type: 'string', enum: ['kg', 'lb'] }, technique: { type: 'string', enum: ['none', 'dropSet'] } } } },
-  superset: { type: 'object', additionalProperties: false, required: ['group', 'setupKey'], properties: { group: { type: 'string', maxLength: 10 }, setupKey: { type: 'string', pattern: '^[A-Za-z0-9._:-]{1,80}$' } } },
-  unilateral: { type: 'string', enum: ['paired-symmetric'] }, sideTransitionSec: { type: 'integer', minimum: 0, maximum: 60 }, sideTransitionRationale: { type: 'string', maxLength: 200 },
+  superset: { type: 'object', additionalProperties: false, required: ['group', 'setupKey'], properties: { group: { type: 'string', maxLength: 10 }, setupKey: { type: 'string', pattern: '^[A-Za-z0-9._:-]{1,80}$' }, transitionSec: { type: 'integer', minimum: 0, maximum: 120 } } },
+  requested: { type: 'boolean', description: 'Użytkownik wprost prosił o to ćwiczenie.' }, unilateral: { type: 'string', enum: ['paired-symmetric'] }, sideTransitionSec: { type: 'integer', minimum: 0, maximum: 60 }, sideTransitionRationale: { type: 'string', maxLength: 200 },
   title: { type: 'string', maxLength: 120 }, dosage: { type: 'string', maxLength: 80 }, activity: { type: 'string', maxLength: 120 }, kind: { type: 'string', maxLength: 40 }, target: { type: 'string', maxLength: 80 }, method: { type: 'string', maxLength: 40 }, instructions: { type: 'string', maxLength: 200 }
+} };
+const stationDoseProps = { reps: { type: 'integer', minimum: 2, maximum: 30 }, percent1RM: { type: 'integer', minimum: 30, maximum: 90 }, rir: { type: 'integer', minimum: 0, maximum: 5 } };
+const circuitSchema = { type: ['object', 'null'], additionalProperties: false, description: '745: obwód z ćwiczeń tej sesji (skill circuit-training). {} = serwer dobiera stacje, dawkę i progres do celu; podane pola mają pierwszeństwo.', properties: {
+  stations: { type: 'array', minItems: 2, maxItems: 12, items: { anyOf: [{ type: ['string', 'integer'] }, { type: 'object', additionalProperties: false, required: ['exercise'], properties: { exercise: { type: ['string', 'integer'] }, durationSec: { type: 'integer', minimum: 10, maximum: 180 }, ...stationDoseProps } }] } },
+  stationCount: { type: 'integer', minimum: 3, maximum: 6 }, rounds: { type: 'integer', minimum: 1, maximum: 6 }, workSec: { type: 'integer', minimum: 10, maximum: 180 }, ...stationDoseProps, restBetweenSec: { type: 'integer', minimum: 0, maximum: 120 }, restAfterRoundSec: { type: 'integer', minimum: 0, maximum: 600 },
+  progression: { type: 'string', enum: ['auto', 'rounds', 'work', 'rest', 'load', 'none'] }, reason: { type: 'string', maxLength: 300 }, clearedBySpecialist: { type: 'boolean', description: 'true tylko, gdy użytkownik mówi, że lekarz lub fizjoterapeuta zgodził się na obwody.' }
 } };
 const templateSchema = { type: 'object', additionalProperties: false, required: ['templateId'], properties: {
   templateId: { type: 'string', pattern: '^[A-Za-z0-9._-]{1,60}$' }, dayOffset: { type: 'integer', minimum: 0, maximum: 6 }, title: { type: 'string', maxLength: 120 }, rationale: { type: 'string', maxLength: 600 },
   warmupOmittedReason: { type: 'string', maxLength: 300 }, stretchingOmittedReason: { type: 'string', maxLength: 300 }, rampOmittedReason: { type: 'string', maxLength: 300, description: '733: brak automatycznej rampy z ciężarem w tym szablonie (życzenie użytkownika "user:..." albo uzasadnienie trenera).' },
-  replaceExercises: { type: 'boolean', description: '733: true = exercises z tej poprawki zastępują całą listę szablonu (domyślnie scalanie po entryId).' }, exercises: { type: 'array', minItems: 1, maxItems: 40, items: exerciseSchema }
+  replaceExercises: { type: 'boolean', description: '733: true = exercises z tej poprawki zastępują całą listę szablonu (domyślnie scalanie po entryId).' }, circuit: circuitSchema, exercises: { type: 'array', minItems: 1, maxItems: 40, items: exerciseSchema }
 } };
 const blockSchema = { type: 'object', additionalProperties: false, required: ['blockId'], properties: {
   blockId: { type: 'string', pattern: '^[A-Za-z0-9._-]{1,60}$' }, weeks: { type: 'array', maxItems: 52, items: { type: 'integer', minimum: 1, maximum: 52 } }, templateIds: { type: 'array', maxItems: 14, items: { type: 'string' } },
@@ -4230,12 +4709,16 @@ const compactProps = {
   deload: { type: 'object', additionalProperties: false, properties: { week: { type: 'integer', minimum: 1, maximum: 52 }, baselineWeek: { type: 'integer', minimum: 1, maximum: 52 }, setsFactor: { type: 'number', minimum: 0.2, maximum: 1 }, rir: { type: 'integer', minimum: 0, maximum: 5 }, generate: { type: 'boolean' }, strategy: { type: 'string', enum: ['scheduled', 'readiness-triggered', 'not-indicated', 'user-declined'] }, rationale: { type: 'string', maxLength: 600 }, adjustmentCriteria: { type: 'string', maxLength: 600 } } },
   organization: { type: 'object', description: 'Opcjonalnie; domyślnie serwer buduje bloki dwutygodniowe z progression/rotation z blocks. organization.scheduleExceptions: [{weeks:[1], dimensions:["frequency"|"weekdays"], reason:"słowa użytkownika", userAuthorized:true}] — jawny wyjątek harmonogramu (np. krótki tydzień świąteczny albo start w środku tygodnia, gdy użytkownik wyraźnie powiedział, że trenuje mniej dni); przechodzi bramkę cycle_intake_conflict bez userOverride. Wystarczy samo scheduleExceptions — brakujące bloki/deload serwer uzupełnia domyślnie.' },
   intakeAnswers: { type: 'object', description: '734: strengthAnchors [{groupId?, actionLibraryId?, exerciseName, unit:"kg", source, oneRepMax}] służą też rampie serii wstępnych.' },
+  healthReading: HEALTH_READING_SCHEMA,
+  continuation: CONTINUATION_SCHEMA,
+  movementReview: { type: 'object', additionalProperties: false, properties: { textDigest: { type: 'string', maxLength: 64 }, exercises: { type: 'array', maxItems: 80, items: { type: 'string', maxLength: 200 } }, userConfirmed: { type: 'boolean' }, avoid: { type: 'object', additionalProperties: false, properties: { avoid: { type: 'array', maxItems: 80, items: { type: 'string', maxLength: 200 } }, allowed: { type: 'array', maxItems: 80, items: { type: 'string', maxLength: 200 } }, lighter: { type: 'array', maxItems: 80, items: { type: 'string', maxLength: 200 } }, userConfirmed: { type: 'boolean' } } }, painMoves: { type: 'array', maxItems: 8, items: { type: 'string', enum: MOVE_VALUES }, description: 'Przy jakim ruchu boli.' }, lifted: { type: 'array', maxItems: 40, items: { type: 'string', maxLength: 200 }, description: 'Ćwiczenia, na które zakaz zniósł użytkownik lub lekarz.' }, skipMuscles: { type: 'array', maxItems: 12, items: { type: 'string', maxLength: 30 }, description: 'Partie pominięte na życzenie, z painPlan.mildest.' }, recovered: { type: 'boolean', description: 'Użytkownik mówi, że już nie boli: stopniowy powrót.' }, noSymptoms: { type: 'boolean' }, warningSymptoms: { type: 'boolean' }, symptomsCleared: { type: 'boolean', description: 'Objaw zbadany lub minął i lekarz pozwolił (słowa użytkownika).' }, source: { type: 'object', additionalProperties: false, properties: { digest: { type: 'string', maxLength: 64 }, current: { type: 'string', enum: ['profile', 'answer'] }, userConfirmed: { type: 'boolean' } } } }, description: '745: odpowiedź na pytanie o ból, unikanie ruchu (avoid) lub aktualność zapisu (source), z question.options[].call. userConfirmed:true tylko po słowach użytkownika; nic nie odblokowuje zakazanego ruchu ani objawu alarmowego.' },
   oneRepMaxes: { type: 'array', maxItems: 60, items: { type: 'object', additionalProperties: false, required: ['exercise', 'oneRepMax'], properties: { exercise: { type: ['string', 'integer'], description: 'Nazwa z katalogu, actionLibraryId albo groupId.' }, oneRepMax: { type: 'number', exclusiveMinimum: 0, maximum: 1000 }, unit: { type: 'string', enum: ['kg'] }, source: { type: 'string', maxLength: 80 } } }, description: '734: 1RM (kg) do rampy serii wstępnych i szacunku kg w tabelach, np. [{exercise:"DA Barbell Squat", oneRepMax:120, unit:"kg"}]. Kolejność źródeł: oneRepMaxes → intakeAnswers.strengthAnchors → profil → statystyki konta odczytane w tej sesji.' },
   templates: { type: 'array', minItems: 1, maxItems: 14, items: templateSchema }, blocks: { type: 'array', minItems: 1, maxItems: 52, items: blockSchema },
   sharedEvidence: { type: 'array', maxItems: 12, items: { type: 'object' }, description: 'Źródła wg sourceFormat z wyniku (gotowe pola: sourcePrefill). Poprawka po id scala pola; null usuwa pole.' }, sharedDecisionEvidence: { type: 'array', maxItems: 80, items: { type: 'object' } },
   cyclePreferenceReviews: { type: 'array', items: { type: 'object' } }, preferenceReviews: { type: 'array', items: { type: 'object' }, description: 'Z scopeDigest albo bez — serwer normalizuje do jednej oceny na pole dla całego cyklu.' },
-  acceptSuggestions: { type: 'array', maxItems: 24, items: { type: 'string', pattern: '^(loads:customize|add_set:[A-Za-z0-9._-]{1,60}:\\d{1,9}(:[23])?|prog:[A-Za-z0-9._-]{1,60}|rir:(align|match)|rest:[A-Za-z0-9._-]{1,60}|move:[A-Za-z0-9._-]{1,60}:\\d{4}-\\d{2}-\\d{2}|skip:[A-Za-z0-9._-]{1,60}:\\d{4}-\\d{2}-\\d{2}|move_ex:[A-Za-z0-9._-]{1,60}:\\d{1,9}:[A-Za-z0-9._-]{1,60}|add_ex:[A-Za-z0-9._-]{1,60}:\\d{1,18}:[1-4]|goal:(strength|hypertrophy|endurance|mixed)|rotation:(accessories|all)|superset:[A-Za-z0-9._-]{1,60}:\\d{1,9}\\+\\d{1,9}|undo:.{1,120})$' }, description: 'Id propozycji z needsAttention.suggestions/holidays, które użytkownik przyjął (add_set = +1 seria robocza, sufiks :2 = druga; prog:<blok> = progresja głównych ćwiczeń w tym bloku; rir:align/rir:match = dawki kontynuacji zgodne z RIR; move:<sesja>:<data> = przesunięcie sesji ze święta; move_ex = przeniesienie ćwiczenia do sesji z zapasem; add_ex = dodanie ćwiczenia z katalogu; rest:<sesja> = krótsze przerwy izolacji przy RIR ≤1 w limicie czasu; goal:<preset> = zmiana celu planu z needsAttention.goalSuggestion; superset:<sesja>:<A>+<B> = superseria z needsAttention (zgodne ustawienie wyciągu); undo:<id> = cofnięcie wcześniej przyjętej propozycji).' },
-  rejectSuggestions: { type: 'array', maxItems: 24, items: { type: 'string', maxLength: 120 }, description: '726: cofnij wcześniej przyjęte propozycje (te same id co w acceptSuggestions); szkic wraca do stanu bez nich.' }
+  acceptSuggestions: { type: 'array', maxItems: 24, items: { type: 'string', pattern: '^(loads:customize|hold:forearms|hold:prog(:[A-Za-z0-9._-]{1,60})?|hold:isolation(:[A-Za-z0-9._-]{1,60}:\\d{1,9})?|volume:ramp|add_set:[A-Za-z0-9._-]{1,60}:\\d{1,9}(:[23])?|prog:[A-Za-z0-9._-]{1,60}|rir:(align|match)|rest:[A-Za-z0-9._-]{1,60}|move:[A-Za-z0-9._-]{1,60}:\\d{4}-\\d{2}-\\d{2}|skip:[A-Za-z0-9._-]{1,60}:\\d{4}-\\d{2}-\\d{2}|move_ex:[A-Za-z0-9._-]{1,60}:\\d{1,9}:[A-Za-z0-9._-]{1,60}|add_ex:[A-Za-z0-9._-]{1,60}:\\d{1,18}:[1-4]|goal:(strength|hypertrophy|endurance|mixed)|rotation:(accessories|all)|superset:[A-Za-z0-9._-]{1,60}:\\d{1,9}\\+\\d{1,9}|circuit:[A-Za-z0-9._-]{1,60}|undo:.{1,120})$' }, description: 'Id propozycji z needsAttention.suggestions/holidays, które użytkownik przyjął (add_set = +1 seria robocza, sufiks :2 = druga; prog:<blok> = progresja głównych ćwiczeń w tym bloku; rir:align/rir:match = dawki kontynuacji zgodne z RIR; hold:isolation[:<szablon>:<entryId>] = bez domyślnego progresu izolacji; volume:ramp = serie dokładane stopniowo względem poprzedniego planu; move:<sesja>:<data> = przesunięcie sesji ze święta; move_ex = przeniesienie ćwiczenia do sesji z zapasem; add_ex = dodanie ćwiczenia z katalogu; rest:<sesja> = krótsze przerwy izolacji przy RIR ≤1 w limicie czasu; goal:<preset> = zmiana celu planu z needsAttention.goalSuggestion; superset:<sesja>:<A>+<B> = superseria z needsAttention (zgodne ustawienie wyciągu); undo:<id> = cofnięcie wcześniej przyjętej propozycji).' },
+  circuits: { type: 'string', enum: ['auto', 'off'], description: '745: auto = serwer układa obwody tam, gdzie pasują do celu; off = użytkownik nie chce. Bez pola: tylko propozycja.' },
+  rejectSuggestions: { type: 'array', maxItems: 24, items: { type: 'string', maxLength: 120 }, description: '726: cofnij wcześniej przyjęte propozycje (te same id co w acceptSuggestions); szkic wraca do stanu bez nich. prog:<blok> albo prog:* = użytkownik nie chce progresu: dawka zostaje, serwer jej nie zmienia.' }
 };
 export const buildCycleInputSchema = { type: 'object', additionalProperties: false, properties: { ...compactProps,
   cycleDraftRef: { type: 'string', pattern: '^[a-f0-9]{32}$', description: 'Z poprzedniego wyniku gm_coach_build_cycle; podaj z tylko zmienionymi polami (templates/blocks scalane po id, null usuwa pole).' },

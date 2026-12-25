@@ -2,22 +2,25 @@
 // quick exercise swap (D). The logic is in deletion-backups / workout-correction / missed-workout / exercise-swap; this file reads
 // the account through the functions of the server (deps) and never writes on its own path: changes go through the existing
 // preview, consent, write and readback.
+import { HEALTH_READING_SCHEMA, profileWithReading } from './health-reading.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { saveBackup, preflightBackups, readBackups, readBackupContent, markBackupRestored, collectReservationDates, readMonths, monthKeys, describeBackup, planRestore } from './deletion-backups.mjs';
 import { reviewWorkout, EFFORTS } from './workout-correction.mjs';
-import { addDays, calendarRows, findMissed, planMissed } from './missed-workout.mjs';
+import { addDays, calendarRows, findMissed, planMissed, reservationToReplace } from './missed-workout.mjs';
 import { swapGate, swapCandidates, applySwap, assembleDecisions, categoryStatus, swapScope, scopeQuestion, otherPlansQuestion, startKgQuestion, titleKey, SWAP_REASONS, PAIN_AREAS } from './exercise-swap.mjs';
 import { classifyCalendarTemplateEntry, inspectCalendarReadCoverage, getTemplateCode } from './program-calendar.mjs';
 import { buildSavedTemplateUpdatePayload, createSavedTemplateSnapshot, savedTemplateDigest } from './saved-templates.mjs';
 import { exerciseTraits, rotationExclusions } from './exercise-rotation.mjs';
 import { createCatalogResolver } from './cycle-build.mjs';
 import { isTimedSet } from './catalog-units.mjs';
-import { parseTemplateName, splitCopyDate } from './cycle-template-names.mjs';
+import { isLighterName, lighterCopyName, parseTemplateName, splitCopyDate } from './cycle-template-names.mjs';
+import { LIMIT_CHANGES_NOTE } from './machine-limits.mjs'; // 745
 import { speedianceDisplayMinutes } from './time-budget.mjs';
 import { DEFAULT_RECOVERY_CONTEXT_DECLARATION } from './recovery-context.mjs';
 import { nutritionContextEvidenceRequirement } from './coaching-profile.mjs';
+import { profileSymptomGate } from './lighter-day.mjs';
 import { autoDraftScience } from './science-autodraft.mjs';
 import { PERCENT_1RM_BY_RM_LEVEL as REP_CURVE } from './program-payload.mjs';
 import { readLoadNotes, saveLoadNotes, loadNoteLines } from './load-adjustment-notes.mjs';
@@ -40,7 +43,7 @@ export function followupToolDefinitions(profile) {
       inputSchema: object({ consent_to_read_history: historyConsent, lookback_days: { type: 'integer', minimum: 1, maximum: 28, default: 14 }, language: LANGUAGE }, ['consent_to_read_history']) },
     { name: 'gm_coach_swap_exercise', annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
       description: 'Szybka zamiana jednego ćwiczenia w zapisanym planie (1.0.744): ból, zajęty lub brakujący sprzęt, nuda. Serie, powtórzenia, %1RM, tryb, przerwy i superserie zostają. Kroki: propose (program_code + actionLibraryId + reason → 2–3 zamienniki) → prepare (replacement_id + scope: day z date albo all = ten plan i jego cykl; inne plany tylko przez other_program_codes po wyborze użytkownika → swap_ref i projekt oceny naukowej do przeczytania) → preview (swap_ref + science_confirmed=true → pełny podgląd) → save (swap_ref + confirm=true po zgodzie użytkownika). Gdy wynik ma question, zadaj ją jako klikane opcje. Przy objawach alarmowych narzędzie nie zamienia, tylko odsyła do specjalisty.',
-      inputSchema: object({ action: { type: 'string', enum: ['propose', 'prepare', 'preview', 'save'] }, program_code: CODE, actionLibraryId: { type: 'integer', minimum: 1, description: 'Ćwiczenie do wymiany (z odczytu planu).' }, reason: { type: 'string', enum: SWAP_REASONS }, red_flags: { type: 'boolean', description: 'Tylko przy bólu: odpowiedź użytkownika o objawach alarmowych.' }, pain_area: { type: 'string', enum: PAIN_AREAS }, unavailable_accessory_ids: { type: 'array', maxItems: 20, uniqueItems: true, items: { type: 'integer', minimum: 1 } },
+      inputSchema: object({ action: { type: 'string', enum: ['propose', 'prepare', 'preview', 'save'] }, program_code: CODE, actionLibraryId: { type: 'integer', minimum: 1, description: 'Ćwiczenie do wymiany (z odczytu planu).' }, reason: { type: 'string', enum: SWAP_REASONS }, healthReading: HEALTH_READING_SCHEMA, red_flags: { type: 'boolean', description: 'Tylko przy bólu: odpowiedź użytkownika o objawach alarmowych.' }, pain_area: { type: 'string', enum: PAIN_AREAS }, unavailable_accessory_ids: { type: 'array', maxItems: 20, uniqueItems: true, items: { type: 'integer', minimum: 1 } },
         replacement_id: { type: 'integer', minimum: 1, description: 'actionLibraryId wybranego zamiennika z propose.' }, scope: { type: 'string', enum: ['day', 'all'] }, other_program_codes: { type: 'array', maxItems: 29, uniqueItems: true, items: CODE, description: 'Tylko ze scope=all: inne plany z otherPlans, które użytkownik wybrał z listy nazw.' }, date: DATE, start_kg: { type: 'number', exclusiveMinimum: 0, maximum: 220, description: 'Tylko gdy plan ma stały ciężar w kg: od ilu kg zacząć (odpowiedź użytkownika).' },
         swap_ref: { type: 'string', pattern: '^[a-f0-9]{48}$' }, science_confirmed: { type: 'boolean', const: true, description: 'Po przeczytaniu scienceDraft.check i sprawdzeniu, że oceny pasują do zmiany.' }, decision_evidence: { type: 'array', maxItems: 60, items: { type: 'object' }, description: 'Poprawione albo brakujące decyzje (jedna na kategorię; target i value wpisze serwer).' }, evidence: { type: 'array', maxItems: 12, items: { type: 'object' }, description: 'Własne źródła do poprawionych decyzji; dołączane do źródeł projektu (inne id niż w projekcie).' }, preference_reviews: { type: 'array', maxItems: 40, items: { type: 'object' }, description: 'Po jednej ocenie na field z requiredPreferenceReviews: {field, decision, rationale, userConfirmed?}.' }, user_declined_science: { type: 'boolean', const: true, description: 'Tylko gdy użytkownik wyraźnie wyłączył ocenę naukową tej zmiany.' }, confirm: { type: 'boolean', const: true, description: 'Tylko z save, po zgodzie użytkownika na podgląd.' }, language: LANGUAGE }, ['action']) }
   ];
@@ -58,12 +61,15 @@ export function estimatedReserve(reps, percent, section) {
   const best = Object.entries(REP_CURVE).reduce((a, b) => Math.abs(b[1] - percent) < Math.abs(a[1] - percent) ? b : a);
   return Math.min(5, Math.max(0, Number(best[0]) - reps));
 }
+/** 745: a reviewed %1RM that differs from the automatic one keeps its reason; without it the preview refuses the unchanged plan. */
+export const withPercentReasons = exercises => exercises.map(exercise => exercise.loadType !== 'smart-rm' ? exercise : { ...exercise, sets: (exercise.sets ?? []).map(set => set.percent1RM > 0 && !set.percentReason ? { ...set, percentReason: set.percentResolved?.inputs?.percentReason ?? 'Procent z zapisanego planu, bez zmian.' } : set) });
 /** Preview input from the account template: the percent of 1RM comes from the template, sections without records stay honest. */
 export function planFromAccountSource(prescription, template) {
   const plan = structuredClone(prescription), csv = value => String(value ?? '').split(',');
   if (!Array.isArray(plan?.exercises)) throw new Error('Planu nie da się odtworzyć do edycji.');
   plan.exercises.forEach((exercise, index) => {
-    const percents = csv(template.actionLibraryList[index]?.percent1rmStr).map(Number);
+    // 745: a circuit or superset comes back as one entry per exercise; its sets already carry the percent of their own row
+    const same = plan.exercises.length === template.actionLibraryList.length, percents = exercise.sets.map((set, at) => set.percent1RM ?? (same ? Number(csv(template.actionLibraryList[index]?.percent1rmStr)[at]) : NaN));
     exercise.sets = exercise.sets.map(({ sourceRmSelector, ...set }, at) => ({ ...set, ...(exercise.loadType === 'smart-rm' && percents[at] > 0 ? { percent1RM: percents[at], percentReason: 'Procent z zapisanego planu, bez zmian.' } : {}), ...(set.unit === 'reps' && set.rirTarget === undefined ? { rirTarget: estimatedReserve(set.reps, percents[at], exercise.section) } : {}) }));
     if (exercise.loadType === 'customize-manual') exercise.staticLoadRequested = true;
   });
@@ -282,7 +288,7 @@ export function createFollowupTools(deps) {
     try { program = (await deps.dispatch('gm_coach_get_saved_plan_baselines', { profile: state.profile, program_codes: [target.code] })).programs[0]; }
     catch { return { profile: state.profile, status: 'plan_unavailable', workout: { date: target.date, name: target.name }, message: 'Zapisanego planu nie da się odczytać (usunięty albo blokada Speediance), więc porównanie serii z planem jest niemożliwe.' }; }
     const partial = main.detail.gmCoachSessionReadback?.partial === true;
-    const review = reviewWorkout({ plan: program.exercises, performed: main.detail.exercises, earlier: batch.results.slice(1).filter(row => row.status === 'complete' && row.detail?.exercises?.length && row.detail.gmCoachSessionReadback?.partial !== true).map(row => row.detail.exercises), effort: args.effort, efforts: Object.fromEntries((args.efforts ?? []).map(row => [row.actionLibraryId, row.effort])), language });
+    const review = reviewWorkout({ plan: program.exercises, performed: main.detail.exercises, earlier: batch.results.slice(1).filter(row => row.status === 'complete' && row.detail?.exercises?.length && row.detail.gmCoachSessionReadback?.partial !== true).map(row => row.detail.exercises), lighter: isLighterName(target.name) || isLighterName(program.name), effort: args.effort, efforts: Object.fromEntries((args.efforts ?? []).map(row => [row.actionLibraryId, row.effort])), language });
     const changes = review.rows.filter(row => row.planChange);
     return { profile: state.profile, status: partial ? 'partial' : 'reviewed', readOnly: true, workout: { date: target.date, name: program.name, program_code: target.code, training_id: current.training_id, comparedEarlierWorkouts: earlier.length }, ...(partial ? { partialNote: 'Odczyt sesji jest niepełny: brak serii nie znaczy, że jej nie zrobiono.' } : {}), ...review,
       reserveNote: 'Zapasu powtórzeń nie ma w danych Speediance; ocena opiera się na odpowiedzi użytkownika.', loadHow: 'Plan zostaje w Smart RM. nextKg ustaw ręcznie na maszynie w następnym treningu; Customize tylko na życzenie.',
@@ -358,8 +364,9 @@ export function createFollowupTools(deps) {
     if (original?.status !== 'resolved') throw new Error('Ćwiczenia nie ma w katalogu konta, więc nie ma z czym porównać zamienników.');
     const equipment = await deps.ownedEquipment(state.profile).catch(() => null), names = new Map((equipment?.catalog ?? []).map(item => [item.id, item.name]));
     const gate = swapGate({ reason: args.reason, painArea: args.pain_area, redFlags: args.red_flags, unavailable: args.unavailable_accessory_ids, original }, { language, accessoryNames: names });
-    if (gate) return { profile: state.profile, readOnly: true, exercise: rowInPlan.title, ...gate };
-    const section = rowInPlan.section ?? 'main', profileData = (await deps.trainingProfile(state.profile))?.profileData ?? {}, rms = await deps.oneRepMaxes(state).catch(() => []), oneRmOf = row => rms.find(rm => rm.actionLibraryId === row.actionLibraryId) ?? rms.find(rm => rm.groupId === row.id) ?? null;
+    const profileData = profileWithReading((await deps.trainingProfile(state.profile))?.profileData ?? {}, args.healthReading), symptom = profileSymptomGate(profileData, language);
+    if (symptom ?? gate) return { profile: state.profile, readOnly: true, exercise: rowInPlan.title, ...(symptom ?? gate) };
+    const section = rowInPlan.section ?? 'main', rms = await deps.oneRepMaxes(state).catch(() => []), oneRmOf = row => rms.find(rm => rm.actionLibraryId === row.actionLibraryId) ?? rms.find(rm => rm.groupId === row.id) ?? null;
     const inPlan = new Set(template.actionLibraryList.flatMap(action => { const row = resolver(Number(action.actionLibraryId)); return row?.requiredAccessoryIds ?? []; }));
     const allowed = new Set([...inPlan, ...(equipment?.ownedAccessories ?? []).map(item => item.id)]), entry = rowInPlan.entryId ?? rowInPlan.id;
     const inSuperset = (full.plan.supersetBlocks ?? []).some(block => (block.members ?? []).some(member => (member?.exerciseId ?? member) === entry));
@@ -372,6 +379,24 @@ export function createFollowupTools(deps) {
       candidates: found.candidates.map(row => ({ ...row, ...(row.loadNote ? { loadNoteText: loadNoteLines([row.loadNote], language).join(' ') } : {}) })), ...(found.candidates.length ? { question: scopeQuestion({ date: args.date ?? dates[0], dates: allDates, plans: 1 + targets.cycle.length, language }), allMeans: [template.name, ...targets.cycle.map(row => row.name)], ...(targets.others.length ? { otherPlans: targets.others, otherPlansQuestion: otherPlansQuestion(targets.others, language) } : {}), ...(targets.skipped.length ? { skipped: targets.skipped } : {}), coverage: targets.coverage,
         nextStep: 'Zapytaj o zamiennik i zakres (klikane opcje), potem action=prepare z replacement_id, scope i date.' + (targets.others.length ? ' Inne plany (otherPlans) zmieniaj tylko, gdy użytkownik wybierze je z listy: other_program_codes.' : '') } : {}) };
   }
+  // 745: shared by the swap, the lighter day and the calibration session: a drafted science gate and one place for prepared changes
+  const limitOf = items => { const rows = [...new Set(items.flatMap(item => item.limitRows ?? []))]; return rows.length ? { machineLimitChanges: { rows, note: LIMIT_CHANGES_NOTE } } : {}; };
+  async function draftScience(state, items, declined) {
+    // 745: loads above the machine first, so the science, the preview and the write have the same dose
+    if (typeof deps.fitPlan === 'function') for (const item of items) { const fitted = await deps.fitPlan(state.profile, item.plan, { lighter: item.lighter === true }); item.plan = fitted.plan; item.limitRows = fitted.rows; }
+    let science = { evidence: [], drafted: [], missing: [] }, check = [];
+    if (!declined) {
+      const profileData = (await deps.trainingProfile(state.profile))?.profileData ?? {}, needed = new Set(), facts = { nutritionKnown: nutritionContextEvidenceRequirement(profileData)?.status === 'known' };
+      const recovery = (await deps.dispatch('gm_coach_resolve_recovery_context', { profile: state.profile, recoveryContext: structuredClone(DEFAULT_RECOVERY_CONTEXT_DECLARATION) })).recoveryDecisionBinding.value;
+      for (const item of items) { item.categories = await categoriesOf(state, item.plan, recovery); for (const row of item.categories) if (categoryStatus(row, item.plan, facts) === 'applied') needed.add(row.category); }
+      const draft = await autoDraftScience([...needed], { search: deps.research, fetchByIds: deps.researchById, goal: /strength|sił/i.test(String(profileData.primaryGoal ?? '')) ? 'strength' : 'hypertrophy' });
+      science = { facts, evidence: draft.sharedEvidence ?? [], drafted: draft.sharedDecisionEvidence ?? [], status: draft.status };
+      science.missing = [...new Set(items.flatMap(item => assembleDecisions(item.categories, science.drafted, item.plan, facts).missing))];
+      check = science.drafted.map(row => row.category + ' ← ' + row.evidenceIds[0] + ': "' + row.supportingExcerpts[0].excerpt + '"');
+    }
+    return { science, check };
+  }
+  const keepSwap = swap => { const ref = newRef(); sweep(swaps); swaps.set(ref, { ...swap, expiresAt: now().getTime() + TTL }); while (swaps.size > 20) swaps.delete(swaps.keys().next().value); return ref; };
   async function prepare(args) {
     const state = await session(args.profile), language = args.language ?? 'pl';
     if (!args.program_code || !args.actionLibraryId || !args.replacement_id || !args.scope || (args.scope === 'day' && !args.date)) throw new Error('prepare wymaga: program_code, actionLibraryId, replacement_id, scope (day z date albo all) i reason z propose.');
@@ -384,6 +409,7 @@ export function createFollowupTools(deps) {
     const { template, full, reservations, unreadMonths, checkedUntil } = given.context, scope = swapScope({ scope: args.scope, date: args.date, programCode: template.code, reservations, unreadMonths });
     if (args.scope === 'day' && unreadMonths.includes(args.date.slice(0, 7))) throw new Error('Nie udało się odczytać kalendarza za ' + args.date.slice(0, 7) + '. Niczego nie zmieniono; spróbuj ponownie później.');
     if (args.scope === 'day' && !reservations.some(row => row.code === template.code && row.date === args.date)) throw new Error('W dniu ' + args.date + ' nie ma w kalendarzu tego planu. Terminy: ' + (offer.program.upcomingDates.join(', ') || 'brak') + '.');
+    if (scope.mode === 'one-day-copy') await checkReplaced(state, { date: scope.date, code: template.code });
     const section = offer.exercise.section, change = { from: args.actionLibraryId, to, section, startKg: args.start_kg ?? null }, first = applySwap(full.plan, change);
     if (first.needsStartKg) return { profile: state.profile, status: 'needs_answer', question: startKgQuestion(language) };
     const items = [{ code: template.code, name: template.name, baseDigest: savedTemplateDigest(template), plan: first.plan, source: full.source, rampKept: first.rampKept === true }], skipped = args.scope === 'all' ? [...given.targets.skipped] : [], targetDates = [...scope.dates ?? []];
@@ -403,20 +429,9 @@ export function createFollowupTools(deps) {
         } catch (error) { skipped.push({ name: row.name, reason: error?.code === 'SPEEDIANCE_APP_VERSION_REQUIRED' ? 'Speediance nie pozwala odczytać planu (API 98)' : String(error?.message ?? error).slice(0, 160) }); }
       }
     }
-    let science = { evidence: [], drafted: [], missing: [] }, check = [];
-    if (args.user_declined_science !== true) {
-      const profileData = (await deps.trainingProfile(state.profile))?.profileData ?? {}, needed = new Set(), facts = { nutritionKnown: nutritionContextEvidenceRequirement(profileData)?.status === 'known' };
-      const recovery = (await deps.dispatch('gm_coach_resolve_recovery_context', { profile: state.profile, recoveryContext: structuredClone(DEFAULT_RECOVERY_CONTEXT_DECLARATION) })).recoveryDecisionBinding.value;
-      for (const item of items) { item.categories = await categoriesOf(state, item.plan, recovery); for (const row of item.categories) if (categoryStatus(row, item.plan, facts) === 'applied') needed.add(row.category); }
-      const draft = await autoDraftScience([...needed], { search: deps.research, fetchByIds: deps.researchById, goal: /strength|sił/i.test(String(profileData.primaryGoal ?? '')) ? 'strength' : 'hypertrophy' });
-      science = { facts, evidence: draft.sharedEvidence ?? [], drafted: draft.sharedDecisionEvidence ?? [], status: draft.status };
-      science.missing = [...new Set(items.flatMap(item => assembleDecisions(item.categories, science.drafted, item.plan, facts).missing))];
-      check = science.drafted.map(row => row.category + ' ← ' + row.evidenceIds[0] + ': "' + row.supportingExcerpts[0].excerpt + '"');
-    }
-    const ref = newRef(); sweep(swaps);
-    swaps.set(ref, { profile: state.profile, fingerprint: state.fingerprint, expiresAt: now().getTime() + TTL, items, scope, science, declined: args.user_declined_science === true, change, loadNote: to.loadNote ?? null, language, fromTitle: offer.exercise.title });
-    while (swaps.size > 20) swaps.delete(swaps.keys().next().value);
-    return { profile: state.profile, status: 'prepared', readOnly: true, swap_ref: ref, from: offer.exercise.title, to: to.title, changes: scope.mode === 'one-day-copy' ? 'Tylko ' + scope.date + ': powstanie osobny plan na ten dzień i zastąpi ten termin; ' + (scope.otherDates.length ? 'pozostałe terminy (' + scope.otherDates.join(', ') + ') bez zmian.' : 'plan pozostaje bez zmian, bo nie udało się sprawdzić wszystkich jego terminów.') : 'Edycja planów: ' + items.map(item => item.name).join('; ') + ' (terminy: ' + targetDates.length + ').', coverage: args.scope === 'all' ? given.targets.coverage : { calendarCheckedUntil: checkedUntil, ...(unreadMonths.length ? { unreadMonths } : {}) }, plans: items.map(item => ({ program_code: item.code, name: item.name, source: item.source, ...(item.source === 'account-template' ? { reserveNote: 'Konto nie zapisuje zapasu powtórzeń; do oceny przyjęto szacunek z %1RM. Pola serii w planie zostają bez zmian.' } : {}), ...(item.rampKept ? { note: 'Seria wstępna poprzedniego ćwiczenia zostaje, bo to cała rozgrzewka.' } : {}) })), ...(skipped.length ? { skipped } : {}), ...(to.loadNoteText ? { loadNote: to.loadNoteText } : {}),
+    const { science, check } = await draftScience(state, items, args.user_declined_science === true);
+    const ref = keepSwap({ profile: state.profile, fingerprint: state.fingerprint, items, scope, science, declined: args.user_declined_science === true, change, loadNote: to.loadNote ?? null, language, fromTitle: offer.exercise.title });
+    return { profile: state.profile, status: 'prepared', readOnly: true, swap_ref: ref, ...limitOf(items), from: offer.exercise.title, to: to.title, changes: scope.mode === 'one-day-copy' ? 'Tylko ' + scope.date + ': powstanie osobny plan na ten dzień i zastąpi ten termin; ' + (scope.otherDates.length ? 'pozostałe terminy (' + scope.otherDates.join(', ') + ') bez zmian.' : 'plan pozostaje bez zmian, bo nie udało się sprawdzić wszystkich jego terminów.') : 'Edycja planów: ' + items.map(item => item.name).join('; ') + ' (terminy: ' + targetDates.length + ').', coverage: args.scope === 'all' ? given.targets.coverage : { calendarCheckedUntil: checkedUntil, ...(unreadMonths.length ? { unreadMonths } : {}) }, plans: items.map(item => ({ program_code: item.code, name: item.name, source: item.source, ...(item.source === 'account-template' ? { reserveNote: 'Konto nie zapisuje zapasu powtórzeń; do oceny przyjęto szacunek z %1RM. Pola serii w planie zostają bez zmian.' } : {}), ...(item.rampKept ? { note: 'Seria wstępna poprzedniego ćwiczenia zostaje, bo to cała rozgrzewka.' } : {}) })), ...(skipped.length ? { skipped } : {}), ...(to.loadNoteText ? { loadNote: to.loadNoteText } : {}),
       ...(args.user_declined_science === true ? { science: 'wyłączona na wyraźne życzenie użytkownika' } : { scienceDraft: { status: science.status, check, missingDecisions: science.missing, honesty: 'To ostrożny projekt serwera, niezatwierdzony. Przeczytaj fragmenty; gdy ocena nie pasuje, popraw ją w decision_evidence.' } }),
       nextStep: 'action=preview z swap_ref i science_confirmed=true' + (science.missing.length ? ', z decision_evidence dla: ' + science.missing.join(', ') : '') + '.' };
   }
@@ -451,7 +466,7 @@ export function createFollowupTools(deps) {
     const shared = { profile: state.profile, ...(args.preference_reviews ? { preferenceReviews: args.preference_reviews } : {}) };
     const planOf = item => ({ rationale: 'Wymiana jednego ćwiczenia: ' + swap.fromTitle + ' → ' + swap.change.to.title + '; dawka bez zmian.', ...item.plan });
     if (swap.scope.mode === 'one-day-copy') {
-      const item = swap.items[0], base = splitCopyDate(item.name).base, suffix = ' · ' + swap.scope.date, create = { ...planOf(item), ...shared, ...scienceOf(item), name: base.slice(0, 80 - suffix.length - 30).trim() + suffix, scheduleDate: swap.scope.date };
+      const item = swap.items[0], base = splitCopyDate(item.name).base, suffix = ' · ' + swap.scope.date, create = { ...planOf(item), ...shared, ...scienceOf(item), name: swap.newName ?? (splitCopyDate(item.name).lighter ? lighterCopyName(item.name, swap.scope.date, swap.language) : base.slice(0, 80 - suffix.length - 30).trim() + suffix), ...(swap.scope.date ? { scheduleDate: swap.scope.date } : {}) };
       const prepared = { ...create }, given = args.preference_reviews ?? [];
       let result = await deps.dispatch('speediance_preview_program', (({ preferenceReviews: _reviews, ...rest }) => rest)(prepared));
       const needed = result?.requiredPreferenceReviews ?? [];
@@ -461,8 +476,8 @@ export function createFollowupTools(deps) {
         result = await deps.dispatch('speediance_preview_program', prepared);
       } else delete prepared.preferenceReviews;
       if (!result?.previewId) return needsPreferences(state, needed, result);
-      const replaces = { date: swap.scope.date, code: item.code };
-      deps.approvals.get(result.previewId).replacesReservation = replaces;
+      const replaces = item.code ? { date: swap.scope.date, code: item.code } : null; // 745: a calibration session replaces nothing
+      if (replaces) deps.approvals.get(result.previewId).replacesReservation = replaces;
       swap.ready = { kind: 'create', replaces, args: { ...prepared, previewId: result.previewId }, expiresAt: result.approvalExpiresAt };
       return present(state, swap, [{ programCode: null, name: result.programName ?? create.name, sessionTable: result.sessionTable }], result);
     }
@@ -482,7 +497,7 @@ export function createFollowupTools(deps) {
     swap.ready = { kind: 'edit', items: ready.map(row => ({ program_code: row.programCode, base_digest: swap.items.find(item => item.code === row.programCode).baseDigest, edit_preview_id: row.editPreviewId })) };
     return present(state, swap, ready.map(row => ({ programCode: row.programCode, name: swap.items.find(item => item.code === row.programCode)?.name, sessionTable: row.sessionTable })), null, failed);
   }
-  const present = (state, swap, plans, result, failed = []) => ({ profile: state.profile, status: 'preview', writeReady: true, swap_ref: args_ref(swap), from: swap.fromTitle, to: swap.change.to.title, plans, ...(failed.length ? { failed: failed.map(row => ({ programCode: row.programCode, error: row.error })) } : {}), ...(result?.approvalExpiresAt ? { approvalExpiresAt: result.approvalExpiresAt } : {}), ...(swap.loadNote ? { loadNote: loadNoteLines([swap.loadNote], swap.language) } : {}), researchReviewStatus: swap.declined ? 'not_reviewed_user_requested' : 'draft_confirmed_by_model_and_checked_by_gate', nextStep: 'Pokaż zmianę i zapytaj o zgodę. Po zgodzie: action=save z swap_ref i confirm=true.' });
+  const present = (state, swap, plans, result, failed = []) => ({ profile: state.profile, status: 'preview', writeReady: true, swap_ref: args_ref(swap), ...limitOf(swap.items), from: swap.fromTitle, to: swap.change.to.title, plans, ...(failed.length ? { failed: failed.map(row => ({ programCode: row.programCode, error: row.error })) } : {}), ...(result?.approvalExpiresAt ? { approvalExpiresAt: result.approvalExpiresAt } : {}), ...(swap.loadNote ? { loadNote: loadNoteLines([swap.loadNote], swap.language) } : {}), researchReviewStatus: swap.declined ? 'not_reviewed_user_requested' : 'draft_confirmed_by_model_and_checked_by_gate', nextStep: 'Pokaż zmianę i zapytaj o zgodę. Po zgodzie: action=save z swap_ref i confirm=true.' });
   const args_ref = swap => [...swaps].find(([, value]) => value === swap)?.[0];
   async function save(args) {
     if (args.confirm !== true) throw new Error('Zapis zamiany wymaga wyraźnej zgody użytkownika na podgląd (confirm=true).');
@@ -491,8 +506,9 @@ export function createFollowupTools(deps) {
     const ready = swap.ready; swaps.delete(args.swap_ref);
     freshReads(state.profile);
     let result, codes, dateProblem;
+    if (ready.replaces) await checkReplaced(state, ready.replaces); // before the first write: no plan without a date
     if (ready.kind === 'create') { result = await deps.dispatch('speediance_create_program', { ...ready.args, confirm: true }); codes = result.created === true && result.templateCode ? [result.templateCode] : [];
-      if (codes.length && result.scheduled !== true) dateProblem = 'Osobny plan powstał, ale nie zajął dnia ' + ready.replaces.date + '. ' + (ready.replaces.restored === true ? 'Poprzedni plan wrócił na ten dzień.' : ready.replaces.restored === false ? 'Powrotu poprzedniego planu nie potwierdzono; sprawdź kalendarz.' : 'Poprzedni termin zostawiono bez zmian albo jego stan trzeba sprawdzić w kalendarzu.') + ' Nie twórz planu ponownie; dodaj termin przez speediance_schedule_saved_program albo usuń kopię na życzenie.'; }
+      if (codes.length && ready.args.scheduleDate && result.scheduled !== true) dateProblem = 'Osobny plan powstał, ale nie zajął dnia ' + ready.args.scheduleDate + '. ' + (!ready.replaces ? 'Sprawdź ten dzień w kalendarzu.' : ready.replaces.restored === true ? 'Poprzedni plan wrócił na ten dzień.' : ready.replaces.restored === false ? 'Powrotu poprzedniego planu nie potwierdzono; sprawdź kalendarz.' : 'Poprzedni termin zostawiono bez zmian albo jego stan trzeba sprawdzić w kalendarzu.') + ' Nie twórz planu ponownie; dodaj termin przez speediance_schedule_saved_program albo usuń kopię na życzenie.'; }
     else {
       const [head, ...rest] = ready.items;
       result = await deps.dispatch('speediance_update_saved_program', { profile: state.profile, confirm: true, ...head, ...(rest.length ? { batch_items: rest } : {}) });
@@ -508,23 +524,25 @@ export function createFollowupTools(deps) {
   }
   const swapTool = async args => { const run = { propose, prepare, preview, save }[args.action]; if (!run) throw new Error('action: propose, prepare, preview albo save.'); return run(args); };
 
+  /** Read-only and before any write: exactly one reservation of this plan on that day. Other entries of the day stay. */
+  async function checkReplaced(state, replaces) { freshReads(state.profile); const { problem } = reservationToReplace(await fullMonth(state.profile, state.config.deviceType, replaces.date.slice(0, 7)), replaces); if (problem) throw new Error(problem + ' Niczego nie zmieniono.'); }
   // One-day copy: the old reservation leaves only after the new plan exists and is verified; if the new date is not confirmed, the old one returns.
   async function releaseReservation(profile, deviceType, replaces, date, fingerprint, expiresAt) {
     freshReads(profile);
-    const old = calendarRows(await fullMonth(profile, deviceType, date.slice(0, 7))).filter(row => row.date === replaces.date);
-    if (replaces.date !== date || old.length !== 1 || old[0].code !== replaces.code || old[0].kind !== 'custom-reservation') throw new Error('W dniu ' + date + ' nie ma już dokładnie tego terminu, który miał zostać zastąpiony. Nowy plan jest zapisany bez terminu; kalendarza nie zmieniono.');
+    const { others, problem } = reservationToReplace(await fullMonth(profile, deviceType, date.slice(0, 7)), replaces);
+    if (replaces.date !== date || problem) throw new Error('W dniu ' + date + ' nie ma już dokładnie tego terminu, który miał zostać zastąpiony. Nowy plan jest zapisany bez terminu; kalendarza nie zmieniono.');
     const removed = await deps.schedule(profile, deviceType, replaces.code, date, false, (config, password) => { if (deps.configFingerprint(config, password) !== fingerprint || expiresAt < Date.now()) throw new Error('Konto się zmieniło albo podgląd wygasł.'); });
     if (removed.calendarReadbackVerified !== true) throw new Error('Nie potwierdzono zwolnienia starego terminu ' + date + '. Nowy plan jest zapisany bez terminu; sprawdź kalendarz.');
-    replaces.released = true;
+    Object.assign(replaces, { released: true, others });
   }
   async function confirmReplacement(profile, deviceType, replaces, schedule) { if (schedule?.calendarReadbackVerified !== true) throw new Error('Odczyt kalendarza nie potwierdził nowego terminu.'); replaces.released = false; }
   /** Same error object (its provenance decides what the server reports), with what happened to the old date. */
   async function returnReservation(profile, deviceType, replaces, error) {
     if (!replaces.released) return error;
-    const back = await deps.schedule(profile, deviceType, replaces.code, replaces.date, true, null).catch(() => null);
+    const back = await deps.schedule(profile, deviceType, replaces.code, replaces.date, { besides: replaces.others }, null).catch(() => null);
     replaces.restored = back?.calendarReadbackVerified === true;
     return error;
   }
   const handlers = { gm_coach_deletion_backups: deletionBackups, gm_coach_review_workout: reviewWorkoutTool, gm_coach_missed_workouts: missedWorkoutsTool, gm_coach_swap_exercise: swapTool };
-  return { freshReads, preflight, backupTemplate, backupTemplateRow, backupReservation, releaseReservation, confirmReplacement, returnReservation, assertSame, dispatch: (name, args = {}) => handlers[name](args) };
+  return { freshReads, preflight, backupTemplate, backupTemplateRow, backupReservation, releaseReservation, confirmReplacement, returnReservation, assertSame, shared: { deps, session, swapContext, calendar, today, freshReads, limitOf, draftScience, checkReplaced, keepSwap, takeSwap, preview, save }, dispatch: (name, args = {}) => handlers[name](args) };
 }

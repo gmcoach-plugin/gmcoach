@@ -98,7 +98,8 @@ export function createNativeWorkoutReader({ apiRead, now = () => new Date(), dev
     const months = [];
     const last = addDays(end, -1);
     months.push(...monthKeysBetween(formatDate(start).slice(0,7), formatDate(last).slice(0,7)));
-    const readMonths = months.slice(-12), unreadMonths = months.slice(0,-12), failedMonths = [];
+    const monthReadLimit = days <= 366 ? 13 : 12; // 745: one year touches 13 calendar months
+    const readMonths = months.slice(-monthReadLimit), unreadMonths = months.slice(0,-monthReadLimit), failedMonths = [];
     let importedActivities=null,excludedImportedCount=0,rejectedRecordCount=0,rejectedRecordReasons={},missingIdentityShapes={};
     let mobileSessions = [], unscopedMobileSessions = [], mobileAvailable = false, mobileExcludedOutOfRange = 0, mobileUndatedCount = 0, mobileFailureKind = null;
     try {
@@ -136,7 +137,7 @@ export function createNativeWorkoutReader({ apiRead, now = () => new Date(), dev
         observedDates: [...new Set(mobileSessions.map(row => row.date))].sort() },
       calendarCompletedHistoryCoverage: { status: calendarComplete ? 'read' : (readMonths.length === failedMonths.length ? 'unavailable' : 'partial'), complete: calendarComplete,
         sourceEndpoint: '/app/v5/trainingCalendar/monthNew', scope: 'completed-calendar-course-and-ai-identities-only',
-        requestedMonths: months, attemptedMonths: readMonths, validatedMonths: readMonths.filter(month => !failedMonths.includes(month)), failedMonths, unreadMonths, monthReadLimit: 12, detailsRead: false },
+        requestedMonths: months, attemptedMonths: readMonths, validatedMonths: readMonths.filter(month => !failedMonths.includes(month)), failedMonths, unreadMonths, monthReadLimit, detailsRead: false },
       mobileIdentityLinkageVerified: false, uniqueSessionCount: null,
       note: 'Separate source collections may overlap. Do not join or count unique sessions by shared ID, title or date. Empty recorded history does not prove no reservation. Calendar coverage is limited to course/AI identities; detail units and per-rep volume have not been verified.' };
   }

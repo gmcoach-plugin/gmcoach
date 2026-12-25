@@ -153,7 +153,7 @@ test('708/scenario: continuation of 4 templates without warm-up → preview with
   assert.ok(!second.autoFixesNew?.some(fix => fix.code === 'sections_added'), 'only new autoFixes are listed');
   const third = await runBuildCycle({ cycleDraftRef: second.cycleDraftRef, preferenceReviews: [{ field: 'exercisePreferences', decision: 'reviewed-compatible', rationale: 'Zgodne.' }] }, d); calls++;
   assert.equal(third.status, 'preview', third.error?.slice(0, 1200));
-  assert.ok(bytes(third) < 12_000, 'preview ' + bytes(third));
+  assert.ok(bytes(third) < 14_000, /* 745: changed isolation rows in every block */ 'preview ' + bytes(third));
   assert.ok(calls <= 3);
   const sent = gate.calls.at(-1);
   for (const template of sent.sessionTemplates) {

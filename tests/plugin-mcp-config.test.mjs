@@ -239,7 +239,8 @@ test('exercise history bounds its opt-in session scan and uses the same reader a
   assert.ok(sharedReader.includes("if (apiRead !== undefined && typeof apiRead !== 'function') throw new TypeError('Bound session reader must be a function.');"));
   assert.ok(sharedReader.includes('const boundReader = apiRead === undefined ? null : createNativeWorkoutReader({ apiRead });'));
   assert.ok(sharedReader.includes("runCli: boundReader ? async () => JSON.stringify(await boundReader.session(trainingId, type)) : () => readHistoryForProfile(['session', trainingId, `--${type}`, '--json'], profile),"));
-  assert.ok(sharedReader.includes('apiRead: apiRead ?? ((apiPath) => speedianceApiRequest(profile, apiPath))'));
+  // 745: the same API reader, shared by the exercises of one progress report
+  assert.ok(sharedReader.includes("apiRead: apiRead ?? ((apiPath) => (typeof readHistoryPath === 'function' ? readHistoryPath : speedianceApiRequest)(profile, apiPath))"));
   assert.match(server, /gmCoachSessionReadback/);
   assert.doesNotMatch(history, /remember|writeFile|storeProfileSession|estimateReferenceClientStylePercent1RM/);
   for (const file of ['scripts/plugin-files.txt', 'scripts/package.ps1', 'scripts/install-codex-desktop.ps1', 'scripts/install-codex-desktop.sh']) {

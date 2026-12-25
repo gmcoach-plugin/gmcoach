@@ -175,12 +175,12 @@ test('plan gate checks main exercises and included warmup/stretch movements', ()
 test('plan gate throws on both matched conflicts and unresolved limitations', () => {
   const plan = { exercises: [{ title: 'Barbell Squat' }] };
   assert.throws(() => assertPlanMovementRestrictionsAllowed('Avoid squats', plan), /Plan zablokowany.*Barbell Squat/);
-  assert.throws(() => assertPlanMovementRestrictionsAllowed('Not sure', plan), /wymagany jest przegląd/);
+  assert.doesNotThrow(() => assertPlanMovementRestrictionsAllowed('Not sure', plan), '745: an unreadable description makes the plan gentler, it does not refuse it');
   assert.doesNotThrow(() => assertPlanMovementRestrictionsAllowed('Brak urazów ani ograniczeń', plan));
 });
 
 test('preview and create share the effective saved-or-ephemeral limitation gate', () => {
-  assert.match(serverSource, /import \{ assertPlanMovementRestrictionsAllowed \} from '\.\/injury-safety\.mjs';/);
+  assert.match(serverSource, /import \{ assertPlanMovementRestrictionsAllowed, assertLimitationsAgree \} from '\.\/injury-safety\.mjs';/);
   assert.match(serverSource, /const profileData = reconcileTrainingStyleAnswers\(storedRecord\?\.profileData \|\| \{\}, ephemeralAnswers\);[\s\S]{0,2000}injuryLimitations: profileData\.injuryLimitations,/);
   const auditStart = serverSource.indexOf('async function auditTrainingProfileForPlan(');
   const mergeStart = serverSource.indexOf('  const profileData = ', auditStart);
@@ -196,7 +196,7 @@ test('preview and create share the effective saved-or-ephemeral limitation gate'
   assert.equal(replaced.injuryLimitations, 'Avoid bench press');
   assert.throws(() => assertPlanMovementRestrictionsAllowed(replaced.injuryLimitations, { exercises: [{ title: 'Barbell Bench Press' }] }), /Plan zablokowany.*Barbell Bench Press/);
 
-  assert.match(serverSource, /const resolvedPlan = \{ \.\.\.plan, evidence, exercises: resolvedExercises, decisionEvidence, resolvedRecoveryContext \};\s*assertPlanMovementRestrictionsAllowed\(interview\.injuryLimitations, resolvedPlan\);/);
+  assert.match(serverSource, /const resolvedPlan = \{ \.\.\.plan, evidence, exercises: resolvedExercises, decisionEvidence, resolvedRecoveryContext \};[^;]*assertPlanMovementRestrictionsAllowed\([^;]*assertLimitationsAgree\(interview\.injuryLimitations, interview\.storedInjuryLimitations\)[^;]*, resolvedPlan(?:, \{ suggest: [^;]*\})?\);/);
   assert.match(serverSource, /case 'speediance_preview_program'/);
   assert.match(serverSource, /case 'speediance_create_program'/);
   const previewStart = serverSource.indexOf("case 'speediance_preview_program':");

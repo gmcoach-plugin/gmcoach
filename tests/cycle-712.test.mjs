@@ -66,7 +66,9 @@ test('712/2: a flat working block is detected although accessories move; prog:* 
   const flat = coachingQuality(compiled.args, { goal: 'Hipertrofia', inputBlocks: blocks }).warnings.find(row => row.code === 'progression_flat');
   assert.deepEqual(flat.blocks, ['B2', 'B3']);
   const result = await runBuildCycle(raw, { resolveExercise });
-  assert.deepEqual(result.needsAttention.suggestions.filter(row => row.id.startsWith('prog:')).map(row => row.id), ['prog:B2', 'prog:B3']);
+  assert.deepEqual(result.needsAttention.suggestions.filter(row => row.id.startsWith('prog:')).map(row => row.id), ['prog:B2']);
+  // 745: B3 repeated B2 exactly, which the preview refuses, so the server sets its progress itself and says so
+  assert.deepEqual((result.autoFixesNew ?? result.autoFixes).find(fix => fix.code === 'progress_set_by_server')?.blocks, ['B3']);
   // B3 = weeks 5–6 with the deload in week 6: prog:B3 is applied (was silently dropped in 1.0.711)
   const accepted = compileBuildCycle({ ...raw, acceptSuggestions: ['prog:B3', 'prog:X9'] }, { resolveExercise });
   assert.ok(fixOf(accepted.autoFixes, 'suggestion_accepted').some(fix => fix.suggestion === 'prog:B3' && fix.changes >= 2));

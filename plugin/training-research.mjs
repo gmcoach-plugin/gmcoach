@@ -228,6 +228,7 @@ export function createTrainingResearchRegistry(options = {}) {
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   const config = { ...DEFAULTS, ...options };
+  const restOnlyAllowed = typeof options.restOnlyAllowed === 'function' ? options.restOnlyAllowed : () => false; // 745
   const batches = new Map();
   const batchRevisions = new WeakMap();
   let nextBatchRevision = 1;
@@ -587,6 +588,7 @@ export function createTrainingResearchRegistry(options = {}) {
     if (typeof sourceId !== 'string' || !/^pubmed:\d{1,12}$/.test(sourceId)) {
       return { valid: false, reason: 'invalid_source_id' };
     }
+    if (batch.restOnly === true && restOnlyAllowed() !== true) return { valid: false, reason: 'offline_batch_rest_edit_only' }; // 745
     const pmid = sourceId.slice('pubmed:'.length);
     const source = batch.sources.find((item) => item.pmid === pmid);
     if (!source) return { valid: false, reason: 'source_not_in_batch' };
@@ -614,6 +616,7 @@ export function createTrainingResearchRegistry(options = {}) {
       batches.delete(batchId);
       return null;
     }
+    if (batch.restOnly === true) return null; // 745: an offline batch is checked every time, never from the request cache
     return batchRevisions.get(batch) ?? null;
   }
 
@@ -733,7 +736,22 @@ export function createTrainingResearchRegistry(options = {}) {
     return clone(batch);
   }
 
-  return Object.freeze({ search, fetchByIds, verifyCitation, getBatch, getCitationBatchRevision, clearExpired });
+  // 745/10: PubMed is down and only a rest changes: records of earlier unexpired answers, else the built-in verified list. No request.
+  function offlineBatch({ entries = [], builtIn = new Map() } = {}) {
+    const createdAt = now(); pruneExpired(createdAt);
+    const held = new Map();
+    for (const record of [...[...batches.values()].filter(batch => batch.restOnly !== true).flatMap(batch => batch.sources), ...[...searchCache.values()].flatMap(entry => entry.value?.records ?? [])]) if (record?.pmid && typeof record.abstract === 'string' && record.abstract.trim()) held.set(record.pmid, record);
+    const sources = [];
+    for (const pmid of [...new Set(entries.map(entry => entry.pmid))]) {
+      const record = held.get(pmid) ?? builtIn.get(pmid); if (!record || findBlockedPublicationType(record.publicationTypes)) continue;
+      sources.push(publicRecord({ ...record, matchedCategories: [...new Set(entries.filter(entry => entry.pmid === pmid).map(entry => entry.category))] }));
+    }
+    const batchId = randomUUID(), batch = { batchId, createdAt, expiresAt: createdAt + config.batchTtlMs, restOnly: true, queries: [...new Set(entries.map(entry => entry.category))].map(category => ({ category, context: 'offline', query: 'verified list', searchTier: 'offline', sourceIds: sources.filter(source => source.matchedCategories.includes(category)).map(source => source.id) })), sources };
+    freezeJson(batch); batches.set(batchId, batch); batchRevisions.set(batch, nextBatchRevision++); trimBatches(); persistBatches();
+    return clone(batch);
+  }
+
+  return Object.freeze({ search, fetchByIds, offlineBatch, verifyCitation, getBatch, getCitationBatchRevision, clearExpired });
 }
 
 export class PubMedResearchError extends Error {

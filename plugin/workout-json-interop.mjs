@@ -3,7 +3,7 @@ import { getReferenceClientRmPresetById } from './preset-mapping.mjs';
 import { getReferenceClientRmPresetRules } from './program-payload.mjs';
 import { encodeStaticLoad, decodeStaticLoad } from './static-load-protocol.mjs';
 import { getReferenceClientRmPresetByName } from './preset-mapping.mjs';
-import { validateStaticLoad } from './static-load-limits.mjs';
+import { STRONGEST_MACHINE, validateStaticLoad } from './static-load-limits.mjs';
 
 export const workoutJsonExportSchema = {
   type: 'object', additionalProperties: false, required: ['normalizedPlan', 'staticWeightUnit', 'staticLoadProtocol'],
@@ -170,7 +170,7 @@ export function exportWorkoutJson(input) {
         }
         if (!Number.isFinite(weight) || weight <= 0 || weight > 1000) throw new Error('Invalid export static load.');
         if (input.staticWeightUnit === 'kg' && !exercise.exportIsUnilateral && typeof exercise.exportIsBarbell !== 'boolean') throw new Error('Metric bilateral export requires explicit source exportIsBarbell metadata.');
-        validateStaticLoad(weight, { displayUnit: input.staticWeightUnit, isUnilateral: exercise.exportIsUnilateral, isBarbell: exercise.exportIsBarbell });
+        validateStaticLoad(weight, { displayUnit: input.staticWeightUnit, isUnilateral: exercise.exportIsUnilateral, isBarbell: exercise.exportIsBarbell, machine: STRONGEST_MACHINE }); // 745: a file keeps the original; the machine that reads it fits the loads
         const wire = encodeStaticLoad({ protocol: input.staticLoadProtocol, load: weight, loadUnit: input.staticWeightUnit, accountUnit: input.staticWeightUnit, loadIntent: 'account-customize' });
         const serialized = Number(decodeStaticLoad({ protocol: input.staticLoadProtocol, wireOrReadback: Number(wire), phase: 'wire', accountUnit: input.staticWeightUnit, outputUnit: input.staticWeightUnit }).toFixed(6));
         if (Math.abs(serialized - weight) > 1e-6) normalizations.push({ exerciseIndex: index, setIndex: position, requestedWeight: weight, weightUnit: input.staticWeightUnit, expectedReferenceClientApiWeight: serialized, physicalResistanceVerified: false });

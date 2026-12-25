@@ -239,6 +239,7 @@ export async function scanCompletedExerciseHistory({
     const candidate = candidates[index];
     if (result.scannedSessionCount >= maxSessions || Date.now() - started >= maxScanWallMs) {
       result.omittedSessionCount += candidates.length - index;
+      result.unreadThroughDate = candidate.date; // 745: every dated session after this day was read
       diagnostic(result.scannedSessionCount >= maxSessions ? 'session-limit-reached' : 'scan-time-budget-reached');
       break;
     }
@@ -352,6 +353,39 @@ export async function scanCompletedExerciseHistory({
     }
   }
   return result;
+}
+
+const READ_LIMIT_REASONS = new Set(['session-limit-reached', 'scan-time-budget-reached']);
+/**
+ * 745: which period of the exercise history was read completely. Sessions older than the read limit only shorten that period;
+ * everything unreadable inside it stays a gap (and an undated problem always does).
+ * mobile/calendar = scanCompletedExerciseHistory results, report = workoutsReport of the same range.
+ */
+export function completedHistoryCoverage({ mobile, calendar = null, report } = {}) {
+  const limit = [mobile?.unreadThroughDate, calendar?.unreadThroughDate].filter(Boolean).sort().at(-1) ?? null;
+  const from = limit ? new Date(Date.parse(limit + 'T00:00:00.000Z') + 86_400_000).toISOString().slice(0, 10) : null;
+  const gaps = [], gap = (reason, date = null) => { if (!date || !from || date >= from) gaps.push({ reason, ...(date ? { date } : {}) }); };
+  const mobileRows = report?.mobileSessions ?? [], calendarRows = report?.calendarCompletedSessions ?? [], key = row => String(row.training_id) + '|' + row.date;
+  const readable = new Set(mobileRows.filter(row => ['program', 'free'].includes(row.kind)).map(key)), courses = new Set(calendarRows.map(key));
+  if (report?.mobileHistoryCoverage?.complete !== true) gap('mobile-history-incomplete');
+  const months = report?.calendarCompletedHistoryCoverage;
+  if (months?.complete !== true) { const missing = [...(months?.failedMonths ?? []), ...(months?.unreadMonths ?? [])]; if (!missing.length) gap('calendar-history-incomplete'); for (const month of missing) if (!from || month >= from.slice(0, 7)) gaps.push({ reason: 'calendar-month-unread', date: month }); }
+  for (const [scan, rows] of [[mobile, mobileRows], [calendar, calendarRows]]) {
+    const diagnostics = scan?.diagnostics ?? [];
+    if (diagnostics.length >= MAX_DIAGNOSTICS) gap('too-many-read-problems');
+    for (const { reason, sessionId: id } of diagnostics) {
+      if (READ_LIMIT_REASONS.has(reason)) continue;
+      const found = id ? rows.filter(row => String(row.training_id) === id) : [];
+      // A course listed by the mobile feed is read from the calendar under the same ID and day.
+      if (reason === 'unknown-session-type' && found.length === 1 && courses.has(key(found[0]))) continue;
+      gap(reason, found.length === 1 ? found[0].date : null);
+    }
+  }
+  // The course scan did not run at all (shared limit used up): each course day is unread.
+  if (!calendar || calendar.available === false) for (const row of calendarRows) gap('course-details-unread', row.date);
+  // A single exercise from the app is type 6 in the calendar and the same ID and day in the mobile feed, where it was read.
+  for (const row of report?.unsupportedCalendarSessions ?? []) if (!readable.has(key(row))) gap('unsupported-calendar-session', row.date);
+  return { complete: mobile?.available !== false && Array.isArray(mobile?.matches) && !gaps.length, from, gaps: gaps.slice(0, 20), gapCount: gaps.length };
 }
 
 // 725: rank exercise groups by how many recent completed sessions contain them (progress report without exercise_ids).

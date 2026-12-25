@@ -54,8 +54,8 @@ function familyOf(t, muscle, category) {
   if (has(t, /adduction/)) return row('hip_adduction', 'adductors');
   if (has(t, /kickback|donkey kick|hip extension/) && m !== 'triceps') return has(t, /tricep/) ? row('triceps_kickback', 'triceps') : row('hip_extension', 'glutes');
   if (has(t, /lunge|split squat|step-?up|bulgarian/)) return row('lunge', 'quads');
-  if (has(t, /squat|leg press/)) return row(has(t, /overhead|quarter|half-range|static|hold|pulse|prisoner/) ? 'squat_special' : 'squat', 'quads');
-  if (has(t, /wrist/) && has(t, /curl/)) return row(has(t, /reverse/) ? 'wrist_extension' : 'wrist_curl', 'forearms');
+  if (has(t, /squat|leg press/) && !has(t, /squatting (?:\w+ ){0,3}curl/)) return row(has(t, /overhead|quarter|half-range|static|hold|pulse|prisoner/) ? 'squat_special' : 'squat', 'quads');
+  if (has(t, /wrist/) && !has(t, /with wrist|wrist rotation/) && has(t, /curl/)) return row(has(t, /reverse/) ? 'wrist_extension' : 'wrist_curl', 'forearms');
   if (has(t, /curl/)) return row('elbow_flexion', m === 'forearms' || has(t, /overhand|reverse curl/) ? 'forearms' : 'biceps', { grip: has(t, /hammer|neutral|pinwheel/) ? 'neutral' : has(t, /overhand|reverse/) ? 'pronated' : 'supinated' });
   if (m === 'triceps' || has(t, /tricep|push ?down|skull|french press/)) {
     if (has(t, /overhead/)) return row('triceps_overhead', 'triceps');
@@ -223,6 +223,9 @@ export function rotationWhy(o, c) {
  * history: what this position did in earlier blocks, last item = the previous block. → { row, traits, why, returned } | { reason }.
  */
 const RETURN_BELOW = 30; // a third exercise clearly further from the original than the original itself: go back instead
+/** Traits o → c without any change of cable height, attachment or bench inside a superset or a circuit. */
+export const sameBlockSetup = (o, c) => o.loaded === false && o.accessories?.length === 0 ? c.loaded === false && c.accessories?.length === 0
+  : c.height !== null && c.height === o.height && JSON.stringify([...(c.accessories ?? [])].sort()) === JSON.stringify([...(o.accessories ?? [])].sort()) && c.incline === o.incline;
 export function pickReplacement({ original, originalTraits, section = 'main', candidates, usedKeys = new Set(), usedIds = new Set(), weekKeys = new Set(), history = [], exclusions = [], allowedAccessories = null, knownOneRm = () => false, hasRamp = false, sameSetup = false, preferredIds = null, knownWeight = 15, unreliable = () => false, timed = null }) {
   const o = originalTraits;
   if (!o.family) return { reason: 'nieznany wzorzec ruchu: bez pewnego zamiennika' };
@@ -232,7 +235,8 @@ export function pickReplacement({ original, originalTraits, section = 'main', ca
     if (row.actionLibraryId === original.actionLibraryId || row.id === original.id) continue;
     let bad = rotationMismatch(o, c, { exclusions, allowedAccessories, timed });
     if (!bad && (usedKeys.has(c.key) || usedIds.has(row.actionLibraryId))) bad = 'in_session';
-    if (!bad && sameSetup && (c.height === null || c.height !== o.height || JSON.stringify([...(c.accessories ?? [])].sort()) !== JSON.stringify([...(o.accessories ?? [])].sort()) || c.incline !== o.incline)) bad = 'superset_setup';
+    // 745: a station without load has no height; it may be replaced only by another one without load and equipment
+    if (!bad && sameSetup && !sameBlockSetup(o, c)) bad = 'superset_setup';
     // 742: the account computes far too few kg for it (default 1RM): never picked, whatever %1RM the plan asks for
     if (!bad && section === 'main' && unreliable(row, c)) bad = 'low_load';
     const known = section === 'main' && c.loaded !== false && knownOneRm(row);
